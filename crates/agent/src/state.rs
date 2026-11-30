@@ -15,6 +15,7 @@ use crate::{
         overview::OverviewService,
     },
     services::cli_sessions::resume::AgentSessionResumeService,
+    services::cli_sessions::workbench::ProjectPreferencesService,
 };
 use balancehub_core::models::AppData;
 use std::{
@@ -46,6 +47,7 @@ pub struct AgentServices {
     catalog: OnceLock<Arc<CatalogService>>,
     lifecycle: OnceLock<Arc<LifecycleService>>,
     overview: OnceLock<Arc<OverviewService>>,
+    project_preferences: OnceLock<Arc<ProjectPreferencesService>>,
     actors: Mutex<BTreeMap<String, String>>,
 }
 
@@ -61,6 +63,7 @@ impl Default for AgentServices {
             catalog: OnceLock::new(),
             lifecycle: OnceLock::new(),
             overview: OnceLock::new(),
+            project_preferences: OnceLock::new(),
             actors: Mutex::default(),
         }
     }
@@ -137,6 +140,17 @@ impl AgentServices {
             self.overview
                 .get_or_init(|| Arc::new(OverviewService::new(root))),
         ))
+    }
+
+    /// 项目页整理结果：数据目录下的单文件，与会话扫描缓存分离。
+    pub fn project_preferences(&self) -> Result<Arc<ProjectPreferencesService>, String> {
+        if let Some(service) = self.project_preferences.get() {
+            return Ok(Arc::clone(service));
+        }
+        let path = core_dir(balancehub_core::host::data_dir(), "项目偏好目录")?
+            .join("agent-project-preferences.json");
+        let service = Arc::new(ProjectPreferencesService::open(path)?);
+        Ok(Arc::clone(self.project_preferences.get_or_init(|| service)))
     }
 }
 

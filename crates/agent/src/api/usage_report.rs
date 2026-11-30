@@ -4,7 +4,10 @@
 use crate::{
     api::blocking,
     models::{AgentUsageReport, AgentUsageReportRequest, AgentUsageSite, AgentUsageSiteSummary},
-    services::cli_sessions::workbench::{self, AgentSessionActor},
+    services::{
+        agent_cli::contracts::SessionReadBudget,
+        cli_sessions::workbench::{self, AgentSessionActor},
+    },
 };
 use balancehub_core::services::provider_service::{ProviderService, ProviderUsageSource};
 use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
@@ -19,13 +22,19 @@ pub(crate) async fn get_agent_usage_report(
 ) -> Result<AgentUsageReport, String> {
     workbench::validate_usage_period(&request.period)?;
     crate::services::wsl::refresh_background();
-    let budget = workbench::begin_request(
+    let request_budget = workbench::begin_request(
         AgentSessionActor { client: &actor },
         &request.consumer_id,
         request.request_id,
         workbench::USAGE_REPORT_TIMEOUT,
     )?;
-    let cancellation = budget.cancelled.clone();
+    let cancellation = request_budget.cancelled.clone();
+    // 用量统计不按字节截断；取消和阶段超时负责收口。
+    let budget = SessionReadBudget::new(
+        request_budget.deadline,
+        request_budget.cancelled.clone(),
+        u64::MAX,
+    );
     let period = request.period.clone();
     let local = tokio::time::timeout(
         workbench::USAGE_REPORT_TIMEOUT,

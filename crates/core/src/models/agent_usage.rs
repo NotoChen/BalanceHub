@@ -50,13 +50,17 @@ pub struct AgentUsageReport {
     pub scanned_sessions: u64,
     /// 成功解码并计入汇总的会话数。
     pub counted_sessions: u64,
-    /// 因读取预算、解码失败或单次会话上限未计入的会话数。
+    /// 因正文不可用、读取失败或被取消而未计入的会话数。
     pub skipped_sessions: u64,
+    /// `skipped_sessions` 中正文已不可用（例如来源只保留索引）的数量。
+    /// 这部分重新扫描也无法补全。
+    pub unavailable_sessions: u64,
     /// 缺少时间信息、无法判断是否落在窗口内的会话数。
     pub undated_sessions: u64,
-    /// 有会话只读取到部分正文/用量，或原生来源扫描本身不完整。
+    /// 有来源或会话目录没能完整读取，或读取被中断；当前统计只包含
+    /// 实际读到的内容。单个会话的用量记录缺字段只会写入诊断。
     pub partial: bool,
-    /// 命中单次统计的会话上限。
+    /// 有会话正文只读取到片段，只计入了可读取的部分。
     pub truncated: bool,
     pub totals: SessionUsageSummary,
     pub accounts: Vec<AgentUsageAccount>,

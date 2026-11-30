@@ -136,6 +136,8 @@ bridge!(get_agent_session_message_content { "request": request: AgentSessionMess
 bridge!(get_agent_model_catalog { "context": context: AgentModelCatalogContext, "refresh": refresh: bool });
 bridge!(estimate_session_usage { "usage": usage: SessionUsageSummary });
 bridge!(get_agent_usage_report { "request": request: AgentUsageReportRequest });
+bridge!(get_agent_project_preferences {});
+bridge!(update_agent_project_preference { "request": request: AgentProjectPreferenceUpdateRequest });
 bridge!(prepare_agent_handoff { "request": request: AgentHandoffRequest });
 bridge!(get_temporary_cli_settings { "request": request: TemporaryCliSettingsRequest });
 bridge!(get_temporary_cli_assets { "request": request: TemporaryCliSettingsRequest, "refresh": refresh: bool });

@@ -33,6 +33,8 @@ mod agent_mcp_check;
 mod agent_overview;
 #[path = "models/agent_project.rs"]
 mod agent_project;
+#[path = "models/agent_project_preferences.rs"]
+mod agent_project_preferences;
 #[path = "models/agent_runtime.rs"]
 mod agent_runtime;
 #[path = "models/agent_wsl.rs"]
@@ -95,6 +97,7 @@ pub use agent_hook::*;
 pub use agent_lifecycle::*;
 pub use agent_overview::*;
 pub use agent_project::*;
+pub use agent_project_preferences::*;
 pub use agent_runtime::*;
 pub use agent_session_resume::*;
 pub use agent_sessions::*;

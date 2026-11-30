@@ -23,7 +23,8 @@ const PREVIEW_CHARS: usize = 8 * 1024;
 const PAGE_CHARS: usize = 256 * 1024;
 pub(crate) const CONTENT_PAGE_CHARS: usize = 128 * 1024;
 /// A single native transcript larger than this is not decoded in full when it
-/// cannot be read as a window. Search keeps its own full-read limit.
+/// cannot be read as a window. Search keeps its own full-read limit; 用量统计
+/// 走只保留用量记录的流式读取，不受这个上限约束。
 pub(crate) const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
 /// A single-source JSONL transcript above this size is opened as a window, so
 /// the reader never decodes a multi-hundred-megabyte body at once.
@@ -248,6 +249,26 @@ impl Transcript {
         Self::from_sources(workspace, session, &sources, budget)
     }
 
+    /// 只解码用量。超大日志按批次完整读取并立即丢弃消息正文，既不受
+    /// 阅读器的按需读取上限约束，也不会把整份正文留在内存里。
+    pub(crate) fn load_usage(
+        workspace: &str,
+        session: &str,
+        record: &SessionHistoryRecord,
+        adapter: &SessionHistoryAdapter,
+        budget: &SessionReadBudget,
+    ) -> Result<Self, String> {
+        let sources = (adapter.transcript)(record)?;
+        Self::from_sources_inner(
+            workspace,
+            session,
+            &sources,
+            stream::WindowRequest::Default,
+            budget,
+            true,
+        )
+    }
+
     pub(crate) fn from_sources(
         workspace: &str,
         session: &str,
@@ -270,6 +291,17 @@ impl Transcript {
         window_request: stream::WindowRequest,
         budget: &SessionReadBudget,
     ) -> Result<Self, String> {
+        Self::from_sources_inner(workspace, session, sources, window_request, budget, false)
+    }
+
+    fn from_sources_inner(
+        workspace: &str,
+        session: &str,
+        sources: &[SessionTranscriptSource],
+        window_request: stream::WindowRequest,
+        budget: &SessionReadBudget,
+        usage_only: bool,
+    ) -> Result<Self, String> {
         let mut signatures = Vec::new();
         let mut scans = Vec::new();
         let mut complete = true;
@@ -277,13 +309,21 @@ impl Transcript {
         let mut skipped_records = 0u64;
         // A window is only meaningful when one file holds the whole
         // conversation. Multi-file sessions keep the previous per-source read
-        // and do not expose window navigation.
-        let allow_window = sources.len() == 1;
+        // and do not expose window navigation. 用量解码不取窗口：只统计
+        // 用量时必须读完整个文件。
+        let allow_window = !usage_only && sources.len() == 1;
         for source in sources {
             budget.check()?;
             let path = source.path.to_string_lossy().into_owned();
             let signature = stream::source_signature(source)?;
-            let scan = read_source(&path, source, allow_window, window_request, budget)?;
+            let scan = read_source(
+                &path,
+                source,
+                allow_window,
+                window_request,
+                budget,
+                usage_only,
+            )?;
             complete &= scan.complete;
             truncated |= scan.truncated;
             skipped_records = skipped_records.saturating_add(scan.skipped_records);
@@ -881,6 +921,7 @@ fn read_source(
     allow_window: bool,
     request: stream::WindowRequest,
     budget: &SessionReadBudget,
+    usage_only: bool,
 ) -> Result<SourceScan, String> {
     // A SQLite database is not the transcript's byte stream; its rows are
     // batched by row key instead of file length.
@@ -916,7 +957,9 @@ fn read_source(
         })?;
         return Ok(window_scan(path, window));
     }
-    if file_bytes > MAX_TRANSCRIPT_BYTES {
+    // 用量解码按批次读取完整文件，不保留消息正文，因此不受阅读器的
+    // 按需读取上限约束。
+    if !usage_only && file_bytes > MAX_TRANSCRIPT_BYTES {
         if source.format != SessionTranscriptFormat::Lines
             || super::source::compressed(&source.path)
         {
@@ -973,6 +1016,12 @@ fn read_source(
                 stopped = true;
                 break;
             }
+        }
+        if usage_only {
+            // 用量记录已经累加到 state.usage；正文只在当前批次内可见，
+            // 读取下一批前立即释放。位置表保留，Rewind/RemoveGroup 仍能
+            // 按记录顺序回退用量。
+            state.messages.clear();
         }
         let checkpoint = batch.checkpoint;
         if checkpoint.complete || stopped {

@@ -117,6 +117,12 @@ const lazyFamilies: LazyArcoFamily[] = [
     load: () => import("@arco-design/web-vue/es/skeleton"),
   },
   {
+    primary: "Slider",
+    names: ["Slider"],
+    style: () => import("@arco-design/web-vue/es/slider/style/css.js"),
+    load: () => import("@arco-design/web-vue/es/slider"),
+  },
+  {
     primary: "Space",
     names: ["Space"],
     style: () => import("@arco-design/web-vue/es/space/style/css.js"),

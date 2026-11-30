@@ -14,6 +14,7 @@ mod lifecycle;
 mod maintenance;
 mod mcp_check;
 mod overview;
+mod project_preferences;
 mod project_report;
 mod session_resume;
 mod sessions;
@@ -159,6 +160,8 @@ pub const COMMANDS: &[&str] = &[
     "estimate_session_usage",
     "get_agent_usage_report",
     "get_agent_projects",
+    "get_agent_project_preferences",
+    "update_agent_project_preference",
     "prepare_agent_handoff",
     // CLI 与环境
     "launch_temporary_cli",
@@ -646,6 +649,12 @@ async fn dispatch_inner(
         "get_agent_projects" => text(
             project_report::get_agent_projects(client.to_owned(), arg(args, "request")?, progress)
                 .await,
+        ),
+        "get_agent_project_preferences" => {
+            text(project_preferences::get_agent_project_preferences())
+        }
+        "update_agent_project_preference" => text(
+            project_preferences::update_agent_project_preference(arg(args, "request")?),
         ),
         "prepare_agent_handoff" => {
             text(handoff::prepare_agent_handoff(client.to_owned(), arg(args, "request")?).await)

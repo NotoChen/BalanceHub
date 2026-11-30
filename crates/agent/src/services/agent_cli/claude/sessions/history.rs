@@ -292,7 +292,8 @@ fn add_record(
                     .into_owned()
             };
             if let Some(reason) = &record.content_unavailable_reason {
-                workspace.failed(reason.clone());
+                // 正文不可用只影响该会话的读取，枚举仍然完整。
+                workspace.note(reason.clone());
             }
             workspace.records.push(record);
         }

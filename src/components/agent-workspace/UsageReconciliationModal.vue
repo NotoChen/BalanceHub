@@ -44,8 +44,15 @@ const summary = computed(() => {
   const parts = [
     `计入 ${count(current.countedSessions)} / 扫描 ${count(current.scannedSessions)} 个会话`,
   ];
-  if (current.skippedSessions) parts.push(`跳过 ${count(current.skippedSessions)} 个`);
-  if (current.partial) parts.push("统计未完整");
+  if (current.skippedSessions) {
+    const skipped = `跳过 ${count(current.skippedSessions)} 个`;
+    parts.push(
+      current.unavailableSessions
+        ? `${skipped}（${count(current.unavailableSessions)} 个正文不可用）`
+        : skipped,
+    );
+  }
+  if (current.partial) parts.push("读取未完整");
   return parts.join(" · ");
 });
 const totals = computed(() => report.value?.totals ?? null);
@@ -87,14 +94,17 @@ async function load() {
       period: period.value,
       includeSiteUsage: true,
     };
+    // 后端不限制读取量，本机解码阶段最多 10 分钟；前端只做兜底。
     const result = await withTimeout(
       getAgentUsageReport(payload),
-      80_000,
+      12 * 60 * 1000,
       "用量对账超时",
     );
     if (disposed || id !== request) return;
     report.value = result;
   } catch (cause) {
+    // 等待超时或调用失败时通知后端停止读取；旧代次的取消是无操作。
+    void cancelAgentSessionQuery({ consumerId, requestId: id }).catch(() => {});
     if (disposed || id !== request) return;
     report.value = null;
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -188,6 +198,9 @@ onBeforeUnmount(() => {
               扫描 {{ count(report.scannedSessions) }}
               <template v-if="report.skippedSessions">
                 · 跳过 {{ count(report.skippedSessions) }}
+                <template v-if="report.unavailableSessions">
+                  （{{ count(report.unavailableSessions) }} 个正文不可用）
+                </template>
               </template>
               <template v-if="report.undatedSessions">
                 · {{ count(report.undatedSessions) }} 个缺少时间
@@ -220,10 +233,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="report.partial" class="usage-reconciliation-warning">
-          统计未完整：部分会话只读取到片段、正文仍在变化，或原生计数不完整。
+          读取未完整：有来源或会话目录没能完整读取，当前数据只包含实际读到的内容。
         </p>
         <p v-if="report.truncated" class="usage-reconciliation-warning">
-          达到单次读取上限，较早的会话未纳入本次统计。
+          有会话正文只读取到片段，较早的内容未纳入本次统计。
         </p>
         <p v-if="report.pricingError" class="usage-reconciliation-warning">
           {{ report.pricingError }}

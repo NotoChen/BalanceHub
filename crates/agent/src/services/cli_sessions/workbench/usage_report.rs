@@ -31,15 +31,13 @@ use crate::{
 use chrono::{DateTime, Local};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    num::NonZeroUsize,
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
-
-/// 单次对账最多解码的会话数。只统计最近活跃的会话，避免一次打开就
-/// 顺序解析全部历史；命中上限时报告会明确标记为截断。
-const MAX_REPORT_SESSIONS: usize = 300;
-/// 单次对账一轮读取（元数据扫描或正文解码）的总字节预算；调用方预算更小时以调用方为准。
-const REPORT_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) struct CollectedUsageReport {
     period: String,
@@ -48,6 +46,7 @@ pub(crate) struct CollectedUsageReport {
     scanned: u64,
     undated: u64,
     skipped: u64,
+    unavailable: u64,
     truncated: bool,
     partial: bool,
     diagnostics: Vec<String>,
@@ -83,6 +82,37 @@ struct UsageFact {
     usage: SessionUsageSummary,
 }
 
+/// 已解码的会话用量。键里带上原生更新时间和记录定位，会话继续写入后
+/// 会自动换成新键；同一份正文在进程内只解码一次。
+#[derive(Clone)]
+pub(super) struct CachedUsage {
+    usage: SessionUsageSummary,
+    /// 解码是否只覆盖了部分正文（截断、窗口或跳过的记录）。
+    read_partial: bool,
+    /// 会话自身的用量记录是否缺字段或前后数值不一致。
+    usage_partial: bool,
+    truncated: bool,
+    missing_records: u64,
+}
+
+pub(super) type UsageCache = Arc<Mutex<lru::LruCache<String, CachedUsage>>>;
+
+pub(super) fn new_usage_cache() -> UsageCache {
+    Arc::new(Mutex::new(lru::LruCache::new(
+        NonZeroUsize::new(20_000).expect("positive usage cache capacity"),
+    )))
+}
+
+fn usage_cache_key(record: &SessionHistoryRecord) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        record.record_key,
+        record.summary.updated_at.as_deref().unwrap_or(""),
+        record.summary.created_at.as_deref().unwrap_or(""),
+        record.locator.to_string_lossy(),
+    )
+}
+
 #[derive(Default)]
 struct SourceScanOutcome {
     usage: SourceUsageOutcome,
@@ -98,6 +128,8 @@ pub(crate) struct SourceUsageOutcome {
     scanned: u64,
     undated: u64,
     skipped: u64,
+    /// 其中正文已不可用、无法解码的会话数。
+    unavailable: u64,
     partial: bool,
 }
 
@@ -125,6 +157,7 @@ impl SourceUsageOutcome {
         self.scanned = self.scanned.saturating_add(1);
         if record.content_unavailable_reason.is_some() {
             self.skipped = self.skipped.saturating_add(1);
+            self.unavailable = self.unavailable.saturating_add(1);
             return;
         }
         let project = if record.summary.workdir.trim().is_empty() {
@@ -151,19 +184,20 @@ impl SourceUsageOutcome {
             ..Self::default()
         }
     }
-
-    pub(crate) fn with_partial(mut self, partial: bool) -> Self {
-        self.partial |= partial;
-        self
-    }
 }
 
 #[derive(Default)]
 struct SourceDecodeOutcome {
     facts: Vec<UsageFact>,
     skipped: u64,
+    /// 其中正文无法读取的会话数。
+    unavailable: u64,
     missing_records: u64,
     failed_reads: u64,
+    /// 原生用量记录缺少 token 字段或前后不一致的会话数。这是来源数据
+    /// 本身的缺口，不会随读取量放宽而消失，因此只记诊断，不把整份报告
+    /// 标记为“没有完整读取”。
+    incomplete_usage_sessions: u64,
     partial: bool,
     truncated: bool,
 }
@@ -181,6 +215,12 @@ impl SourceDecodeOutcome {
             diagnostics.push(format!(
                 "有 {} 条损坏或异常超长记录无法读取，相关会话的用量不完整",
                 self.missing_records
+            ));
+        }
+        if self.incomplete_usage_sessions > 0 {
+            diagnostics.push(format!(
+                "有 {} 个会话的原生用量记录缺少 token 字段或前后数值不一致，只能按已确认的部分合计",
+                self.incomplete_usage_sessions
             ));
         }
         if self.failed_reads > 0 {
@@ -202,6 +242,7 @@ pub(crate) struct CollectedUsageCandidates {
     scanned: u64,
     undated: u64,
     skipped: u64,
+    unavailable: u64,
     truncated: bool,
     partial: bool,
     diagnostics: Vec<String>,
@@ -224,6 +265,7 @@ impl CollectedUsageCandidates {
             scanned: 0,
             undated: 0,
             skipped: 0,
+            unavailable: 0,
             truncated: false,
             partial: false,
             diagnostics,
@@ -247,6 +289,7 @@ impl CollectedUsageCandidates {
             scanned,
             undated,
             mut skipped,
+            mut unavailable,
             mut truncated,
             mut partial,
             mut diagnostics,
@@ -261,8 +304,8 @@ impl CollectedUsageCandidates {
             total,
             format!("解码 {total} 个会话的用量"),
         );
-        let per_source_bytes =
-            (budget.max_bytes.min(REPORT_BYTES) / sources.len().max(1) as u64).max(1);
+        // 所有来源共享同一份预算：不再按来源切分字节额度，窗口内的
+        // 会话能读多少就读多少，由取消和阶段超时收口。
         let mut by_source = BTreeMap::<String, Vec<UsageCandidate>>::new();
         for candidate in candidates {
             by_source
@@ -279,12 +322,10 @@ impl CollectedUsageCandidates {
                         .iter()
                         .find(|(source, _)| source.id == source_id)?
                         .clone();
-                    let cache = state::source_resources(actor, &source).cache;
-                    let decode_budget = SessionReadBudget::new(
-                        budget.deadline,
-                        budget.cancelled.clone(),
-                        per_source_bytes,
-                    );
+                    let resources = state::source_resources(actor, &source);
+                    let cache = resources.cache.clone();
+                    let usage_cache = resources.usage.clone();
+                    let decode_budget = budget.clone();
                     let progress = DecodeProgress {
                         total,
                         processed: &processed,
@@ -295,6 +336,7 @@ impl CollectedUsageCandidates {
                             &source,
                             &config,
                             &cache,
+                            &usage_cache,
                             &decode_budget,
                             candidates,
                             progress,
@@ -316,6 +358,7 @@ impl CollectedUsageCandidates {
         let mut model_ids = BTreeSet::new();
         for outcome in decoded {
             skipped = skipped.saturating_add(outcome.skipped);
+            unavailable = unavailable.saturating_add(outcome.unavailable);
             partial |= outcome.partial;
             truncated |= outcome.truncated;
             diagnostics.extend(outcome.diagnostics());
@@ -340,6 +383,7 @@ impl CollectedUsageCandidates {
             scanned,
             undated,
             skipped,
+            unavailable,
             truncated,
             partial,
             diagnostics,
@@ -349,35 +393,31 @@ impl CollectedUsageCandidates {
     }
 }
 
-/// 合并各来源的候选并应用单次上限。项目视图和用量对账共用这一份裁剪规则。
+/// 合并各来源的候选。项目视图和用量对账共用这一份选择规则：窗口内的
+/// 会话全部保留，不再按单次上限裁剪。
 pub(super) fn build_usage_candidates(
     sources: HistorySourceList,
     period: &str,
     window_start: DateTime<Local>,
     window_end: DateTime<Local>,
     outcomes: Vec<SourceUsageOutcome>,
-    mut diagnostics: Vec<String>,
+    diagnostics: Vec<String>,
 ) -> CollectedUsageCandidates {
     let mut scanned = 0u64;
     let mut undated = 0u64;
     let mut skipped = 0u64;
+    let mut unavailable = 0u64;
     let mut partial = false;
     let mut candidates = Vec::new();
     for outcome in outcomes {
         scanned = scanned.saturating_add(outcome.scanned);
         undated = undated.saturating_add(outcome.undated);
         skipped = skipped.saturating_add(outcome.skipped);
+        unavailable = unavailable.saturating_add(outcome.unavailable);
         partial |= outcome.partial;
         candidates.extend(outcome.candidates);
     }
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.updated_at_ms));
-    let mut truncated = false;
-    if candidates.len() > MAX_REPORT_SESSIONS {
-        skipped = skipped.saturating_add((candidates.len() - MAX_REPORT_SESSIONS) as u64);
-        candidates.truncate(MAX_REPORT_SESSIONS);
-        truncated = true;
-        diagnostics.push(format!("单次最多统计最近 {MAX_REPORT_SESSIONS} 个会话"));
-    }
     CollectedUsageCandidates {
         period: period.to_string(),
         window_start,
@@ -385,7 +425,8 @@ pub(super) fn build_usage_candidates(
         scanned,
         undated,
         skipped,
-        truncated,
+        unavailable,
+        truncated: false,
         partial,
         diagnostics,
         candidates,
@@ -537,8 +578,8 @@ pub(super) fn load_history_source(
 }
 
 /// 扫描所有可用的原生来源，解码窗口内最近活跃的会话并汇总用量。
-/// 扫描/解码预算耗尽、损坏记录和单次上限都会写入诊断，不把部分结果
-/// 当作错误丢弃。
+/// 不限制读取的会话数或字节总量；读取被取消、来源目录不可读、
+/// 正文缺失或记录损坏时写入诊断，不把部分结果当作错误丢弃。
 pub(crate) fn collect_usage_report(
     actor: AgentSessionActor<'_>,
     period: &str,
@@ -568,11 +609,8 @@ pub(super) fn scan_usage_candidates(
             diagnostics,
         ));
     }
-    let per_source_bytes =
-        (budget.max_bytes.min(REPORT_BYTES) / sources.len().max(1) as u64).max(1);
-
     // 第一轮只扫描元数据，先得到窗口内的候选会话；解码留给第二轮，
-    // 这样单次上限可以按最近更新时间统一裁剪，而不是按来源平分。
+    // 所有来源共享同一份取消状态和字节计数。
     let outcomes = std::thread::scope(|threads| {
         let handles = sources
             .iter()
@@ -580,11 +618,7 @@ pub(super) fn scan_usage_candidates(
                 let source = source.clone();
                 let config = config.clone();
                 let cache = state::source_resources(actor, &source).cache;
-                let source_budget = SessionReadBudget::new(
-                    budget.deadline,
-                    budget.cancelled.clone(),
-                    per_source_bytes,
-                );
+                let source_budget = budget.clone();
                 threads.spawn(move || {
                     scan_usage_source(&source, &config, &cache, &source_budget, window_start_ms)
                 })
@@ -663,6 +697,7 @@ fn decode_usage_source(
     source: &AgentSessionSource,
     config: &SessionHistorySource,
     cache: &HistoryReadCache,
+    usage_cache: &UsageCache,
     budget: &SessionReadBudget,
     candidates: Vec<UsageCandidate>,
     progress: DecodeProgress<'_>,
@@ -672,6 +707,7 @@ fn decode_usage_source(
         Ok(adapter) => adapter,
         Err(_) => {
             outcome.skipped = candidates.len() as u64;
+            outcome.unavailable = candidates.len() as u64;
             return outcome;
         }
     };
@@ -690,13 +726,39 @@ fn decode_usage_source(
                         );
                     }
                     if budget.check().is_err() {
-                        // 预算耗尽后其余候选按跳过处理；报告保留已解码部分。
+                        // 已取消或阶段超时；其余候选按跳过处理，报告保留已解码部分。
                         outcome.skipped = outcome.skipped.saturating_add(1);
                         outcome.truncated = true;
                         outcome.partial = true;
                         continue;
                     }
-                    match Transcript::load(
+                    let key = usage_cache_key(&candidate.record);
+                    let cached = {
+                        let mut guard = usage_cache
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.get(&key).cloned()
+                    };
+                    if let Some(cached) = cached {
+                        outcome.partial |= cached.read_partial;
+                        outcome.truncated |= cached.truncated;
+                        outcome.incomplete_usage_sessions = outcome
+                            .incomplete_usage_sessions
+                            .saturating_add(u64::from(cached.usage_partial));
+                        outcome.missing_records = outcome
+                            .missing_records
+                            .saturating_add(cached.missing_records);
+                        outcome.facts.push(UsageFact {
+                            project: candidate.project,
+                            source_identity: candidate.source_identity,
+                            native_id: candidate.native_id,
+                            cli_kind: candidate.cli_kind,
+                            runtime_scope: candidate.runtime_scope,
+                            usage: cached.usage,
+                        });
+                        continue;
+                    }
+                    match Transcript::load_usage(
                         &candidate.workspace_id,
                         &candidate.record.record_key,
                         &candidate.record,
@@ -705,15 +767,38 @@ fn decode_usage_source(
                     ) {
                         Ok(transcript) => {
                             let mut usage = transcript.usage();
-                            usage.partial |= transcript.truncated
+                            // 会话自身的用量记录缺口（缺字段、数值前后不一致）
+                            // 只影响这个会话的合计，单独写入诊断；报告级的
+                            // partial 只表示读取没有覆盖全部内容。
+                            let usage_partial = usage.partial;
+                            let read_partial = transcript.truncated
                                 || transcript.window.is_some()
                                 || !transcript.complete
                                 || transcript.skipped_records > 0;
+                            usage.partial |= read_partial;
+                            outcome.incomplete_usage_sessions = outcome
+                                .incomplete_usage_sessions
+                                .saturating_add(u64::from(usage_partial));
                             outcome.missing_records = outcome
                                 .missing_records
                                 .saturating_add(transcript.skipped_records);
-                            outcome.partial |= usage.partial;
+                            outcome.partial |= read_partial;
                             outcome.truncated |= transcript.truncated;
+                            {
+                                let mut guard = usage_cache
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                guard.put(
+                                    key,
+                                    CachedUsage {
+                                        usage: usage.clone(),
+                                        read_partial,
+                                        usage_partial,
+                                        truncated: transcript.truncated,
+                                        missing_records: transcript.skipped_records,
+                                    },
+                                );
+                            }
                             outcome.facts.push(UsageFact {
                                 project: candidate.project,
                                 source_identity: candidate.source_identity,
@@ -729,7 +814,10 @@ fn decode_usage_source(
                             outcome.partial = true;
                         }
                         Err(_) => {
+                            // 预算仍充足却读不到正文，属于来源缺失、损坏或
+                            // 不支持的记录；放宽预算不会改变结果。
                             outcome.skipped = outcome.skipped.saturating_add(1);
+                            outcome.unavailable = outcome.unavailable.saturating_add(1);
                             outcome.failed_reads = outcome.failed_reads.saturating_add(1);
                         }
                     }
@@ -755,8 +843,9 @@ pub(crate) fn finalize_usage_report(
         scanned,
         undated,
         skipped,
+        unavailable,
         truncated,
-        mut partial,
+        partial,
         mut diagnostics,
         facts,
         ..
@@ -851,7 +940,9 @@ pub(crate) fn finalize_usage_report(
         totals.merge(&usage);
     }
     sort_models(&mut totals);
-    partial |= totals.partial;
+    // totals.partial 表示会话自身的用量记录缺口，已由诊断单独说明；
+    // 报告级 partial 只保留读取层面的缺口，避免把来源数据质量问题
+    // 说成“没有完整读取”。
     let mut accounts = accounts
         .into_iter()
         .map(
@@ -893,6 +984,7 @@ pub(crate) fn finalize_usage_report(
         scanned_sessions: scanned,
         counted_sessions: counted,
         skipped_sessions: skipped,
+        unavailable_sessions: unavailable,
         undated_sessions: undated,
         partial,
         truncated,
@@ -1024,6 +1116,7 @@ mod tests {
             scanned: facts.len() as u64,
             undated: 0,
             skipped: 0,
+            unavailable: 0,
             truncated: false,
             partial: false,
             diagnostics: Vec::new(),
@@ -1074,15 +1167,16 @@ mod tests {
         assert_eq!(outcome.undated, 1);
         assert_eq!(outcome.scanned, 2);
         assert_eq!(outcome.skipped, 1);
+        assert_eq!(outcome.unavailable, 1);
         assert_eq!(outcome.candidates.len(), 1);
         assert_eq!(outcome.candidates[0].project, "/fallback");
         assert_eq!(outcome.candidates[0].native_id, "candidate");
     }
 
     #[test]
-    fn usage_candidate_selection_keeps_newest_and_marks_truncation() {
+    fn usage_candidate_selection_keeps_every_session_newest_first() {
         let mut outcome = SourceUsageOutcome::default();
-        for index in 0..(MAX_REPORT_SESSIONS + 3) {
+        for index in 0..40 {
             let id = format!("session-{index}");
             outcome.candidates.push(UsageCandidate {
                 source_id: "source".into(),
@@ -1106,14 +1200,11 @@ mod tests {
             Vec::new(),
         );
 
-        assert!(built.truncated);
-        assert_eq!(built.candidates.len(), MAX_REPORT_SESSIONS);
-        assert_eq!(built.skipped, 3);
-        assert!(built
-            .diagnostics
-            .iter()
-            .any(|message| message.contains("300")));
-        assert_eq!(built.candidates[0].native_id, "session-302");
+        assert!(!built.truncated);
+        assert_eq!(built.candidates.len(), 40);
+        assert_eq!(built.skipped, 0);
+        assert_eq!(built.candidates[0].native_id, "session-39");
+        assert_eq!(built.candidates[39].native_id, "session-0");
     }
 
     #[test]
@@ -1167,11 +1258,38 @@ mod tests {
         let mut inputs = collected(vec![fact("/work/alpha", "model-a", 10, 1)]);
         inputs.partial = true;
         inputs.truncated = true;
+        inputs.skipped = 3;
+        inputs.unavailable = 2;
         inputs.diagnostics = vec!["同一诊断".into(), "同一诊断".into(), String::new()];
         let report = finalize_usage_report(inputs, &[], None, Some("价格资料不可用".into()));
         assert!(report.partial);
         assert!(report.truncated);
+        assert_eq!(report.skipped_sessions, 3);
+        assert_eq!(report.unavailable_sessions, 2);
         assert_eq!(report.diagnostics, vec!["同一诊断".to_string()]);
         assert_eq!(report.pricing_error.as_deref(), Some("价格资料不可用"));
+    }
+
+    #[test]
+    fn usage_record_gaps_do_not_mark_the_report_as_partially_read() {
+        let mut facts = vec![fact("/work/alpha", "model-a", 10, 1)];
+        facts[0].usage.partial = true;
+        let report = finalize_usage_report(collected(facts), &[], None, None);
+        assert!(report.totals.partial);
+        assert!(!report.partial);
+        assert!(!report.truncated);
+    }
+
+    #[test]
+    fn incomplete_usage_records_are_explained_by_diagnostics() {
+        let outcome = SourceDecodeOutcome {
+            incomplete_usage_sessions: 2,
+            ..SourceDecodeOutcome::default()
+        };
+        assert!(!outcome.partial);
+        assert!(outcome
+            .diagnostics()
+            .iter()
+            .any(|line| line.contains("2 个会话") && line.contains("缺少 token 字段")));
     }
 }

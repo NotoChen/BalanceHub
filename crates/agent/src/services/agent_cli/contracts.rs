@@ -1710,6 +1710,14 @@ impl SessionHistoryWorkspace {
             self.diagnostics.push(message.into());
         }
     }
+
+    /// 单个会话的正文缺失、索引不一致或解析失败只影响该会话本身，
+    /// 来源枚举仍然完整。记录说明但不把整个来源标记为不完整。
+    pub(crate) fn note(&mut self, message: impl Into<String>) {
+        if self.diagnostics.len() < 4 {
+            self.diagnostics.push(message.into());
+        }
+    }
 }
 
 /// A request-owned budget. It is shared with native file readers, so cancelling
@@ -2041,5 +2049,21 @@ impl EndpointAdapter {
 
     pub(crate) fn normalize_base_url(&self, base_url: &str) -> String {
         (self.normalize_base_url)(base_url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_body_gaps_do_not_mark_the_workspace_incomplete() {
+        let mut workspace = SessionHistoryWorkspace::new(Path::new("/work/demo"));
+        workspace.note("会话正文已不可用");
+        assert!(workspace.complete);
+        assert_eq!(workspace.diagnostics, vec!["会话正文已不可用".to_string()]);
+
+        workspace.failed("目录不可读");
+        assert!(!workspace.complete);
     }
 }

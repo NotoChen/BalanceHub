@@ -1,41 +1,17 @@
 use serde::{Deserialize, Serialize};
 
-use super::{AgentCliKind, SessionUsageSummary};
+use super::AgentCliKind;
 
-fn default_project_period() -> String {
-    "7d".to_string()
-}
-
-fn default_include_usage() -> bool {
-    true
-}
-
-/// 项目视图：按原生会话的工作目录聚合跨 Agent 会话与周期用量。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 项目视图：按原生会话的工作目录聚合跨 Agent 的会话元数据。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentProjectReportRequest {
     pub consumer_id: String,
     pub request_id: u64,
-    /// 用量统计周期，与站点用量趋势和工作台用量对账共用同一组周期名。
-    #[serde(default = "default_project_period")]
-    pub period: String,
-    /// 是否解码周期内的会话正文用于估算消耗；关闭时只返回元数据。
-    #[serde(default = "default_include_usage")]
-    pub include_usage: bool,
 }
 
-impl Default for AgentProjectReportRequest {
-    fn default() -> Self {
-        Self {
-            consumer_id: String::new(),
-            request_id: 0,
-            period: default_project_period(),
-            include_usage: true,
-        }
-    }
-}
-
-/// 项目视图的后台读取阶段。扫描按原生来源计数，解码按候选会话计数。
+/// 项目视图的后台读取阶段。扫描按原生来源计数。
+/// `Decoding` 只由独立的用量报告内部使用，项目扫描不会发出。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentProjectProgressPhase {
@@ -73,6 +49,14 @@ pub struct AgentProjectAccount {
     pub sessions: u64,
 }
 
+/// 一个自然月的会话数量。月份按本机时区归入 `YYYY-MM`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProjectMonth {
+    pub month: String,
+    pub sessions: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProject {
@@ -85,28 +69,23 @@ pub struct AgentProject {
     pub last_activity: Option<String>,
     pub agents: Vec<AgentProjectAgent>,
     pub accounts: Vec<AgentProjectAccount>,
-    /// 本周期内成功解码并计入消耗的会话数。
-    pub usage_sessions: u64,
-    pub usage: SessionUsageSummary,
+    /// 按会话最近更新时间汇总的自然月活动，全部时间范围。
+    pub activity: Vec<AgentProjectMonth>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProjectReport {
-    pub period: String,
     pub generated_at: String,
-    pub window_start: String,
-    pub window_end: String,
     /// 本次扫描到的全部原生会话数（含缺少时间的会话）。
     pub sessions: u64,
     pub undated_sessions: u64,
-    /// 本周期内成功解码的会话数；未启用消耗统计时为 0。
-    pub decoded_sessions: u64,
-    pub skipped_sessions: u64,
+    /// 有来源或会话目录没能完整读取，或读取被中断；当前列表只包含
+    /// 实际读到的内容。
     pub partial: bool,
-    pub truncated: bool,
     pub projects: Vec<AgentProject>,
+    /// 全部项目按月汇总的会话活动，用于项目页时间轴。
+    pub activity: Vec<AgentProjectMonth>,
     pub diagnostics: Vec<String>,
     pub account_retention_days: u32,
-    pub pricing_error: Option<String>,
 }

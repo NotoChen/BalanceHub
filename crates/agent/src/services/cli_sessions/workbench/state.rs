@@ -63,6 +63,8 @@ pub(super) struct SourceResources {
     pub cache: super::budget::HistoryReadCache,
     /// Process-wide transcript cache; every source shares one byte budget.
     pub transcripts: TranscriptCache,
+    /// 已解码的会话用量；重复扫描和切换周期时直接复用。
+    pub usage: super::usage_report::UsageCache,
     pub used_at: Instant,
 }
 
@@ -244,6 +246,7 @@ pub(super) fn source_resources(
     let resource = SourceResources {
         cache: Default::default(),
         transcripts: shared_transcripts(),
+        usage: super::usage_report::new_usage_cache(),
         used_at: Instant::now(),
     };
     registry.sources.insert(key, resource.clone());

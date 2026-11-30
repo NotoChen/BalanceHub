@@ -25,11 +25,18 @@ pub(crate) fn run() {
         .build()
         .expect("无法创建异步运行时");
     tauri::async_runtime::set(runtime.handle().clone());
-    tauri::Builder::default()
-        // 必须是第一个插件：在 setup 和后台调度启动前拦截第二个实例。
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // 单实例 socket 只按 bundle id 命名：开发版与安装版同 id 时，开发版会
+    // 被当成第二个实例在启动阶段直接退出，还会把安装版窗口唤到前台。
+    // 开发构建跳过仲裁，保证隔离的调试进程能和安装版同时运行；重复的
+    // 开发实例由 dev:session 脚本自己拦截。发布构建仍以它作为第一个插件，
+    // 在 setup 和后台调度启动前拦截第二个实例。
+    if !cfg!(debug_assertions) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main_window(app);
-        }))
+        }));
+    }
+    builder
         .manage(AppUpdaterState::default())
         .manage(tray::TrayAvailability::default())
         .manage(crate::state::ExitGuardState::default())
@@ -77,6 +84,8 @@ pub(crate) fn run() {
             estimate_session_usage,
             get_agent_usage_report,
             get_agent_projects,
+            get_agent_project_preferences,
+            update_agent_project_preference,
             prepare_agent_handoff,
             get_temporary_cli_assets,
             list_temporary_cli_profiles,
@@ -501,7 +510,8 @@ fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         sync.start_worker();
     }
 
-    // 单实例插件已在 setup 前完成仲裁，只有主实例会启动后台调度。
+    // 发布构建的单实例插件已在 setup 前完成仲裁，只有主实例会启动后台调度；
+    // 开发构建不参与仲裁，由 dev:session 脚本保证只有一个开发实例。
     services::scheduler::start();
     // Agent 后台服务：本机状态初始化、runtime 持久化、自动升级与临时目录清扫。
     balancehub_agent::start_background();

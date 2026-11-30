@@ -35,7 +35,6 @@ import AgentWorkspaceIcon from "./AgentWorkspaceIcon.vue";
 import AgentRuntimeList from "../AgentRuntimeList.vue";
 import SessionReader from "./SessionReader.vue";
 import UsageReconciliationModal from "./UsageReconciliationModal.vue";
-import AgentProjectModal from "./AgentProjectModal.vue";
 import AgentHandoffModal from "./AgentHandoffModal.vue";
 
 const props = defineProps<{
@@ -52,6 +51,7 @@ const emit = defineEmits<{
   refreshRuntime: [];
   activateRuntime: [session: AgentRuntimeSession];
   launch: [provider: Provider, cliKind: AgentCliKind, context?: TemporaryCliLaunchContext];
+  openProjects: [];
 }>();
 const navigation = useAgentWorkspaceStore();
 const { sessionHistoryQuery: query, sessionEnvironment } = storeToRefs(navigation);
@@ -79,7 +79,6 @@ const history = reactive(
 const resumeRow = ref<AgentSessionRow | null>(null);
 const relocationRow = ref<AgentSessionRow | null>(null);
 const usageVisible = ref(false);
-const projectsVisible = ref(false);
 const relocationRevision = ref('');
 function openRelocation(row: AgentSessionRow) { if (!history.scope) return; relocationRevision.value = history.scope.revision; relocationRow.value = row; }
 const handoffRow = ref<AgentSessionRow | null>(null);
@@ -273,7 +272,7 @@ defineExpose({ refresh });
         <a-button
           v-if="navigation.sessionView === 'history'"
           size="small"
-          @click="projectsVisible = true"
+          @click="emit('openProjects')"
           ><template #icon><FolderGit2 :size="14" /></template>项目视图</a-button
         ><a-button size="small" @click="usageVisible = true"
           ><template #icon><ChartColumn :size="14" /></template>用量对账</a-button
@@ -525,11 +524,6 @@ defineExpose({ refresh });
     </p>
 
     <UsageReconciliationModal :visible="usageVisible" @close="usageVisible = false" />
-    <AgentProjectModal
-      :visible="projectsVisible"
-      @close="projectsVisible = false"
-      @filter="navigation.selectSessionWorkspace($event)"
-    />
     <AgentHandoffModal
       :visible="Boolean(handoffRow)"
       :row="handoffRow"

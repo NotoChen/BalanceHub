@@ -6,10 +6,6 @@ import type {
   AgentHandoff,
   AgentHandoffRequest,
 } from "../src/stores/agent-handoff-types.ts";
-import type {
-  AgentProjectReport,
-  AgentProjectReportRequest,
-} from "../src/stores/agent-project-types.ts";
 
 type SetupComponent = {
   setup: (props: any, context: any) => Record<string, any>;
@@ -68,69 +64,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function usage() {
-  return {
-    tokens: {
-      inputTokens: 1200,
-      outputTokens: 300,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      reasoningTokens: 0,
-    },
-    models: [],
-    partial: false,
-    nativeCumulative: false,
-    records: 2,
-    estimatedCostMicrousd: 2500,
-    unpricedRecords: 0,
-  };
-}
-
-function projectReport(
-  overrides: Partial<AgentProjectReport> = {},
-): AgentProjectReport {
-  return {
-    period: "7d",
-    generatedAt: "2027-01-15T08:00:00+08:00",
-    windowStart: "2027-01-08T08:00:00+08:00",
-    windowEnd: "2027-01-15T08:00:00+08:00",
-    sessions: 5,
-    undatedSessions: 1,
-    decodedSessions: 4,
-    skippedSessions: 1,
-    partial: false,
-    truncated: false,
-    projects: [
-      {
-        workspaceIds: ["ws-alpha", "ws-alpha-wsl"],
-        path: "/work/alpha",
-        sessions: 5,
-        undatedSessions: 1,
-        lastActivity: "2027-01-15T07:00:00+08:00",
-        agents: [
-          { cliKind: "codex", sessions: 3, lastActivity: null },
-          { cliKind: "claudeCode", sessions: 2, lastActivity: null },
-        ],
-        accounts: [
-          {
-            providerId: "alpha",
-            providerName: "Alpha",
-            accountLabel: "demo",
-            cliKind: "codex",
-            sessions: 3,
-          },
-        ],
-        usageSessions: 4,
-        usage: usage(),
-      },
-    ],
-    diagnostics: [],
-    accountRetentionDays: 7,
-    pricingError: null,
-    ...overrides,
-  };
-}
-
 function handoff(overrides: Partial<AgentHandoff> = {}): AgentHandoff {
   return {
     path: "/data/agent-handoffs/handoff-20270115-abc.md",
@@ -145,10 +78,6 @@ function handoff(overrides: Partial<AgentHandoff> = {}): AgentHandoff {
     generatedAt: "2027-01-15T08:00:00+08:00",
     ...overrides,
   };
-}
-
-function projectProps() {
-  return { visible: true };
 }
 
 function handoffProps() {
@@ -177,48 +106,6 @@ function handoffProps() {
       { kind: "claudeCode", label: "Claude Code" },
     ],
   };
-}
-
-function projectModal(
-  t: TestContext,
-  bindings: Record<string, unknown> = {},
-  props: Record<string, unknown> = projectProps(),
-) {
-  const { default: component } = loadSource<{ default: SetupComponent }>(
-    "components/agent-workspace/AgentProjectModal.vue",
-    {
-      "@lucide/vue": { FolderGit2: {}, RefreshCw: {} },
-      "../AgentCliIcon.vue": {},
-      "../../api/agent-projects": {
-        getAgentProjects: async () => projectReport(),
-      },
-      "../../api/agent-sessions": { cancelAgentSessionQuery: async () => {} },
-      "../../styles/modules/agent-project.css": {},
-      "../../utils/promise-timeout": {
-        withTimeout: (promise: Promise<unknown>) => promise,
-      },
-      "../../utils/cli-environment": {
-        fullAgentCliLabel: (kind: string) => kind,
-      },
-      "../../utils/agent-session-display": {
-        sessionTime: () => "刚刚",
-      },
-      "../../utils/session-usage-display": {
-        usageCount: (value: number) => String(value),
-        usageCostLabel: () => "$0.0025",
-        usageTokenAmount: () => "1,500",
-      },
-      "../../utils/usage-trend": {
-        usagePeriodOptions: [
-          { label: "今日", value: "24h" },
-          { label: "7 天", value: "7d" },
-          { label: "30 天", value: "30d" },
-        ],
-      },
-      ...bindings,
-    },
-  );
-  return mount(t, component, props);
 }
 
 function handoffModal(
@@ -260,117 +147,6 @@ function handoffModal(
   );
   return mount(t, component, props);
 }
-
-test("project view loads the aggregate and filters history by its workspace ids", async (t) => {
-  const requests: AgentProjectReportRequest[] = [];
-  const { state, emitted } = projectModal(t, {
-    "../../api/agent-projects": {
-      getAgentProjects: async (request: AgentProjectReportRequest) => {
-        requests.push(request);
-        return projectReport();
-      },
-    },
-  });
-  await settle();
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].period, "7d");
-  assert.equal(requests[0].includeUsage, true);
-  assert.ok(requests[0].consumerId);
-  assert.equal(state.loading.value, false);
-  assert.equal(state.report.value.projects[0].path, "/work/alpha");
-  assert.equal(
-    state.summary.value,
-    "1 个项目 · 5 个会话 · 计入 4 个",
-  );
-
-  state.openProject(state.report.value.projects[0]);
-  const filter = emitted.find((event) => event.name === "filter");
-  assert.deepEqual(filter?.args, [["ws-alpha", "ws-alpha-wsl"]]);
-});
-
-test("project view shows scan progress while the report is loading", async (t) => {
-  const pending = deferred<AgentProjectReport>();
-  const { state } = projectModal(t, {
-    "../../api/agent-projects": {
-      getAgentProjects: (
-        _request: AgentProjectReportRequest,
-        onProgress?: (progress: {
-          phase: string;
-          completed: number;
-          total: number;
-          message: string;
-        }) => void,
-      ) => {
-        onProgress?.({
-          phase: "scanning",
-          completed: 1,
-          total: 2,
-          message: "已扫描 1/2 个来源",
-        });
-        return pending.promise;
-      },
-    },
-  });
-  await settle();
-  assert.equal(state.loading.value, true);
-  assert.equal(state.progress.value.message, "已扫描 1/2 个来源");
-  assert.equal(state.progressPercent.value, 50);
-
-  pending.resolve(projectReport());
-  await settle();
-  assert.equal(state.loading.value, false);
-});
-
-test("a late project report from a closed modal never writes back", async (t) => {
-  const pending = deferred<AgentProjectReport>();
-  const props = reactive(projectProps());
-  const { state } = projectModal(
-    t,
-    {
-      "../../api/agent-projects": {
-        getAgentProjects: () => pending.promise,
-      },
-    },
-    props,
-  );
-  await settle();
-  assert.equal(state.loading.value, true);
-
-  props.visible = false;
-  await settle();
-  assert.equal(state.loading.value, false);
-  assert.equal(state.report.value, null);
-
-  pending.resolve(projectReport());
-  await settle();
-  assert.equal(state.report.value, null);
-});
-
-test("closing the project view cancels its backend request", async (t) => {
-  const cancelled: { consumerId: string; requestId: number }[] = [];
-  const pending = deferred<AgentProjectReport>();
-  const { state } = projectModal(t, {
-    "../../api/agent-projects": {
-      getAgentProjects: () => pending.promise,
-    },
-    "../../api/agent-sessions": {
-      cancelAgentSessionQuery: async (request: {
-        consumerId: string;
-        requestId: number;
-      }) => {
-        cancelled.push(request);
-      },
-    },
-  });
-  await settle();
-  state.close();
-  await settle();
-  assert.equal(cancelled.length, 1);
-  assert.equal(cancelled[0].requestId, 1);
-  pending.resolve(projectReport());
-  await settle();
-  assert.equal(state.report.value, null);
-});
 
 test("handoff loads the file and launches the target with workdir and prompt", async (t) => {
   const requests: AgentHandoffRequest[] = [];

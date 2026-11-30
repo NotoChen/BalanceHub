@@ -1,51 +1,36 @@
 //! 项目视图：按原生会话的工作目录聚合跨 Agent 的会话数、Agent 分布、
-//! 启动记录中的账号和最近活动，并可选附加周期用量。
+//! 启动记录中的账号和最近活动。
 //!
-//! 这里只扫描会话元数据；周期用量复用 `usage_report` 的两阶段读取，
-//! 不维护第二套解码或计价实现。项目路径来自会话自身记录的工作目录，
-//! 不要求事先登记工作空间。
+//! 这里只扫描会话元数据，不读取会话正文；项目路径来自会话自身记录的
+//! 工作目录，不要求事先登记工作空间。
 
 use super::{
     emit_progress, hash, scope, state,
     usage_report::{
-        attribution_index, build_usage_candidates, dedupe, history_sources, load_history_source,
-        parse_timestamp_ms, usage_window_start, AttributionKey, CollectedUsageCandidates,
-        SourceUsageOutcome,
+        attribution_index, dedupe, history_sources, load_history_source, parse_timestamp_ms,
+        AttributionKey,
     },
     AgentSessionActor, ProjectProgressReporter,
 };
 use crate::{
     models::{
-        AgentCliKind, AgentProject, AgentProjectAccount, AgentProjectAgent,
-        AgentProjectProgressPhase, AgentProjectReport, AgentUsageProject, AgentUsageReport,
-        Provider,
+        AgentCliKind, AgentProject, AgentProjectAccount, AgentProjectAgent, AgentProjectMonth,
+        AgentProjectProgressPhase, AgentProjectReport, Provider,
     },
     services::agent_cli::contracts::{SessionHistorySource, SessionReadBudget},
 };
 use chrono::{DateTime, Local};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 pub(crate) struct CollectedProjectReport {
-    period: String,
-    window_start: DateTime<Local>,
-    window_end: DateTime<Local>,
     sessions: u64,
     undated: u64,
     projects: Vec<ProjectAggregate>,
     partial: bool,
     diagnostics: Vec<String>,
-    usage_candidates: Option<CollectedUsageCandidates>,
-}
-
-impl CollectedProjectReport {
-    /// 取出同一次扫描产生的用量候选。项目视图随后单独解码正文，
-    /// 失败时仍可只返回项目元数据。
-    pub(crate) fn take_usage_candidates(&mut self) -> Option<CollectedUsageCandidates> {
-        self.usage_candidates.take()
-    }
 }
 
 struct ProjectAggregate {
@@ -54,6 +39,7 @@ struct ProjectAggregate {
     sessions: u64,
     undated: u64,
     last_activity_ms: Option<i64>,
+    months: BTreeMap<String, u64>,
     agents: BTreeMap<AgentCliKind, AgentAggregate>,
     accounts: BTreeMap<(String, String, AgentCliKind), AccountAggregate>,
 }
@@ -66,6 +52,7 @@ impl ProjectAggregate {
             sessions: 0,
             undated: 0,
             last_activity_ms: None,
+            months: BTreeMap::new(),
             agents: BTreeMap::new(),
             accounts: BTreeMap::new(),
         }
@@ -76,6 +63,10 @@ impl ProjectAggregate {
         self.sessions = self.sessions.saturating_add(other.sessions);
         self.undated = self.undated.saturating_add(other.undated);
         self.last_activity_ms = max_option(self.last_activity_ms, other.last_activity_ms);
+        for (month, sessions) in other.months {
+            let entry = self.months.entry(month).or_default();
+            *entry = entry.saturating_add(sessions);
+        }
         for (kind, agent) in other.agents {
             self.agents.entry(kind).or_default().merge(agent);
         }
@@ -113,25 +104,17 @@ struct AccountAggregate {
 #[derive(Default)]
 struct ProjectSourceOutcome {
     projects: Vec<ProjectAggregate>,
-    usage: Option<SourceUsageOutcome>,
     partial: bool,
     diagnostics: Vec<String>,
     error: Option<String>,
 }
 
 /// 扫描所有可用的原生来源，按项目工作目录聚合全部会话的元数据。
-/// 启用用量统计时，同一次遍历还会收集周期内的用量候选；正文解码由
-/// 调用方在第二阶段单独执行。
 pub(crate) fn collect_project_report(
     actor: AgentSessionActor<'_>,
-    period: &str,
     budget: &SessionReadBudget,
-    include_usage: bool,
     reporter: Option<ProjectProgressReporter>,
 ) -> Result<CollectedProjectReport, String> {
-    let window_end = Local::now();
-    let window_start = usage_window_start(period, window_end)?;
-    let window_start_ms = window_start.timestamp_millis();
     let (sources, mut diagnostics) = history_sources(actor)?;
     if sources.is_empty() {
         diagnostics.push("没有可用的原生会话来源".into());
@@ -143,15 +126,11 @@ pub(crate) fn collect_project_report(
             "没有可用的原生会话来源",
         );
         return Ok(CollectedProjectReport {
-            period: period.to_string(),
-            window_start,
-            window_end,
             sessions: 0,
             undated: 0,
             projects: Vec::new(),
             partial: false,
             diagnostics,
-            usage_candidates: None,
         });
     }
     let (attribution, account_capped) = attribution_index();
@@ -167,7 +146,6 @@ pub(crate) fn collect_project_report(
         format!("扫描 {total_sources} 个原生来源"),
     );
     let scanned_sources = AtomicU64::new(0);
-    let per_source_bytes = (budget.max_bytes / sources.len().max(1) as u64).max(1);
     let outcomes = std::thread::scope(|threads| {
         let handles = sources
             .iter()
@@ -175,11 +153,8 @@ pub(crate) fn collect_project_report(
                 let source = source.clone();
                 let config = config.clone();
                 let cache = state::source_resources(actor, &source).cache;
-                let source_budget = SessionReadBudget::new(
-                    budget.deadline,
-                    budget.cancelled.clone(),
-                    per_source_bytes,
-                );
+                // 所有来源共享同一份取消状态和字节计数；统计不再按来源切预算。
+                let source_budget = budget.clone();
                 let attribution = &attribution;
                 let reporter = reporter.clone();
                 let scanned_sources = &scanned_sources;
@@ -190,8 +165,6 @@ pub(crate) fn collect_project_report(
                         &cache,
                         &source_budget,
                         attribution,
-                        window_start_ms,
-                        include_usage,
                     );
                     let done = scanned_sources.fetch_add(1, Ordering::Relaxed) + 1;
                     emit_progress(
@@ -214,7 +187,6 @@ pub(crate) fn collect_project_report(
     let mut sessions = 0u64;
     let mut undated = 0u64;
     let mut partial = false;
-    let mut usage_outcomes = Vec::with_capacity(outcomes.len());
     let mut by_path = BTreeMap::<String, ProjectAggregate>::new();
     for (index, outcome) in outcomes.into_iter().enumerate() {
         sessions = sessions.saturating_add(
@@ -236,9 +208,6 @@ pub(crate) fn collect_project_report(
             diagnostics.push(format!("{}：{error}", sources[index].0.label));
         }
         diagnostics.extend(outcome.diagnostics);
-        if let Some(usage) = outcome.usage {
-            usage_outcomes.push(usage);
-        }
         for project in outcome.projects {
             match by_path.get_mut(&project.path) {
                 Some(existing) => existing.merge(project),
@@ -259,28 +228,12 @@ pub(crate) fn collect_project_report(
             .cmp(&left.last_activity_ms)
             .then_with(|| left.path.cmp(&right.path))
     });
-    let usage_candidates = include_usage.then(|| {
-        // 扫描诊断已经进入项目报告，用量候选只补自己的截断说明，
-        // 避免同一来源错误在两份报告里重复出现。
-        build_usage_candidates(
-            sources,
-            period,
-            window_start,
-            window_end,
-            usage_outcomes,
-            Vec::new(),
-        )
-    });
     Ok(CollectedProjectReport {
-        period: period.to_string(),
-        window_start,
-        window_end,
         sessions,
         undated,
         projects,
         partial,
         diagnostics: dedupe(diagnostics),
-        usage_candidates,
     })
 }
 
@@ -290,8 +243,6 @@ fn collect_project_source(
     cache: &super::budget::HistoryReadCache,
     budget: &SessionReadBudget,
     attribution: &HashMap<AttributionKey, super::usage_report::Attribution>,
-    window_start_ms: i64,
-    include_usage: bool,
 ) -> ProjectSourceOutcome {
     let mut outcome = ProjectSourceOutcome::default();
     let loaded = match load_history_source(source, config, cache, budget) {
@@ -299,12 +250,10 @@ fn collect_project_source(
         Err(error) => {
             outcome.error = Some(error);
             outcome.partial = true;
-            outcome.usage = include_usage.then(SourceUsageOutcome::failed);
             return outcome;
         }
     };
     outcome.diagnostics.extend(loaded.diagnostics);
-    let mut usage = include_usage.then(SourceUsageOutcome::default);
     let mut by_path = BTreeMap::<String, ProjectAggregate>::new();
     for workspace in loaded.workspaces {
         if !workspace.complete {
@@ -332,6 +281,10 @@ fn collect_project_source(
                 Some(updated_at_ms) => {
                     project.last_activity_ms =
                         max_option(project.last_activity_ms, Some(updated_at_ms));
+                    if let Some(month) = month_key(updated_at_ms) {
+                        let count = project.months.entry(month).or_default();
+                        *count = count.saturating_add(1);
+                    }
                     let agent = project.agents.entry(source.agent_kind).or_default();
                     agent.sessions = agent.sessions.saturating_add(1);
                     agent.last_activity_ms =
@@ -367,86 +320,38 @@ fn collect_project_source(
                     });
                 account.sessions = account.sessions.saturating_add(1);
             }
-            if let Some(usage) = usage.as_mut() {
-                usage.observe(
-                    source,
-                    &workspace_id,
-                    &workspace.workdir,
-                    record,
-                    window_start_ms,
-                );
-            }
         }
     }
     outcome.projects = by_path.into_values().collect();
-    outcome.usage = usage.map(|usage| usage.with_partial(outcome.partial));
     outcome
 }
 
-/// 把周期用量附加到项目元数据上。用量读取失败不会丢掉项目列表，
-/// 只写入诊断并保持用量为空。
+/// 把扫描结果整理成项目报告；项目路径与账号展示名在这里收口。
 pub(crate) fn finalize_project_report(
     collected: CollectedProjectReport,
     providers: &[Provider],
-    usage: Option<AgentUsageReport>,
-    usage_error: Option<String>,
 ) -> AgentProjectReport {
     let CollectedProjectReport {
-        period,
-        window_start,
-        window_end,
         sessions,
         undated,
         projects,
-        mut partial,
-        mut diagnostics,
-        usage_candidates: _,
+        partial,
+        diagnostics,
     } = collected;
-    if let Some(error) = usage_error {
-        diagnostics.push(error);
-    }
     let providers_by_id = providers
         .iter()
         .map(|provider| (provider.identity.id.as_str(), provider))
         .collect::<HashMap<_, _>>();
-    let mut usage_by_path = HashMap::<String, AgentUsageProject>::new();
-    let mut decoded_sessions = 0;
-    let mut skipped_sessions = 0;
-    let mut truncated = false;
-    let mut pricing_error = None;
-    if let Some(usage) = usage {
-        partial |= usage.partial;
-        truncated = usage.truncated;
-        decoded_sessions = usage.counted_sessions;
-        skipped_sessions = usage.skipped_sessions;
-        pricing_error = usage.pricing_error;
-        diagnostics.extend(
-            usage
-                .diagnostics
-                .into_iter()
-                .map(|item| format!("用量：{item}")),
-        );
-        for project in usage.projects {
-            usage_by_path.insert(project.path.clone(), project);
+    let mut total_months = BTreeMap::<String, u64>::new();
+    for project in &projects {
+        for (month, sessions) in &project.months {
+            let count = total_months.entry(month.clone()).or_default();
+            *count = count.saturating_add(*sessions);
         }
-    }
-    let known_paths = projects
-        .iter()
-        .map(|project| project.path.clone())
-        .collect::<HashSet<_>>();
-    let missing_usage_projects = usage_by_path
-        .keys()
-        .filter(|path| !known_paths.contains(*path))
-        .count();
-    if missing_usage_projects > 0 {
-        diagnostics.push(format!(
-            "有 {missing_usage_projects} 个用量项目未出现在会话扫描结果中"
-        ));
     }
     let mut projects = projects
         .into_iter()
         .map(|project| {
-            let usage_project = usage_by_path.remove(&project.path);
             let agents = project
                 .agents
                 .into_iter()
@@ -495,15 +400,14 @@ pub(crate) fn finalize_project_report(
                 last_activity: format_timestamp(project.last_activity_ms),
                 agents,
                 accounts,
-                usage_sessions: usage_project.as_ref().map(|p| p.sessions).unwrap_or(0),
-                usage: usage_project
-                    .map(|project| project.usage)
-                    .unwrap_or_default(),
+                activity: project
+                    .months
+                    .into_iter()
+                    .map(|(month, sessions)| AgentProjectMonth { month, sessions })
+                    .collect(),
             }
         })
         .collect::<Vec<_>>();
-    // 用量路径与元数据路径理论上一致；若来源在两次读取间变化，仍保留
-    // 元数据排序，不把用量项目单独插到列表里。
     projects.sort_by(|left, right| {
         right
             .last_activity
@@ -511,21 +415,23 @@ pub(crate) fn finalize_project_report(
             .then_with(|| left.path.cmp(&right.path))
     });
     AgentProjectReport {
-        period,
         generated_at: Local::now().to_rfc3339(),
-        window_start: window_start.to_rfc3339(),
-        window_end: window_end.to_rfc3339(),
         sessions,
         undated_sessions: undated,
-        decoded_sessions,
-        skipped_sessions,
         partial,
-        truncated,
         projects,
+        activity: total_months
+            .into_iter()
+            .map(|(month, sessions)| AgentProjectMonth { month, sessions })
+            .collect(),
         diagnostics: dedupe(diagnostics),
         account_retention_days: crate::services::cli_runtime::EXITED_INSTANCE_RETENTION_DAYS,
-        pricing_error,
     }
+}
+
+fn month_key(milliseconds: i64) -> Option<String> {
+    DateTime::from_timestamp_millis(milliseconds)
+        .map(|date| date.with_timezone(&Local).format("%Y-%m").to_string())
 }
 
 fn max_option(left: Option<i64>, right: Option<i64>) -> Option<i64> {
@@ -539,4 +445,85 @@ fn format_timestamp(milliseconds: Option<i64>) -> Option<String> {
     milliseconds
         .and_then(DateTime::from_timestamp_millis)
         .map(|date| date.with_timezone(&Local).to_rfc3339())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timestamp_ms(value: &str) -> i64 {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    fn aggregate(
+        path: &str,
+        workspace_id: &str,
+        sessions: u64,
+        months: &[(&str, u64)],
+    ) -> ProjectAggregate {
+        let mut project = ProjectAggregate::new(workspace_id.to_string(), path.to_string());
+        project.sessions = sessions;
+        for (month, count) in months {
+            project.months.insert((*month).to_string(), *count);
+        }
+        project
+    }
+
+    #[test]
+    fn finalize_keeps_all_time_month_activity() {
+        let alpha = "/work/alpha".to_string();
+        let beta = "/work/beta".to_string();
+        let mut first = aggregate(&alpha, "ws-alpha", 3, &[("2026-12", 1), ("2027-01", 2)]);
+        first.last_activity_ms = Some(timestamp_ms("2027-01-15T12:00:00+00:00"));
+        let second = aggregate(&beta, "ws-beta", 1, &[("2027-01", 1)]);
+        let collected = CollectedProjectReport {
+            sessions: 4,
+            undated: 0,
+            projects: vec![first, second],
+            partial: false,
+            diagnostics: Vec::new(),
+        };
+
+        let report = finalize_project_report(collected, &[]);
+        assert_eq!(report.sessions, 4);
+        let alpha = report
+            .projects
+            .iter()
+            .find(|project| project.path == alpha)
+            .unwrap();
+        assert_eq!(
+            alpha.activity,
+            vec![
+                AgentProjectMonth {
+                    month: "2026-12".into(),
+                    sessions: 1,
+                },
+                AgentProjectMonth {
+                    month: "2027-01".into(),
+                    sessions: 2,
+                },
+            ]
+        );
+        let beta = report
+            .projects
+            .iter()
+            .find(|project| project.path == beta)
+            .unwrap();
+        assert_eq!(beta.sessions, 1);
+        assert_eq!(
+            report.activity,
+            vec![
+                AgentProjectMonth {
+                    month: "2026-12".into(),
+                    sessions: 1,
+                },
+                AgentProjectMonth {
+                    month: "2027-01".into(),
+                    sessions: 3,
+                },
+            ]
+        );
+    }
 }

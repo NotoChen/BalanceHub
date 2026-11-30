@@ -47,8 +47,12 @@ export interface AgentUsageReport {
   scannedSessions: number;
   countedSessions: number;
   skippedSessions: number;
+  /** 其中正文已不可用的会话数。 */
+  unavailableSessions: number;
   undatedSessions: number;
+  /** 有来源或会话目录没能完整读取，或读取被中断；当前只包含实际读到的内容。 */
   partial: boolean;
+  /** 有会话正文只读取到片段，只计入了可读取的部分。 */
   truncated: boolean;
   totals: SessionUsageSummary;
   accounts: AgentUsageAccount[];

@@ -1,232 +1,3012 @@
-.agent-project-heading {
+/* 项目页：桌面文件夹墙。画布是中性冷灰玻璃，底部铺环境色光斑，表面加
+   颗粒与背景模糊，形成磨砂亚克力质感；文件夹同时承担分类、状态和主操作
+   入口，不再用一整面统计卡片抢占视线。 */
+
+.agent-dashboard-content.has-project-wall {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 10px;
+  flex-direction: column;
 }
 
-.agent-project-title {
-  color: var(--color-text-2);
-  font-size: 12px;
-}
-
-.agent-project-summary {
-  color: var(--color-text-3);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.agent-project-body {
-  display: grid;
+.agent-dashboard-content.has-project-wall > .agent-project-panel {
+  /* 面板随内容增高，由外层 .agent-dashboard-content 负责滚动；
+     参与 flex 收缩会把超出视口的内容裁掉，滚轮就再也滚不动。 */
+  flex: 0 0 auto;
+  --project-canvas-1: #e2e7f5;
+  --project-canvas-2: #d7deeb;
+  --project-surface: rgba(255, 255, 255, 0.34);
+  --project-surface-strong: rgba(255, 255, 255, 0.88);
+  --project-line: rgba(28, 38, 56, 0.1);
+  --project-line-strong: rgba(28, 38, 56, 0.18);
+  --project-ink: #1b2230;
+  --project-muted: #616b7c;
+  --project-faint: #98a1b1;
+  --project-accent: #3e63dd;
+  --project-shadow: 0 24px 56px rgba(35, 48, 70, 0.13);
+  --project-glass: rgba(255, 255, 255, 0.44);
+  --project-glass-border: rgba(255, 255, 255, 0.62);
+  --project-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.68),
+    0 14px 34px rgba(35, 48, 70, 0.08);
+  --project-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  min-width: 0;
+  min-height: 100%;
+  flex-direction: column;
   gap: 14px;
+  padding: 18px 18px 14px;
+  border: 1px solid var(--project-line);
+  border-radius: 24px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.26), transparent 30%),
+    linear-gradient(180deg, var(--project-canvas-1), var(--project-canvas-2));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 30px 80px rgba(35, 48, 70, 0.12);
+  color: var(--project-ink);
+  overflow: clip;
 }
 
-.agent-project-note {
-  margin: 0;
-  color: var(--color-text-3);
-  font-size: 12px;
-  line-height: 1.6;
+.agent-project-panel::before {
+  position: absolute;
+  inset: -12% -8%;
+  z-index: -1;
+  background:
+    radial-gradient(50% 44% at 4% 0%, rgba(84, 105, 255, 0.72), transparent 72%),
+    radial-gradient(42% 38% at 98% 2%, rgba(255, 77, 148, 0.56), transparent 74%),
+    radial-gradient(46% 42% at 94% 100%, rgba(20, 190, 160, 0.56), transparent 74%),
+    radial-gradient(40% 36% at 0% 96%, rgba(255, 150, 50, 0.5), transparent 74%),
+    radial-gradient(36% 34% at 30% 42%, rgba(96, 132, 255, 0.4), transparent 76%),
+    radial-gradient(34% 32% at 72% 52%, rgba(190, 105, 255, 0.42), transparent 76%),
+    radial-gradient(40% 36% at 50% 90%, rgba(60, 220, 220, 0.3), transparent 76%),
+    radial-gradient(16% 18% at 22% 62%, rgba(255, 120, 180, 0.32), transparent 78%),
+    radial-gradient(15% 17% at 58% 70%, rgba(255, 200, 100, 0.28), transparent 78%),
+    radial-gradient(17% 19% at 84% 44%, rgba(90, 230, 200, 0.3), transparent 78%);
+  filter: blur(68px) saturate(1.25);
+  pointer-events: none;
+  content: "";
 }
 
-.agent-project-controls {
+.agent-project-panel::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-image: var(--project-grain);
+  background-size: 170px 170px;
+  mix-blend-mode: soft-light;
+  opacity: 0.5;
+  pointer-events: none;
+  content: "";
+}
+
+:root.theme-dark .agent-project-panel {
+  --project-canvas-1: #14161c;
+  --project-canvas-2: #0a0b0f;
+  --project-surface: rgba(255, 255, 255, 0.06);
+  --project-surface-strong: rgba(38, 42, 52, 0.92);
+  --project-line: rgba(255, 255, 255, 0.09);
+  --project-line-strong: rgba(255, 255, 255, 0.16);
+  --project-ink: #f2f5fa;
+  --project-muted: #9aa4b5;
+  --project-faint: #677081;
+  --project-accent: #8fb1ff;
+  --project-shadow: 0 28px 70px rgba(0, 0, 0, 0.5);
+  --project-glass: rgba(18, 20, 27, 0.62);
+  --project-glass-border: rgba(255, 255, 255, 0.11);
+  --project-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 18px 44px rgba(0, 0, 0, 0.36);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 32%),
+    linear-gradient(180deg, var(--project-canvas-1), var(--project-canvas-2));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 34px 90px rgba(0, 0, 0, 0.55);
+}
+
+:root.theme-dark .agent-project-panel::before {
+  background:
+    radial-gradient(50% 44% at 4% 0%, rgba(96, 116, 255, 0.7), transparent 72%),
+    radial-gradient(42% 38% at 98% 2%, rgba(255, 70, 140, 0.54), transparent 74%),
+    radial-gradient(46% 42% at 94% 100%, rgba(20, 210, 176, 0.52), transparent 74%),
+    radial-gradient(40% 36% at 0% 96%, rgba(255, 140, 40, 0.48), transparent 74%),
+    radial-gradient(36% 34% at 30% 42%, rgba(96, 132, 255, 0.38), transparent 76%),
+    radial-gradient(34% 32% at 72% 52%, rgba(190, 105, 255, 0.4), transparent 76%),
+    radial-gradient(40% 36% at 50% 90%, rgba(60, 220, 220, 0.28), transparent 76%),
+    radial-gradient(16% 18% at 22% 62%, rgba(255, 120, 180, 0.28), transparent 78%),
+    radial-gradient(15% 17% at 58% 70%, rgba(255, 200, 100, 0.24), transparent 78%),
+    radial-gradient(17% 19% at 84% 44%, rgba(90, 230, 200, 0.26), transparent 78%);
+}
+
+:root.theme-dark .agent-project-panel::after {
+  mix-blend-mode: overlay;
+  opacity: 0.42;
+}
+
+.agent-project-panel *,
+.agent-project-panel *::before,
+.agent-project-panel *::after {
+  box-sizing: border-box;
+}
+
+.agent-project-panel button {
+  font: inherit;
+}
+
+.agent-project-live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2fbf71;
+  box-shadow: 0 0 0 3px rgba(47, 191, 113, 0.16);
+  animation: agent-project-pulse 2.2s ease-in-out infinite;
+}
+
+/* ---------- 活动图 ---------- */
+
+.agent-project-activity-chart {
   display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.agent-project-activity-bars {
+  display: flex;
+  height: 70px;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.agent-project-activity-bars span {
+  min-width: 3px;
+  flex: 1;
+  border-radius: 5px 5px 2px 2px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--project-accent) 82%, #fff), color-mix(in srgb, var(--project-accent) 46%, transparent));
+  opacity: 0.92;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  transform-origin: bottom;
+}
+
+.agent-project-activity-bars span.is-empty {
+  background: color-mix(in srgb, var(--project-faint) 26%, transparent);
+}
+
+.agent-project-activity-bars span.is-current {
+  background: linear-gradient(180deg, var(--project-accent), color-mix(in srgb, var(--project-accent) 58%, transparent));
+}
+
+.agent-project-activity-bars span:hover {
+  opacity: 1;
+  transform: scaleY(1.03);
+}
+
+.agent-project-activity-labels {
+  display: flex;
+  min-width: 0;
+  justify-content: space-between;
+  color: var(--project-faint);
+  font-size: 9px;
+  letter-spacing: 0.02em;
+}
+
+.agent-project-activity-labels span {
+  flex: 1;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  visibility: hidden;
+  white-space: nowrap;
+}
+
+.agent-project-activity-labels span.is-visible {
+  visibility: visible;
+}
+
+.agent-project-activity-chart.is-compact {
+  gap: 0;
+}
+
+.agent-project-activity-chart.is-compact .agent-project-activity-bars {
+  height: 34px;
+  gap: 3px;
+}
+
+.agent-project-activity-chart.is-compact .agent-project-activity-bars span {
+  border-radius: 3px 3px 1px 1px;
+}
+
+/* ---------- 工具条 ---------- */
+
+.agent-project-studio-bar {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px 14px;
+  padding: 6px 8px;
+  border: 1px solid var(--project-line);
+  border-radius: 14px;
+  background: var(--project-surface);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+
+:root.theme-dark .agent-project-studio-bar {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.agent-project-studio-controls,
+.agent-project-studio-actions {
+  display: flex;
+  min-width: 0;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
-.agent-project-error {
-  margin: 0;
-  color: rgb(var(--danger-6));
-  font-size: 12px;
+.agent-project-sort-select {
+  width: 112px;
 }
 
-.agent-project-warning {
+.agent-project-sort-select .arco-select-view {
+  border-radius: 9px;
+  background: transparent;
+  font-size: 11px;
+}
+
+.agent-project-scan,
+.agent-project-size {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--project-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.agent-project-scan:hover:not(:disabled),
+.agent-project-size:hover {
+  background: color-mix(in srgb, var(--project-ink) 6%, transparent);
+  color: var(--project-ink);
+}
+
+.agent-project-scan {
+  padding: 0 10px;
+}
+
+.agent-project-scan:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.agent-project-size {
+  gap: 8px;
+  padding: 0 8px;
+  cursor: default;
+}
+
+.agent-project-size .arco-slider {
+  width: 70px;
   margin: 0;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: rgb(var(--warning-1));
-  color: rgb(var(--warning-7));
-  font-size: 12px;
+}
+
+.agent-project-size .arco-slider-track::before {
+  height: 3px;
+  background: color-mix(in srgb, var(--project-ink) 16%, transparent);
+}
+
+.agent-project-size .arco-slider-bar {
+  top: 50%;
+  height: 3px;
+  background: var(--project-accent);
+}
+
+.agent-project-size .arco-slider-btn {
+  width: 12px;
+  height: 12px;
+}
+
+.agent-project-size .arco-slider-btn::after {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--project-accent);
+  background: var(--project-surface-strong);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.agent-project-result-count {
+  color: var(--project-faint);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.agent-project-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--project-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--project-ink) 4%, transparent);
+}
+
+.agent-project-view-switch button {
+  display: inline-flex;
+  width: 27px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--project-muted);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.agent-project-view-switch button:hover {
+  color: var(--project-ink);
+}
+
+.agent-project-view-switch button[aria-pressed="true"] {
+  background: var(--project-surface-strong);
+  color: var(--project-ink);
+  box-shadow: 0 1px 4px rgba(30, 24, 18, 0.14);
+}
+
+:root.theme-dark .agent-project-view-switch button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.13);
+  box-shadow: none;
+}
+
+.agent-project-size > span {
+  color: var(--project-faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* ---------- 筛选与提示 ---------- */
+
+.agent-project-active-filters {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.agent-project-filter-chip {
+  display: inline-flex;
+  height: 23px;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid color-mix(in srgb, var(--project-accent) 26%, transparent);
+  border-radius: 999px;
+  padding: 0 9px;
+  background: color-mix(in srgb, var(--project-accent) 10%, transparent);
+  color: var(--project-accent);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.agent-project-filter-chip:hover {
+  background: color-mix(in srgb, var(--project-accent) 17%, transparent);
+}
+
+.agent-project-clear {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--project-faint);
+  font-size: 10.5px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.agent-project-clear:hover {
+  color: var(--project-ink);
+}
+
+.agent-project-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, #c98a26 26%, var(--project-line));
+  border-radius: 12px;
+  background: color-mix(in srgb, #f2c879 12%, var(--project-glass));
+  color: color-mix(in srgb, #8a5a12 72%, var(--project-muted));
+  font-size: 10.5px;
   line-height: 1.5;
 }
 
-.agent-project-loading {
-  display: grid;
-  gap: 8px;
+:root.theme-dark .agent-project-notices {
+  border-color: color-mix(in srgb, #d9a13d 28%, var(--project-line));
+  background: color-mix(in srgb, #d9a13d 9%, var(--project-glass));
+  color: #d8b273;
 }
 
-.agent-project-state {
+.agent-project-notice-main {
   display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.agent-project-notice-mark {
+  display: inline-flex;
+  margin-top: 1px;
+  color: #b47a1e;
+}
+
+:root.theme-dark .agent-project-notice-mark {
+  color: #e3b563;
+}
+
+.agent-project-notice-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-project-notice-copy strong {
+  color: var(--project-ink);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.agent-project-notice-actions {
+  display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 8px;
+  padding-top: 1px;
+}
+
+.agent-project-notice-list {
   margin: 0;
-  color: var(--color-text-3);
-  font-size: 12px;
+  padding-left: 22px;
+  color: var(--project-muted);
+  line-height: 1.7;
 }
 
-.agent-project-progress-value {
-  color: var(--color-text-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.agent-project-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
-}
-
-.agent-project-card {
-  display: grid;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border-2);
-  border-radius: 8px;
-  background: var(--color-fill-1);
-}
-
-.agent-project-card span {
-  color: var(--color-text-3);
+.agent-project-warning,
+.agent-project-error {
+  margin: 0;
+  padding: 0 4px;
+  color: #a06a18;
   font-size: 11px;
 }
 
-.agent-project-card strong {
-  color: var(--color-text-1);
-  font-size: 18px;
-  font-variant-numeric: tabular-nums;
+.agent-project-error {
+  color: #d0393e;
 }
 
-.agent-project-card small {
-  color: var(--color-text-3);
-  font-size: 11px;
-  line-height: 1.4;
+:root.theme-dark .agent-project-error {
+  color: #ff8a8a;
 }
 
-.agent-project-list {
+/* ---------- 主体布局 ---------- */
+
+.agent-project-body {
   display: grid;
-  border: 1px solid var(--color-border-2);
-  border-radius: 8px;
-  overflow: hidden;
+  min-width: 0;
+  grid-template-columns: 198px minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
 }
 
-.agent-project-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+.agent-project-content {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---------- 侧栏 ---------- */
+
+.agent-project-sidebar {
+  position: sticky;
+  top: 8px;
+  display: flex;
+  max-height: calc(100dvh - 220px);
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+  padding: 10px 8px 8px;
+  border: 1px solid var(--project-line);
+  border-radius: 16px;
+  background: var(--project-surface);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--project-ink) 20%, transparent) transparent;
+}
+
+.agent-project-sidebar::-webkit-scrollbar {
+  width: 4px;
+}
+
+.agent-project-sidebar::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--project-ink) 18%, transparent);
+}
+
+.agent-project-side-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-project-side-title {
+  padding: 0 7px 5px;
+  color: var(--project-faint);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.agent-project-side-row {
+  display: flex;
+  min-width: 0;
+  height: 29px;
   align-items: center;
-  gap: 8px 16px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--color-border-2);
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 7px;
+  background: transparent;
+  color: var(--project-muted);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 
-.agent-project-row:first-child {
-  border-top: 0;
-}
-
-.agent-project-row:hover {
-  background: var(--color-fill-1);
-}
-
-.agent-project-main {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.agent-project-main > strong {
+.agent-project-side-row > span:not(.agent-project-side-icon) {
   min-width: 0;
   overflow: hidden;
-  color: var(--color-text-1);
-  font-size: 13px;
-  font-weight: 500;
+  flex: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.agent-project-meta,
-.agent-project-agents,
-.agent-project-accounts {
+.agent-project-side-row em {
+  color: var(--project-faint);
+  font-size: 10px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-project-side-row:hover {
+  background: color-mix(in srgb, var(--project-ink) 5%, transparent);
+  color: var(--project-ink);
+}
+
+.agent-project-side-row.is-active {
+  background: color-mix(in srgb, var(--project-accent) 12%, transparent);
+  color: var(--project-accent);
+  font-weight: 600;
+}
+
+.agent-project-side-row.is-active em {
+  color: color-mix(in srgb, var(--project-accent) 72%, var(--project-ink));
+}
+
+.agent-project-side-icon {
+  display: inline-flex;
+  width: 16px;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  color: currentColor;
+}
+
+.agent-project-side-icon.is-agent {
+  color: var(--project-muted);
+}
+
+.agent-project-side-colors {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+}
+
+.agent-project-side-color {
+  display: inline-flex;
+  width: 17px;
+  height: 17px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: color-mix(in srgb, var(--side-color) 88%, var(--project-surface-strong));
+  color: #fff;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.agent-project-side-color:hover {
+  transform: scale(1.12);
+}
+
+.agent-project-side-color.is-active {
+  box-shadow: 0 0 0 2px var(--project-surface-strong), 0 0 0 3.5px currentColor;
+  color: var(--side-color);
+}
+
+.agent-project-side-color.is-all {
+  background: color-mix(in srgb, var(--project-ink) 8%, transparent);
+  color: var(--project-muted);
+}
+
+.agent-project-side-color.is-all.is-active {
+  color: var(--project-accent);
+}
+
+.agent-project-side-footer {
+  margin-top: auto;
+  padding: 2px 7px 0;
+  color: var(--project-faint);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+/* ---------- 分组与网格 ---------- */
+
+.agent-project-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.agent-project-group-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  color: var(--color-text-3);
-  font-size: 11px;
+  gap: 7px;
+  padding: 0 4px;
 }
 
-.agent-project-meta span,
-.agent-project-agents span,
-.agent-project-accounts span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.agent-project-group-head i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }
 
-.agent-project-accounts {
-  color: var(--color-text-2);
+.agent-project-group-head h3 {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
 }
 
-.agent-project-usage {
+.agent-project-group-head span {
+  color: var(--project-faint);
+  font-size: 10px;
+}
+
+.agent-project-grid {
   display: grid;
-  justify-items: end;
-  gap: 2px;
+  min-width: 0;
+  align-items: start;
+  gap: 20px 22px;
+}
+
+.agent-project-grid.is-wall {
+  --folder-width: 232px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--folder-width)), 1fr));
+  gap: 30px 26px;
+}
+
+.agent-project-grid.is-wall.is-size-sm {
+  --folder-width: 186px;
+  gap: 22px 20px;
+}
+
+.agent-project-grid.is-wall.is-size-lg {
+  --folder-width: 286px;
+  gap: 38px 32px;
+}
+
+.agent-project-grid.is-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  /* 列模式默认 align-items:start 会让行按内容收缩，和表头轨道错位。 */
+  align-items: stretch;
+}
+
+/* ---------- 文件夹卡片 ---------- */
+
+/*
+ * 文件夹由两片叠起来的彩色玻璃组成：浅色纸页从后面探出，前袋盖住纸页
+ * 下半部分，左上角抬起一个文件夹舌页。纸页只放大号文件夹图标和层次感，
+ * 名称、元信息放在前袋；不再叠加类型、分类等小标签。
+ */
+.agent-project-folder {
+  --folder-accent: var(--agent-project-accent, #8b8d98);
+  --folder-sheet-top: color-mix(in srgb, var(--folder-accent) 70%, #ece8f6);
+  --folder-sheet-bottom: color-mix(in srgb, var(--folder-accent) 56%, #d3ccdf);
+  --folder-front-top: color-mix(in srgb, var(--folder-accent) 56%, #1f1830);
+  --folder-front-bottom: color-mix(in srgb, var(--folder-accent) 64%, #241a38);
+  --folder-ink: #ffffff;
+  --folder-muted: rgba(255, 255, 255, 0.74);
+  --folder-front-h: 56%;
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 100 / 117;
+  height: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 22px;
+  padding: 0;
+  background: transparent;
+  color: var(--folder-ink);
+  text-align: left;
+  cursor: pointer;
+  filter:
+    drop-shadow(0 24px 30px color-mix(in srgb, var(--folder-accent) 30%, transparent))
+    drop-shadow(0 16px 22px rgba(12, 18, 30, 0.2))
+    drop-shadow(0 4px 8px rgba(12, 18, 30, 0.1));
+  outline: none;
+  /* 只给袋口一层的 3D 旋转提供透视。底袋和纸页本身不做整体变换：
+   * 悬停时张开的是袋口，不是整张卡片。 */
+  perspective: 700px;
+  transition: filter 0.28s ease;
+  animation: agent-project-folder-in 0.44s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+}
+
+:root.theme-dark .agent-project-folder {
+  --folder-sheet-top: color-mix(in srgb, var(--folder-accent) 72%, #e2dcf0);
+  --folder-sheet-bottom: color-mix(in srgb, var(--folder-accent) 62%, #c8c1da);
+  --folder-front-top: color-mix(in srgb, var(--folder-accent) 46%, #221c30);
+  --folder-front-bottom: color-mix(in srgb, var(--folder-accent) 56%, #2a2238);
+  filter:
+    drop-shadow(0 28px 36px color-mix(in srgb, var(--folder-accent) 32%, transparent))
+    drop-shadow(0 20px 26px rgba(0, 0, 0, 0.5));
+}
+
+.agent-project-folder:hover,
+.agent-project-folder:focus-visible {
+  z-index: 2;
+  filter:
+    drop-shadow(0 30px 38px color-mix(in srgb, var(--folder-accent) 38%, transparent))
+    drop-shadow(0 22px 30px rgba(10, 16, 28, 0.26))
+    drop-shadow(0 6px 12px rgba(10, 16, 28, 0.16));
+}
+
+:root.theme-dark .agent-project-folder:hover,
+:root.theme-dark .agent-project-folder:focus-visible {
+  filter:
+    drop-shadow(0 34px 44px color-mix(in srgb, var(--folder-accent) 36%, transparent))
+    drop-shadow(0 22px 30px rgba(0, 0, 0, 0.58));
+}
+
+/* 纸页：夹在底袋和前袋之间的浅色玻璃。静置时只比底袋高出一小截，
+ * 主要让出袋口的开合空间，不做大幅探出。 */
+.agent-project-folder-sheet {
+  position: absolute;
+  top: 8%;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  width: 73%;
+  height: 52%;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 6%;
+  border-radius: 24px 24px 12px 12px;
+  background: linear-gradient(
+    180deg,
+    var(--folder-sheet-top),
+    var(--folder-sheet-bottom)
+  );
+  box-shadow:
+    0 16px 24px rgba(10, 16, 28, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  transform: translateX(-50%);
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1.02, 0.3, 1),
+    box-shadow 0.46s ease,
+    filter 0.46s ease;
+}
+
+/* 悬停时纸页只轻轻抬一点，幅度远小于袋口的张开，避免纸页越拉越高。 */
+.agent-project-folder:hover .agent-project-folder-sheet,
+.agent-project-folder:focus-visible .agent-project-folder-sheet {
+  box-shadow:
+    0 20px 28px rgba(10, 16, 28, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  filter: brightness(1.05) saturate(1.04);
+  transform: translate(-50%, -5px);
+}
+
+/* 纸页表面的斜向高光，让浅色纸页也有玻璃的反射层次。 */
+.agent-project-folder-sheet::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    142deg,
+    rgba(255, 255, 255, 0.18),
+    rgba(255, 255, 255, 0.03) 46%,
+    transparent 62%
+  );
+  opacity: 0.55;
+  pointer-events: none;
+  content: "";
+}
+
+.agent-project-folder-sheet-glyph {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  color: #ffffff;
+  filter: drop-shadow(0 3px 8px rgba(10, 16, 28, 0.24));
+  opacity: 0.98;
+}
+
+/* 图标后面的柔光，让白色描边从纸页上浮起来。 */
+.agent-project-folder-sheet-glyph::before {
+  position: absolute;
+  inset: -34% -26%;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    rgba(255, 255, 255, 0.16),
+    transparent 70%
+  );
+  pointer-events: none;
+  content: "";
+}
+
+/* 深色后袋是最底层：静置和悬停都完全不动，是袋口张开的固定参照。 */
+.agent-project-folder-back {
+  position: absolute;
+  top: 14.5%;
+  right: 5%;
+  left: 5%;
+  z-index: 0;
+  height: 62%;
+  border-radius: 26px 26px 14px 14px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--folder-accent) 40%, #2d2639),
+    color-mix(in srgb, var(--folder-accent) 26%, #241e33)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 18px 28px rgba(10, 12, 20, 0.22);
+  pointer-events: none;
+}
+
+/* 前袋是一整块裁切出来的玻璃：舌页、缓坡和前袋共用同一层高光与渐变，
+ * 避免拼出接缝或缺角。SVG 只提供裁切路径，材质仍由 CSS 渐变完成。 */
+.agent-project-folder-clip-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+/* 袋口层：前袋、描边、文字和按钮是同一块前板，悬停时以底边为铰链
+ * 往外倒、上沿朝观察者倾出，袋口因此张开。底袋和纸页不参与这层旋转。 */
+.agent-project-folder-flap {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  transform-origin: 50% 100%;
+  transition:
+    transform 0.42s cubic-bezier(0.22, 0.9, 0.26, 1.04),
+    filter 0.3s ease;
+}
+
+.agent-project-folder:hover .agent-project-folder-flap,
+.agent-project-folder:focus-visible .agent-project-folder-flap {
+  filter: drop-shadow(0 12px 18px rgba(10, 16, 28, 0.2));
+  /* 22° 是肉眼能读出「袋口倒了」又不把前板拉变形的上限：
+   * 底边钉住，舌页上沿下沉约 2% 卡高，袋口明显张开。 */
+  transform: rotateX(-22deg);
+}
+
+.agent-project-folder-front {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  clip-path: var(--folder-clip);
+  background:
+    radial-gradient(46% 12% at 20% 36%, rgba(255, 255, 255, 0.08), transparent 80%),
+    radial-gradient(74% 40% at 12% 40%, rgba(255, 255, 255, 0.07), transparent 66%),
+    radial-gradient(120% 42% at 50% 104%, rgba(255, 255, 255, 0.12), transparent 72%),
+    linear-gradient(
+      180deg,
+      var(--folder-front-top) 33%,
+      var(--folder-front-bottom) 100%
+    );
+  pointer-events: none;
+  transition: filter 0.3s ease;
+}
+
+/* 前袋在悬停时整体提亮一点，像开口把光带进了袋口。 */
+.agent-project-folder:hover .agent-project-folder-front,
+.agent-project-folder:focus-visible .agent-project-folder-front {
+  filter: brightness(1.07) saturate(1.08);
+}
+
+.agent-project-folder-front::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    112deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.16) 45%,
+    transparent 61%
+  );
+  background-size: 240% 100%;
+  background-position: 118% 0;
+  opacity: 0.5;
+  pointer-events: none;
+  content: "";
+  transition:
+    background-position 0.9s ease,
+    opacity 0.4s ease;
+}
+
+.agent-project-folder:hover .agent-project-folder-front::after,
+.agent-project-folder:focus-visible .agent-project-folder-front::after {
+  background-position: -18% 0;
+  opacity: 0.9;
+}
+
+.agent-project-folder-rim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.agent-project-folder-rim use {
+  stroke: rgba(255, 255, 255, 0.3);
+  transition: stroke 0.3s ease;
+}
+
+.agent-project-folder:hover .agent-project-folder-rim use,
+.agent-project-folder:focus-visible .agent-project-folder-rim use {
+  stroke: rgba(255, 255, 255, 0.58);
+}
+
+.agent-project-folder-pocket {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  height: var(--folder-front-h);
+  flex-direction: column;
+  gap: 5px;
+  padding: 22px 20px 17px;
+  color: var(--folder-ink);
+}
+
+.agent-project-folder-pocket > * {
+  position: relative;
+  z-index: 1;
+}
+
+.agent-project-folder-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.agent-project-folder-title strong {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  font-size: 21px;
+  font-weight: 660;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(10, 16, 28, 0.26);
+  white-space: nowrap;
+}
+
+.agent-project-folder-status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--folder-muted);
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.agent-project-usage strong {
-  color: var(--color-text-1);
+.agent-project-folder-status-text {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-project-folder-status-text i {
+  display: none;
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.agent-project-folder.is-running .agent-project-folder-status-text i {
+  display: inline-block;
+  background: #67e39a;
+  box-shadow: 0 0 0 2px rgba(103, 227, 154, 0.16);
+}
+
+.agent-project-folder-note {
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.64);
+  font-size: 12px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-folder-foot {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.agent-project-folder-agents {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--folder-muted);
+}
+
+.agent-project-folder-agents .agent-cli-icon {
+  width: 18px;
+  height: 18px;
+  filter: drop-shadow(0 1px 1px rgba(10, 16, 28, 0.28));
+}
+
+.agent-project-folder-live {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 5;
+  display: inline-flex;
+  height: 20px;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  padding: 0 9px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 6px 16px rgba(12, 20, 34, 0.22);
+  color: #14301f;
+  font-size: 9.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  transition: opacity 0.16s ease;
+}
+
+.agent-project-folder-live i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #25b562;
+  box-shadow: 0 0 0 2px rgba(37, 181, 98, 0.2);
+  animation: agent-project-pulse 2s ease-in-out infinite;
+}
+
+.agent-project-folder-actions {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(13, 18, 28, 0.52);
+  box-shadow: 0 14px 28px rgba(10, 16, 28, 0.3);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(9px) scale(0.92);
+  transform-origin: 100% 100%;
+  transition:
+    opacity 0.14s ease,
+    transform 0.26s cubic-bezier(0.34, 1.5, 0.64, 1);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+}
+
+.agent-project-folder:hover .agent-project-folder-actions,
+.agent-project-folder:focus-within .agent-project-folder-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.agent-project-folder:hover .agent-project-folder-live,
+.agent-project-folder:focus-within .agent-project-folder-live {
+  opacity: 0;
+}
+
+.agent-project-folder-actions .agent-project-folder-icon {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.agent-project-folder-actions .agent-project-folder-icon:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.agent-project-folder-icon {
+  display: inline-flex;
+  width: 25px;
+  height: 25px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: color-mix(in srgb, var(--project-ink) 62%, transparent);
+  cursor: pointer;
+}
+
+.agent-project-folder-icon:hover {
+  background: color-mix(in srgb, var(--project-ink) 8%, transparent);
+  color: var(--project-ink);
+}
+
+.agent-project-folder-open {
+  display: inline-flex;
+  height: 25px;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #161b24;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agent-project-folder-open:hover {
+  filter: brightness(1.04);
+}
+
+.agent-project-folder-open:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.agent-project-folder:focus-visible,
+.agent-project-folder.is-selected {
+  outline: 2px solid color-mix(in srgb, var(--folder-accent) 78%, transparent);
+  outline-offset: 4px;
+}
+
+.agent-project-folder.is-hidden-project {
+  opacity: 0.55;
+  filter: grayscale(0.4) drop-shadow(0 10px 18px rgba(0, 0, 0, 0.16));
+}
+
+.agent-project-folder.is-size-sm {
+  border-radius: 19px;
+}
+
+.agent-project-folder.is-size-sm .agent-project-folder-sheet {
+  width: 70%;
+  height: 56%;
+  padding-top: 8%;
+  border-radius: 14px 14px 7px 7px;
+}
+
+.agent-project-folder.is-size-sm .agent-project-folder-pocket {
+  gap: 3px;
+  padding: 13px 13px 11px;
+}
+
+.agent-project-folder.is-size-sm .agent-project-folder-title strong {
+  font-size: 16px;
+}
+
+.agent-project-folder.is-size-sm .agent-project-folder-status {
+  font-size: 10.5px;
+}
+
+.agent-project-folder.is-size-sm .agent-project-folder-agents .agent-cli-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.agent-project-folder.is-size-sm .agent-project-folder-note {
+  display: none;
+}
+
+.agent-project-folder.is-size-lg {
+  border-radius: 26px;
+}
+
+.agent-project-folder.is-size-lg .agent-project-folder-sheet {
+  width: 66%;
+  height: 58%;
+  padding-top: 7%;
+  border-radius: 20px 20px 10px 10px;
+}
+
+.agent-project-folder.is-size-lg .agent-project-folder-pocket {
+  gap: 7px;
+  padding: 28px 26px 22px;
+}
+
+.agent-project-folder.is-size-lg .agent-project-folder-title strong {
+  font-size: 26px;
+}
+
+.agent-project-folder.is-size-lg .agent-project-folder-status {
+  font-size: 15px;
+}
+
+.agent-project-folder.is-size-lg .agent-project-folder-note {
   font-size: 13px;
 }
 
-.agent-project-usage small {
-  color: var(--color-text-3);
-  font-size: 11px;
+.agent-project-folder.is-size-lg .agent-project-folder-agents .agent-cli-icon {
+  width: 22px;
+  height: 22px;
 }
 
-.agent-project-actions {
+.agent-project-agent-more {
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 9px;
+}
+
+.agent-project-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 1.6px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: agent-project-spin 0.7s linear infinite;
+  vertical-align: middle;
+}
+
+.agent-project-panel .is-spinning {
+  animation: agent-project-spin 0.9s linear infinite;
+}
+
+/* 网格内前 12 个文件夹错峰入场，避免一次性铺满。 */
+.agent-project-grid > .agent-project-folder:nth-child(2) { animation-delay: 30ms; }
+.agent-project-grid > .agent-project-folder:nth-child(3) { animation-delay: 60ms; }
+.agent-project-grid > .agent-project-folder:nth-child(4) { animation-delay: 90ms; }
+.agent-project-grid > .agent-project-folder:nth-child(5) { animation-delay: 120ms; }
+.agent-project-grid > .agent-project-folder:nth-child(6) { animation-delay: 150ms; }
+.agent-project-grid > .agent-project-folder:nth-child(7) { animation-delay: 180ms; }
+.agent-project-grid > .agent-project-folder:nth-child(8) { animation-delay: 210ms; }
+.agent-project-grid > .agent-project-folder:nth-child(9) { animation-delay: 240ms; }
+.agent-project-grid > .agent-project-folder:nth-child(10) { animation-delay: 270ms; }
+.agent-project-grid > .agent-project-folder:nth-child(11) { animation-delay: 300ms; }
+.agent-project-grid > .agent-project-folder:nth-child(12) { animation-delay: 330ms; }
+
+/* ---------- 列表行 ---------- */
+
+/* 紧凑列表：表头与行共用同一组列轨道，跨行严格对齐。 */
+.agent-project-list-head,
+.agent-project-row {
+  /* 末列要容下悬停操作区：继续约 53 + 更多 25 + 间距和容器内边距，
+     收窄到 100px 时操作区会向左溢出，压住“最近”的时间文本。 */
+  grid-template-columns:
+    32px minmax(160px, 1fr) 72px 54px 70px 112px;
+  column-gap: 10px;
+}
+
+.agent-project-list-head {
+  display: grid;
+  align-items: center;
+  margin: 0 0 2px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--project-line);
+  color: var(--project-faint);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.agent-project-list-head span.is-end {
+  justify-self: end;
+}
+
+.agent-project-row {
+  --folder-accent: var(--agent-project-accent, #8b8d98);
+  display: grid;
+  min-width: 0;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--project-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.agent-project-row:hover {
+  border-color: var(--project-line);
+  background: var(--project-surface);
+}
+
+.agent-project-row.is-selected {
+  border-color: color-mix(in srgb, var(--project-accent) 34%, transparent);
+  background: color-mix(in srgb, var(--project-accent) 9%, transparent);
+}
+
+.agent-project-row.is-hidden-project {
+  opacity: 0.55;
+}
+
+.agent-project-row:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--project-accent) 65%, transparent);
+  outline-offset: 1px;
+}
+
+.agent-project-row-folder {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--folder-accent) 18%, var(--project-surface-strong));
+  color: color-mix(in srgb, var(--folder-accent) 74%, var(--project-ink));
+}
+
+:root.theme-dark .agent-project-row-folder {
+  background: color-mix(in srgb, var(--folder-accent) 24%, #1b1b20);
+  color: color-mix(in srgb, var(--folder-accent) 52%, #fff);
+}
+
+.agent-project-row-ident {
   display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-project-row-ident strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-row-ident span {
+  overflow: hidden;
+  color: var(--project-faint);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-row-cell {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--project-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.agent-project-row-cell.is-metric {
   justify-content: flex-end;
 }
 
-.agent-project-section {
-  display: grid;
-  gap: 6px;
+.agent-project-row-cell.is-metric svg {
+  opacity: 0.55;
 }
 
-.agent-project-section > header h4 {
-  margin: 0;
-  color: var(--color-text-1);
-  font-size: 13px;
+.agent-project-row-cell.is-time {
+  justify-content: flex-end;
+  color: var(--project-faint);
+  font-size: 9.5px;
 }
 
-.agent-project-diagnostics {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--color-text-3);
-  font-size: 12px;
-  line-height: 1.6;
+.agent-project-row-cell.is-time svg {
+  opacity: 0.7;
 }
 
-.agent-project-actions-footer {
+.agent-project-row-cell.is-agents {
+  gap: 4px;
+  color: var(--project-muted);
+}
+
+.agent-project-row-cell.is-agents em {
+  color: var(--project-faint);
+  font-size: 9px;
+  font-style: normal;
+}
+
+.agent-project-row-live {
+  display: inline-flex;
+  align-items: center;
+}
+
+.agent-project-row-live i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2fbf71;
+  box-shadow: 0 0 0 2px rgba(47, 191, 113, 0.16);
+}
+
+.agent-project-row-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--color-text-3);
+  justify-content: flex-end;
+  gap: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.agent-project-row:hover .agent-project-row-actions,
+.agent-project-row:focus-within .agent-project-row-actions,
+.agent-project-row.is-selected .agent-project-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.agent-project-row .agent-project-folder-icon {
+  color: var(--project-faint);
+}
+
+.agent-project-row .agent-project-folder-icon:hover {
+  background: color-mix(in srgb, var(--project-ink) 7%, transparent);
+  color: var(--project-ink);
+}
+
+.agent-project-folder-open.is-row {
+  height: 23px;
+  padding: 0 9px;
+  border: 1px solid var(--project-line-strong);
+  background: var(--project-surface-strong);
+  color: var(--project-muted);
+}
+
+.agent-project-folder-open.is-row:hover {
+  border-color: color-mix(in srgb, var(--project-accent) 42%, transparent);
+  color: var(--project-accent);
+  filter: none;
+}
+
+:root.theme-dark .agent-project-folder-open.is-row {
+  background: rgba(255, 255, 255, 0.07);
+  color: #e8e3dc;
+}
+
+/* ---------- 舞台 ---------- */
+
+.agent-project-stage {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  padding: 8px 0 4px;
+  border: 1px solid var(--project-line);
+  border-radius: 20px;
+  background:
+    radial-gradient(58% 52% at 50% 46%, color-mix(in srgb, var(--project-accent) 12%, transparent), transparent 70%),
+    var(--project-surface);
+  outline: none;
+}
+
+.agent-project-stage:focus-visible {
+  border-color: color-mix(in srgb, var(--project-accent) 42%, transparent);
+}
+
+.agent-project-stage-rail {
+  position: relative;
+  width: 100%;
+  height: 376px;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 7%, #000 93%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 7%, #000 93%, transparent 100%);
+}
+
+.agent-project-stage-rail .agent-project-folder {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  width: 300px;
+  margin-left: -150px;
+  animation: none;
+  transform-origin: 50% 78%;
+  transition:
+    transform 0.46s cubic-bezier(0.22, 0.8, 0.24, 1),
+    opacity 0.36s ease,
+    filter 0.36s ease;
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset-0 {
+  z-index: 5;
+  filter: drop-shadow(0 26px 40px color-mix(in srgb, var(--folder-shadow) 75%, transparent));
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset--1 {
+  z-index: 4;
+  opacity: 0.78;
+  filter: saturate(0.86) brightness(0.96) drop-shadow(0 16px 26px rgba(0, 0, 0, 0.22));
+  transform: translateX(-215px) rotate(-5deg) scale(0.82);
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset-1 {
+  z-index: 4;
+  opacity: 0.78;
+  filter: saturate(0.86) brightness(0.96) drop-shadow(0 16px 26px rgba(0, 0, 0, 0.22));
+  transform: translateX(215px) rotate(5deg) scale(0.82);
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset--2 {
+  z-index: 3;
+  opacity: 0.3;
+  filter: saturate(0.7) brightness(0.9);
+  transform: translateX(-370px) rotate(-9deg) scale(0.64);
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset-2 {
+  z-index: 3;
+  opacity: 0.3;
+  filter: saturate(0.7) brightness(0.9);
+  transform: translateX(370px) rotate(9deg) scale(0.64);
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset--1:hover {
+  opacity: 0.94;
+  transform: translateX(-215px) rotate(-4deg) scale(0.84);
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset-1:hover {
+  opacity: 0.94;
+  transform: translateX(215px) rotate(4deg) scale(0.84);
+}
+
+.agent-project-stage-rail .agent-project-folder:hover {
+  filter: drop-shadow(0 28px 44px rgba(0, 0, 0, 0.28));
+}
+
+.agent-project-stage-rail .agent-project-folder.is-offset-0:hover {
+  transform: translateY(-6px) rotate(-0.4deg);
+}
+
+.agent-project-stage-caption {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 0 18px;
+  text-align: center;
+}
+
+.agent-project-stage-caption strong {
+  font-size: 17px;
+  font-weight: 720;
+  letter-spacing: -0.02em;
+}
+
+.agent-project-stage-caption span {
+  color: var(--project-muted);
   font-size: 11px;
 }
 
-@media (max-width: 640px) {
-  .agent-project-row {
-    grid-template-columns: minmax(0, 1fr) auto;
+.agent-project-stage-path {
+  max-width: min(520px, 80%);
+  overflow: hidden;
+  color: var(--project-faint) !important;
+  font-size: 10px !important;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-stage-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px 12px;
+}
+
+.agent-project-stage-controls > button:not(.arco-btn) {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--project-line);
+  border-radius: 50%;
+  background: var(--project-surface-strong);
+  color: var(--project-muted);
+  cursor: pointer;
+}
+
+.agent-project-stage-controls > button:not(.arco-btn):hover:not(:disabled) {
+  color: var(--project-ink);
+  box-shadow: 0 3px 10px rgba(30, 24, 18, 0.12);
+}
+
+.agent-project-stage-controls > button:not(.arco-btn):disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.agent-project-stage-controls > span {
+  min-width: 54px;
+  color: var(--project-faint);
+  font-size: 10.5px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 扫描态 ---------- */
+
+.agent-project-scanning {
+  display: flex;
+  min-height: min(480px, 62vh);
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  text-align: center;
+}
+
+.agent-project-scanning-visual {
+  position: relative;
+  display: flex;
+  width: 118px;
+  height: 118px;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.agent-project-scanning-glow {
+  position: absolute;
+  inset: -18px;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--project-accent) 30%, transparent), transparent 68%);
+  animation: agent-project-breathe 2.6s ease-in-out infinite;
+}
+
+.agent-project-scanning-folder {
+  position: relative;
+  display: inline-flex;
+  width: 82px;
+  height: 82px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 24px;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--project-accent) 78%, #fff), var(--project-accent));
+  color: #fff;
+  box-shadow: 0 18px 40px color-mix(in srgb, var(--project-accent) 34%, transparent);
+  animation: agent-project-float 3s ease-in-out infinite;
+}
+
+.agent-project-scanning-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 5px;
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  padding: 0 8px;
+  border: 1px solid var(--project-line);
+  border-radius: 999px;
+  background: var(--project-surface-strong);
+  color: var(--project-muted);
+  font-size: 10px;
+  font-weight: 650;
+  box-shadow: 0 4px 12px rgba(30, 24, 18, 0.12);
+}
+
+.agent-project-scanning > strong {
+  font-size: 17px;
+  font-weight: 720;
+  letter-spacing: -0.02em;
+}
+
+.agent-project-scanning > p {
+  margin: 0;
+  color: var(--project-muted);
+  font-size: 11px;
+}
+
+.agent-project-scanning-track {
+  width: min(300px, 72%);
+  height: 4px;
+  overflow: hidden;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--project-ink) 8%, transparent);
+}
+
+.agent-project-scanning-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--project-accent) 60%, #fff), var(--project-accent));
+  transition: width 0.4s ease;
+}
+
+.agent-project-scanning-skeleton {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+  opacity: 0.5;
+}
+
+.agent-project-scanning-skeleton span {
+  display: block;
+  width: 58px;
+  height: 46px;
+  border-radius: 3px 10px 10px 10px;
+  background: color-mix(in srgb, var(--project-ink) 8%, transparent);
+  animation: agent-project-shimmer 1.8s ease-in-out infinite;
+}
+
+.agent-project-scanning-skeleton span:nth-child(2) { height: 56px; animation-delay: 0.12s; }
+.agent-project-scanning-skeleton span:nth-child(3) { height: 42px; animation-delay: 0.24s; }
+.agent-project-scanning-skeleton span:nth-child(4) { height: 52px; animation-delay: 0.36s; }
+.agent-project-scanning-skeleton span:nth-child(5) { height: 38px; animation-delay: 0.48s; }
+.agent-project-scanning-skeleton span:nth-child(6) { height: 48px; animation-delay: 0.6s; }
+
+.agent-project-progress.is-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--project-line);
+  border-radius: 10px;
+  background: var(--project-surface);
+  color: var(--project-muted);
+  font-size: 10.5px;
+}
+
+.agent-project-progress-track {
+  height: 3px;
+  overflow: hidden;
+  flex: 1;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--project-ink) 8%, transparent);
+}
+
+.agent-project-progress-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--project-accent);
+  transition: width 0.4s ease;
+}
+
+/* ---------- 空状态、诊断与页脚 ---------- */
+
+.agent-project-empty {
+  display: flex;
+  min-height: 340px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 32px;
+  text-align: center;
+}
+
+.agent-project-empty-icon {
+  display: inline-flex;
+  width: 84px;
+  height: 84px;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+  border-radius: 25px;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--project-accent) 16%, var(--project-surface-strong)), var(--project-surface));
+  color: color-mix(in srgb, var(--project-accent) 70%, var(--project-ink));
+  box-shadow: 0 16px 36px color-mix(in srgb, var(--project-accent) 14%, transparent);
+}
+
+.agent-project-empty strong {
+  font-size: 15px;
+  font-weight: 680;
+}
+
+.agent-project-empty p {
+  max-width: 380px;
+  margin: 0 0 8px;
+  color: var(--project-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.agent-project-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 8px 4px 0;
+  border-top: 1px solid var(--project-line);
+  color: var(--project-faint);
+  font-size: 9.5px;
+}
+
+/* ---------- 颜色控件（详情、编辑器共用） ---------- */
+
+.agent-project-color-swatch {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--swatch-color);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.agent-project-color-swatch.is-small {
+  width: 18px;
+  height: 18px;
+}
+
+.agent-project-color-swatch:hover {
+  transform: scale(1.1);
+}
+
+.agent-project-color-swatch.is-active {
+  box-shadow:
+    0 0 0 2px var(--project-surface-strong, #fff),
+    0 0 0 3.5px var(--swatch-color);
+}
+
+.agent-project-color-clear {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--project-line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--project-faint);
+  cursor: pointer;
+}
+
+.agent-project-color-clear.is-small {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---------- 项目详情：打开的文件夹 ---------- */
+
+/* 全局 `body .arco-modal` 会补 1px 描边和投影；这层弹窗完全由
+ * 文件夹造型自绘，必须一并清掉，否则透明区域外会露出白框。 */
+.arco-modal.agent-project-open-modal {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.agent-project-open-modal .arco-modal-header {
+  display: none;
+}
+
+.agent-project-open-modal .arco-modal-content,
+.agent-project-open-modal .arco-modal-body {
+  padding: 0;
+  background: transparent;
+}
+
+.agent-project-open {
+  --folder-accent: var(--agent-project-accent, #8b8d98);
+  --folder-ink: color-mix(in srgb, var(--folder-accent) 38%, #111722);
+  position: relative;
+  padding-top: 32px;
+  color: var(--folder-ink);
+  animation: agent-project-open-in 0.36s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+}
+
+:root.theme-dark .agent-project-open {
+  --folder-ink: #f4f7fc;
+}
+
+/* 页签底边与面板顶边对齐（面板 padding-top 32px），右侧留出面板
+ * 22px 圆角肩宽，避免页签切到肩部圆角。 */
+.agent-project-open-tab {
+  position: absolute;
+  top: 0;
+  right: 24px;
+  left: 22px;
+  display: flex;
+  height: 32px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 18px;
+  border-radius: 13px 15px 0 0;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0.08)),
+    color-mix(in srgb, var(--folder-accent) 56%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.56),
+    inset 0 -1px 0 rgba(20, 30, 50, 0.08);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  backdrop-filter: blur(22px) saturate(1.4);
+}
+
+:root.theme-dark .agent-project-open-tab {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.02)),
+    color-mix(in srgb, var(--folder-accent) 46%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2);
+}
+
+.agent-project-open-tab-name {
+  overflow: hidden;
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 12.5px;
+  font-weight: 680;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-open-tab-meta {
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
+  color: color-mix(in srgb, var(--folder-ink) 58%, transparent);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-open-close {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--folder-ink) 10%, transparent);
+  color: var(--folder-ink);
+  cursor: pointer;
+}
+
+.agent-project-open-close:hover {
+  background: color-mix(in srgb, var(--folder-ink) 18%, transparent);
+}
+
+.agent-project-open-body {
+  position: relative;
+  padding: 14px;
+  border-radius: 6px 22px 22px 22px;
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.1) 46%, rgba(255, 255, 255, 0.02) 76%),
+    linear-gradient(180deg, color-mix(in srgb, var(--folder-accent) 48%, transparent), color-mix(in srgb, var(--folder-accent) 26%, transparent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.58),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.24),
+    0 40px 100px rgba(18, 28, 46, 0.34);
+  -webkit-backdrop-filter: blur(26px) saturate(1.45);
+  backdrop-filter: blur(26px) saturate(1.45);
+}
+
+:root.theme-dark .agent-project-open-body {
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.04) 48%, rgba(255, 255, 255, 0.01) 78%),
+    linear-gradient(180deg, color-mix(in srgb, var(--folder-accent) 36%, transparent), color-mix(in srgb, var(--folder-accent) 20%, transparent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 48px 110px rgba(0, 0, 0, 0.64);
+}
+
+.agent-project-open-paper {
+  --paper-ink: #1b2331;
+  --paper-muted: #626c7c;
+  --paper-faint: #949dad;
+  --paper-line: rgba(26, 37, 55, 0.09);
+  --paper-line-strong: rgba(26, 37, 55, 0.18);
+  --paper-fill: rgba(255, 255, 255, 0.72);
+  --paper-fill-strong: rgba(255, 255, 255, 0.88);
+  --paper-hover: rgba(26, 37, 55, 0.045);
+  --paper-ring: #f2f5fa;
+  max-height: calc(86vh - 92px);
+  overflow: auto;
+  padding: 20px;
+  border-radius: 15px;
+  background: linear-gradient(180deg, rgba(250, 252, 255, 0.76), rgba(246, 249, 253, 0.62));
+  color: var(--paper-ink);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.86) inset,
+    0 0 0 1px rgba(255, 255, 255, 0.4) inset,
+    0 14px 38px rgba(24, 36, 56, 0.16);
+  -webkit-backdrop-filter: blur(30px) saturate(1.35);
+  backdrop-filter: blur(30px) saturate(1.35);
+  scrollbar-width: thin;
+}
+
+:root.theme-dark .agent-project-open-paper {
+  --paper-ink: #eef2f8;
+  --paper-muted: #a2abba;
+  --paper-faint: #737d8d;
+  --paper-line: rgba(255, 255, 255, 0.09);
+  --paper-line-strong: rgba(255, 255, 255, 0.18);
+  --paper-fill: rgba(255, 255, 255, 0.07);
+  --paper-fill-strong: rgba(255, 255, 255, 0.12);
+  --paper-hover: rgba(255, 255, 255, 0.07);
+  --paper-ring: #171a21;
+  background: linear-gradient(180deg, rgba(20, 23, 30, 0.9), rgba(16, 19, 25, 0.84));
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.08) inset,
+    0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+    0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.agent-project-open-paper::-webkit-scrollbar {
+  width: 8px;
+}
+
+.agent-project-open-paper::-webkit-scrollbar-thumb {
+  border: 2px solid var(--paper-ring);
+  border-radius: 999px;
+  background: var(--paper-line-strong);
+}
+
+.agent-project-paper-head {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 14px;
+}
+
+.agent-project-paper-glyph {
+  display: inline-flex;
+  width: 54px;
+  height: 54px;
+  flex: 0 0 54px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--folder-accent) 16%, var(--paper-fill-strong));
+  color: color-mix(in srgb, var(--folder-accent) 76%, var(--paper-ink));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--folder-accent) 22%, transparent);
+}
+
+.agent-project-paper-ident {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-project-paper-ident h3 {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+}
+
+.agent-project-paper-path {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--paper-muted);
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-project-paper-path span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-paper-path:hover {
+  color: #3e63dd;
+}
+
+.agent-project-paper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-project-paper-icon {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--paper-line);
+  border-radius: 10px;
+  background: var(--paper-fill-strong);
+  color: var(--paper-muted);
+  cursor: pointer;
+}
+
+.agent-project-paper-icon.is-small {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+
+.agent-project-paper-icon:hover {
+  color: var(--paper-ink);
+  box-shadow: 0 3px 10px var(--paper-line);
+}
+
+.agent-project-paper-primary.arco-btn {
+  height: 32px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.agent-project-paper-actions .arco-btn-secondary {
+  height: 32px;
+  border-color: var(--paper-line);
+  border-radius: 10px;
+  background: var(--paper-fill-strong);
+  color: var(--paper-ink);
+}
+
+.agent-project-paper-actions .arco-btn-secondary:hover {
+  border-color: var(--paper-line-strong);
+  background: var(--paper-fill-strong);
+  color: var(--paper-ink);
+}
+
+.agent-project-paper-organize {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 14px;
+  padding: 9px 0;
+  border-top: 1px solid var(--paper-line);
+  border-bottom: 1px solid var(--paper-line);
+}
+
+.agent-project-paper-colors {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.agent-project-paper-colors .agent-project-color-swatch.is-active {
+  box-shadow:
+    0 0 0 2px var(--paper-ring),
+    0 0 0 3.5px var(--swatch-color);
+}
+
+.agent-project-paper-note {
+  display: inline-flex;
+  min-width: 0;
+  max-width: min(360px, 100%);
+  height: 26px;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  border: 1px dashed var(--paper-line-strong);
+  border-radius: 8px;
+  padding: 0 9px;
+  background: transparent;
+  color: var(--paper-muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agent-project-paper-note:hover {
+  border-color: rgba(62, 99, 221, 0.4);
+  color: #3e63dd;
+}
+
+.agent-project-paper-note .is-empty {
+  color: var(--paper-faint);
+}
+
+.agent-project-paper-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  margin-top: 14px;
+  border: 1px solid var(--paper-line);
+  border-radius: 12px;
+  background: var(--paper-line);
+}
+
+.agent-project-paper-stats > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+  padding: 10px 12px;
+  background: var(--paper-fill-strong);
+}
+
+.agent-project-paper-stats span {
+  color: var(--paper-muted);
+  font-size: 9.5px;
+}
+
+.agent-project-paper-stats strong {
+  overflow: hidden;
+  font-size: 21px;
+  font-weight: 720;
+  letter-spacing: -0.03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-paper-stats small {
+  overflow: hidden;
+  color: var(--paper-faint);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-paper-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  align-items: start;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.agent-project-paper-column {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agent-project-paper-section {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--paper-line);
+  border-radius: 13px;
+  background: var(--paper-fill);
+}
+
+.agent-project-paper-section > header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.agent-project-paper-section h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.agent-project-paper-section > header > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--paper-muted);
+  font-size: 9.5px;
+  text-align: right;
+}
+
+.agent-project-paper-section.is-activity .agent-project-activity-chart {
+  --project-accent: #3e63dd;
+  --project-faint: var(--paper-faint);
+  padding: 2px 0 0;
+}
+
+.agent-project-paper-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-project-paper-list li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border-radius: 7px;
+  padding: 4px 5px;
+  font-size: 10.5px;
+}
+
+.agent-project-paper-list li:hover {
+  background: var(--paper-hover);
+}
+
+.agent-project-paper-list li > span {
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-paper-list li > em {
+  color: var(--paper-muted);
+  font-size: 9.5px;
+  font-style: normal;
+}
+
+.agent-project-paper-list li > small {
+  color: var(--paper-faint);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.agent-project-paper-empty {
+  margin: 0;
+  color: var(--paper-faint);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.agent-project-paper-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-project-paper-sessions li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  border-radius: 9px;
+  padding: 5px 6px;
+}
+
+.agent-project-paper-sessions li:hover {
+  background: var(--paper-hover);
+}
+
+.agent-project-session-icon {
+  display: inline-flex;
+  width: 27px;
+  height: 27px;
+  flex: 0 0 27px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--paper-hover);
+}
+
+.agent-project-session-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-project-session-main strong {
+  overflow: hidden;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-session-main span {
+  overflow: hidden;
+  color: var(--paper-muted);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-paper-sessions .arco-btn-size-mini {
+  border-color: var(--paper-line-strong);
+  border-radius: 7px;
+  background: var(--paper-fill-strong);
+  color: var(--paper-ink);
+}
+
+.agent-project-paper-sessions .arco-btn-size-mini:hover:not(:disabled) {
+  border-color: rgba(62, 99, 221, 0.4);
+  color: #3e63dd;
+}
+
+.agent-project-runtime-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-project-runtime-list li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9px;
+  padding: 6px;
+  background: rgba(47, 191, 113, 0.06);
+}
+
+.agent-project-runtime-list li > div {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-project-runtime-list strong {
+  overflow: hidden;
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-runtime-list small {
+  overflow: hidden;
+  color: var(--paper-muted);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-runtime-state {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: #2fbf71;
+  box-shadow: 0 0 0 3px rgba(47, 191, 113, 0.14);
+}
+
+.agent-project-runtime-state.is-starting {
+  background: #d9a12c;
+  box-shadow: 0 0 0 3px rgba(217, 161, 44, 0.14);
+}
+
+.agent-project-runtime-state.is-idle {
+  background: #3e63dd;
+  box-shadow: 0 0 0 3px rgba(62, 99, 221, 0.14);
+}
+
+.agent-project-detail-loading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 2px;
+  color: var(--paper-muted);
+  font-size: 10.5px;
+}
+
+.agent-project-detail-more {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+.agent-project-paper-all {
+  display: inline-flex;
+  align-self: center;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  border: 0;
+  padding: 4px 8px;
+  background: transparent;
+  color: #3e63dd;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.agent-project-text-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--paper-muted);
+  font-size: 9.5px;
+  cursor: pointer;
+}
+
+.agent-project-text-action:hover {
+  color: #3e63dd;
+}
+
+.agent-project-open-paper .agent-project-error {
+  color: #c8383e;
+}
+
+.agent-project-open-paper .agent-project-spinner {
+  color: #3e63dd;
+}
+
+/* ---------- 右键菜单 ---------- */
+
+.agent-project-context {
+  position: fixed;
+  z-index: 1200;
+  display: flex;
+  width: 216px;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--glass-border) 78%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--glass-topbar) 88%, transparent);
+  box-shadow: 0 18px 46px rgba(24, 19, 14, 0.22);
+  color: var(--surface-ink);
+  backdrop-filter: blur(18px) saturate(1.2);
+  animation: agent-project-menu-in 0.14s ease-out both;
+}
+
+.agent-project-context-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  padding: 5px 7px 7px;
+  color: var(--surface-muted);
+  font-size: 10.5px;
+}
+
+.agent-project-context-head strong {
+  overflow: hidden;
+  color: var(--surface-ink);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-project-context-kind {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-accent) 12%, transparent);
+  color: var(--surface-accent);
+}
+
+.agent-project-context > button {
+  display: flex;
+  height: 28px;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 7px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--surface-ink);
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-project-context > button:hover {
+  background: color-mix(in srgb, var(--surface-accent) 12%, transparent);
+  color: var(--surface-accent);
+}
+
+.agent-project-context-colors {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  color: var(--surface-muted);
+  font-size: 9.5px;
+}
+
+.agent-project-context-swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-project-context-swatch {
+  display: inline-flex;
+  width: 17px;
+  height: 17px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--swatch-color);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.agent-project-context-swatch:hover {
+  transform: scale(1.12);
+}
+
+.agent-project-context-swatch.is-active {
+  box-shadow:
+    0 0 0 2px var(--glass-topbar),
+    0 0 0 3.5px var(--swatch-color);
+}
+
+.agent-project-context-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--glass-border);
+}
+
+/* ---------- 备注与分类编辑弹窗 ---------- */
+
+.agent-project-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agent-project-editor-subject {
+  margin: 0;
+  color: var(--surface-muted);
+  font-size: 11px;
+}
+
+.agent-project-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* ---------- 玻璃表面：工具条、侧栏与舞台 ---------- */
+
+.agent-project-studio-bar,
+.agent-project-sidebar,
+.agent-project-stage {
+  border-color: var(--project-glass-border);
+  background-color: var(--project-glass);
+  box-shadow: var(--project-glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
+}
+
+:root.theme-dark .agent-project-studio-bar,
+:root.theme-dark .agent-project-sidebar,
+:root.theme-dark .agent-project-stage {
+  box-shadow: var(--project-glass-shadow);
+}
+
+/* ---------- 动画 ---------- */
+
+@keyframes agent-project-folder-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agent-project-open-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agent-project-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agent-project-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@keyframes agent-project-breathe {
+  0%, 100% { opacity: 0.7; transform: scale(0.94); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+
+@keyframes agent-project-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes agent-project-shimmer {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+
+@keyframes agent-project-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- 响应式 ---------- */
+
+@media (max-width: 1180px) {
+  .agent-project-body {
+    grid-template-columns: 184px minmax(0, 1fr);
+    gap: 14px;
   }
 
-  .agent-project-main {
+  .agent-project-grid.is-wall.is-size-lg {
+    --folder-width: 236px;
+  }
+}
+
+@media (max-width: 980px) {
+  .agent-project-panel {
+    padding: 14px;
+    border-radius: 18px;
+  }
+
+  .agent-project-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-project-sidebar {
+    position: static;
+    max-height: none;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding: 10px;
+  }
+
+  .agent-project-side-group {
+    min-width: 0;
+  }
+
+  .agent-project-side-group.is-colors {
+    align-self: start;
+  }
+
+  .agent-project-side-footer {
     grid-column: 1 / -1;
+    margin-top: 0;
+    padding-top: 4px;
+    border-top: 1px solid var(--project-line);
   }
 
-  .agent-project-usage {
-    justify-items: start;
+  .agent-project-paper-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-project-list-head,
+  .agent-project-row {
+    grid-template-columns:
+      32px minmax(140px, 1fr) 64px 50px 112px;
+  }
+
+  .agent-project-row-cell.is-time,
+  .agent-project-list-head span:nth-child(5) {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .agent-project-studio-bar {
+    align-items: flex-start;
+  }
+
+  .agent-project-studio-controls,
+  .agent-project-studio-actions {
+    width: 100%;
+  }
+
+  .agent-project-size {
+    display: none;
+  }
+
+  .agent-project-body {
+    gap: 10px;
+  }
+
+  .agent-project-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .agent-project-grid.is-wall,
+  .agent-project-grid.is-wall.is-size-sm,
+  .agent-project-grid.is-wall.is-size-lg {
+    --folder-width: min(100%, 220px);
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+    gap: 16px;
+  }
+
+  .agent-project-stage-rail {
+    height: 330px;
+  }
+
+  .agent-project-stage-rail .agent-project-folder {
+    width: 250px;
+    margin-left: -125px;
+  }
+
+  .agent-project-stage-rail .agent-project-folder.is-offset--1 {
+    transform: translateX(-150px) rotate(-5deg) scale(0.8);
+  }
+
+  .agent-project-stage-rail .agent-project-folder.is-offset-1 {
+    transform: translateX(150px) rotate(5deg) scale(0.8);
+  }
+
+  .agent-project-stage-rail .agent-project-folder.is-offset--2,
+  .agent-project-stage-rail .agent-project-folder.is-offset-2 {
+    opacity: 0;
+  }
+
+  .agent-project-open-tab {
+    right: 24px;
+    left: 10px;
+  }
+
+  .agent-project-open-body {
+    padding: 9px;
+  }
+
+  .agent-project-open-paper {
+    padding: 13px;
+    border-radius: 12px;
+  }
+
+  .agent-project-paper-head {
+    align-items: flex-start;
+  }
+
+  .agent-project-paper-ident h3 {
+    font-size: 20px;
+  }
+
+  .agent-project-paper-actions {
+    width: 100%;
+  }
+
+  .agent-project-paper-organize {
+    align-items: flex-start;
+  }
+
+  .agent-project-list-head,
+  .agent-project-row {
+    grid-template-columns: 32px minmax(0, 1fr) 50px 96px;
+  }
+
+  .agent-project-row-cell.is-agents,
+  .agent-project-row-cell.is-time,
+  .agent-project-list-head span:nth-child(3),
+  .agent-project-list-head span:nth-child(5) {
+    display: none;
+  }
+}
+
+@media (hover: none) {
+  .agent-project-folder-actions {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-project-panel *,
+  .agent-project-panel *::before,
+  .agent-project-panel *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
   }
 }

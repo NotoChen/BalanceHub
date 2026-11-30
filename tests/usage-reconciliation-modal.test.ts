@@ -105,6 +105,7 @@ function report(overrides: Partial<AgentUsageReport> = {}): AgentUsageReport {
     scannedSessions: 4,
     countedSessions: 3,
     skippedSessions: 1,
+    unavailableSessions: 1,
     undatedSessions: 0,
     partial: false,
     truncated: false,
@@ -206,7 +207,10 @@ test("opening the modal loads the local report and its session totals", async (t
   assert.ok(requests[0].consumerId);
   assert.equal(state.loading.value, false);
   assert.equal(state.report.value.countedSessions, 3);
-  assert.equal(state.summary.value, "计入 3 / 扫描 4 个会话 · 跳过 1 个");
+  assert.equal(
+    state.summary.value,
+    "计入 3 / 扫描 4 个会话 · 跳过 1 个（1 个正文不可用）",
+  );
 });
 
 test("a late report from a closed modal never writes back", async (t) => {
@@ -275,6 +279,29 @@ test("a failed request releases the busy state and shows the error", async (t) =
   assert.equal(state.loading.value, false);
   assert.equal(state.error.value, "读取失败");
   assert.equal(state.report.value, null);
+});
+
+test("a failed request cancels the backend read", async (t) => {
+  const cancelled: { consumerId: string; requestId: number }[] = [];
+  const { state } = modal(t, {
+    "../../api/agent-usage": {
+      getAgentUsageReport: async () => {
+        throw new Error("读取失败");
+      },
+    },
+    "../../api/agent-sessions": {
+      cancelAgentSessionQuery: async (request: {
+        consumerId: string;
+        requestId: number;
+      }) => {
+        cancelled.push(request);
+      },
+    },
+  });
+  await settle();
+  assert.equal(state.loading.value, false);
+  assert.equal(cancelled.length, 1);
+  assert.equal(cancelled[0].requestId, 1);
 });
 
 test("switching the period reloads with the new period", async (t) => {

@@ -37,6 +37,8 @@ pub struct SessionModelUsage {
 pub struct SessionUsageSummary {
     pub tokens: SessionTokenCounts,
     pub models: Vec<SessionModelUsage>,
+    /// 原生用量记录缺少 token 字段、前后数值不一致，或只读取到部分正文。
+    /// 汇总报告会把来源数据质量问题写入诊断，而不是标记整份报告不完整。
     pub partial: bool,
     pub native_cumulative: bool,
     pub records: u64,

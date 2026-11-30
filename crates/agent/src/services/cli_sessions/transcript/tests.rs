@@ -236,6 +236,39 @@ fn clear_removes_previous_messages_and_usage() {
 }
 
 #[test]
+fn usage_only_read_discards_messages_but_keeps_usage() {
+    let (_root, transcript_source) = fixture(
+        "usage-only",
+        &[
+            json!({"op":"put", "id":"m1", "role":"assistant", "content":"one"}),
+            json!({"op":"usage", "id":"u1", "message":"m1", "model":"gpt-5", "input":120, "output":30}),
+        ],
+    );
+    let path = transcript_source.path.clone();
+    let full = Transcript::from_sources(
+        "workspace",
+        "session",
+        std::slice::from_ref(&transcript_source),
+        &budget(u64::MAX),
+    )
+    .unwrap();
+    assert_eq!(full.messages.len(), 1);
+    let usage_only = Transcript::from_sources_inner(
+        "workspace",
+        "session",
+        &[source(&path)],
+        stream::WindowRequest::Default,
+        &budget(u64::MAX),
+        true,
+    )
+    .unwrap();
+    assert!(usage_only.messages.is_empty());
+    assert!(usage_only.complete);
+    assert_eq!(usage_only.usage().tokens.input_tokens, Some(120));
+    assert_eq!(usage_only.usage().tokens.output_tokens, Some(30));
+}
+
+#[test]
 fn search_is_case_insensitive_and_skips_images() {
     let (_root, source) = fixture(
         "search",

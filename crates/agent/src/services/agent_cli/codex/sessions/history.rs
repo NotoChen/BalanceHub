@@ -47,7 +47,8 @@ fn scan(
         Err(error) => {
             result.failed(error.clone());
             for workspace in &mut result.workspaces {
-                workspace.failed(error.clone());
+                // 标题缺失只影响展示，会话枚举仍然完整。
+                workspace.note(error.clone());
             }
             HashMap::new()
         }
@@ -131,7 +132,9 @@ fn scan(
                 ) {
                     Ok(path) => path,
                     Err(error) => {
-                        workspace.failed(error);
+                        // 索引指向的 rollout 不存在：该会话正文不可用，
+                        // 但它已经出现在索引里，枚举没有缺口。
+                        workspace.note(error);
                         if budget.check().is_ok() {
                             workspace.records.push(metadata_record);
                         }
@@ -150,7 +153,7 @@ fn scan(
                         if !record.summary.id.is_empty()
                             && record.summary.id != metadata_record.summary.id
                         {
-                            workspace.failed("Codex 索引与日志的原生会话 ID 不一致");
+                            workspace.note("Codex 索引与日志的原生会话 ID 不一致");
                             workspace.records.push(metadata_record);
                             return;
                         }
@@ -167,13 +170,15 @@ fn scan(
                             .or_else(|| metadata_record.parent_native_id.clone());
                         set_resume_capability(&mut record);
                         if let Some(reason) = &record.content_unavailable_reason {
-                            workspace.failed(reason.clone());
+                            workspace.note(reason.clone());
                         }
                         workspace.records.push(record);
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        workspace.failed(error);
+                        // 正文读取失败时仍保留索引里的元数据记录，
+                        // 会话本身没有从枚举结果中消失。
+                        workspace.note(error);
                         if budget.check().is_ok() {
                             workspace.records.push(metadata_record);
                         }

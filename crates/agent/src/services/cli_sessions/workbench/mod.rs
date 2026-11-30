@@ -2,6 +2,7 @@
 mod budget;
 mod counts;
 mod handoff;
+mod project_preferences;
 mod project_report;
 mod query;
 mod reader;
@@ -21,6 +22,7 @@ pub(crate) use budget::{
 };
 pub(crate) use counts::count;
 pub(crate) use handoff::prepare_handoff;
+pub(crate) use project_preferences::ProjectPreferencesService;
 pub(crate) use project_report::{collect_project_report, finalize_project_report};
 pub(crate) use query::query;
 pub(crate) use reader::{detail, message_content, search};
@@ -39,8 +41,10 @@ pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const DETAIL_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
-pub(crate) const USAGE_REPORT_TIMEOUT: Duration = Duration::from_secs(45);
-pub(crate) const PROJECT_REPORT_TIMEOUT: Duration = Duration::from_secs(60);
+// 用量报告与项目报告不再限制读取字节数或会话数，只保留足够长的阶段
+// 超时用于收口异常卡住的读取；用户离开页面或重新扫描会立即取消。
+pub(crate) const USAGE_REPORT_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const PROJECT_REPORT_TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) const HANDOFF_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 项目视图的进度回调。服务层只产生结构化进度，宿主负责转发到 IPC 或事件流。
