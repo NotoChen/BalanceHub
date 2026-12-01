@@ -68,6 +68,7 @@ import AgentProjectCard from "./AgentProjectCard.vue";
 import AgentProjectDetail from "./AgentProjectDetail.vue";
 import AgentProjectSidebar from "./AgentProjectSidebar.vue";
 import AgentSessionResumeModal from "./AgentSessionResumeModal.vue";
+import "../../styles/modules/agent-board.css";
 import "../../styles/modules/agent-project.css";
 
 const props = defineProps<{
@@ -864,7 +865,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="agent-project-panel" aria-label="项目">
+  <section class="agent-project-panel agent-board" aria-label="项目">
     <div class="agent-project-studio-bar">
       <div class="agent-project-studio-controls">
         <a-select v-model="view.sort" size="small" class="agent-project-sort-select" aria-label="项目排序">

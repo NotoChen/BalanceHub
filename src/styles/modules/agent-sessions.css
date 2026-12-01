@@ -1,11 +1,11 @@
-.agent-dashboard-content.has-session-history {
+.agent-dashboard-content.has-sessions {
   display: flex;
   flex-direction: column;
 }
-.agent-dashboard-content.has-session-history > .agent-workspace-error {
+.agent-dashboard-content.has-sessions > .agent-workspace-error {
   flex-shrink: 0;
 }
-.agent-dashboard-content.has-session-history > .agent-session-panel {
+.agent-dashboard-content.has-sessions > .agent-session-panel {
   display: flex;
   flex: 1;
   min-height: 0;
@@ -15,13 +15,37 @@
   min-width: 0;
   container-type: inline-size;
 }
+.agent-session-panel.agent-board {
+  min-height: 0;
+  padding: 14px;
+  border-radius: 22px;
+}
+/* 活动会话没有内部列表容器：在画布内滚动，画布本身始终铺满可视区。 */
+.agent-session-panel.agent-board > .agent-runtime-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+/* 活动视图沿用现有运行卡，只把工具栏的墨色和分隔线接到画布令牌，
+   避免两套主题色在同一块玻璃上打架。 */
+.agent-session-panel.agent-board > .agent-runtime-content .agent-runtime-toolbar {
+  border-bottom-color: var(--board-line);
+}
+.agent-session-panel.agent-board > .agent-runtime-content .agent-runtime-summary {
+  color: var(--board-muted);
+}
+.agent-session-panel.agent-board > .agent-runtime-content .agent-runtime-summary strong {
+  color: var(--board-ink);
+}
+.agent-session-panel.agent-board > .agent-runtime-content .agent-runtime-summary .agent-runtime-summary-unknown {
+  color: var(--board-faint);
+}
 .agent-session-toolbar {
   display: flex;
   flex-shrink: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 0 0 14px;
 }
 .agent-session-toolbar > .agent-inline-actions {
   margin-left: auto;
@@ -29,28 +53,29 @@
 .agent-session-tabs {
   display: inline-flex;
   gap: 3px;
-  border: 1px solid var(--surface-line);
-  border-radius: 8px;
+  border: 1px solid var(--board-line);
+  border-radius: 10px;
   padding: 3px;
-  background: var(--surface-panel-soft);
+  background: color-mix(in srgb, var(--board-ink) 5%, transparent);
 }
 .agent-session-tabs button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 7px;
   padding: 7px 14px;
   background: transparent;
-  color: var(--surface-ink-soft);
+  color: color-mix(in srgb, var(--board-ink) 82%, var(--board-muted));
   font: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 .agent-session-tabs button[aria-pressed="true"] {
-  background: var(--surface-panel);
-  color: var(--surface-accent);
+  background: var(--board-surface-strong);
+  color: var(--board-accent);
   font-weight: 650;
+  box-shadow: 0 2px 8px rgba(35, 48, 70, 0.08);
 }
 .agent-session-filters {
   display: flex;
@@ -60,15 +85,15 @@
   margin-bottom: 8px;
 }
 .agent-session-filters > .arco-select {
-  flex: 1 1 150px;
+  flex: 0 1 200px;
   min-width: 0;
-}
-.agent-session-workspace-filter {
-  flex-grow: 0;
-  flex-basis: 220px;
 }
 .agent-session-filters .arco-select-view {
   min-width: 0;
+  border-color: var(--board-line);
+  border-radius: 9px;
+  background: var(--board-glass);
+  color: var(--board-ink);
 }
 .agent-session-result-summary {
   display: flex;
@@ -77,7 +102,7 @@
   flex-wrap: wrap;
   gap: 8px;
   margin: 12px 0;
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -94,7 +119,7 @@
   border: 0;
   padding: 2px 0;
   background: transparent;
-  color: var(--surface-accent);
+  color: var(--board-accent);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -108,12 +133,12 @@
   border: 1px solid transparent;
   border-radius: 8px;
   padding: 0 10px;
-  color: var(--surface-ink-soft);
+  color: var(--board-muted);
   font-size: 12px;
 }
 .agent-session-source-states[open] {
-  border-color: var(--surface-line);
-  background: var(--surface-panel);
+  border-color: var(--board-line);
+  background: var(--board-surface-strong);
   padding-bottom: 12px;
 }
 .agent-session-source-states > summary {
@@ -130,7 +155,7 @@
   display: none;
 }
 .agent-session-source-states > summary:hover {
-  color: var(--surface-accent);
+  color: var(--board-accent);
 }
 .agent-session-source-states > summary > svg {
   flex: 0 0 auto;
@@ -148,7 +173,7 @@
 }
 .agent-session-source-states > summary:focus-visible,
 .agent-session-source-states ul:focus-visible {
-  outline: 2px solid var(--surface-accent);
+  outline: 2px solid var(--board-accent);
   outline-offset: 2px;
 }
 .agent-session-source-states ul {
@@ -176,7 +201,7 @@
 .agent-session-source-states span,
 .agent-session-source-states p {
   margin: 0;
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font-size: 11px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -184,14 +209,135 @@
 .agent-session-workbench {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(300px, 36%) minmax(0, 1fr);
+  grid-template-columns: 196px minmax(280px, 36%) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  gap: 16px;
+  gap: 14px;
   min-height: 320px;
   min-width: 0;
 }
 .agent-session-workbench:not(.is-reading) {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: 196px minmax(0, 1fr);
+}
+/* 左侧筛选栏沿用项目页侧栏的玻璃分组样式；列表保持纯画布，让记录条自己
+   承担表面的层级，不再套一层卡片。 */
+.agent-session-rail {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+  padding: 10px 8px 8px;
+  border: 1px solid var(--board-glass-border);
+  border-radius: 16px;
+  background: var(--board-glass);
+  box-shadow: var(--board-glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--board-ink) 20%, transparent) transparent;
+}
+.agent-session-rail::-webkit-scrollbar {
+  width: 4px;
+}
+.agent-session-rail::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--board-ink) 18%, transparent);
+}
+.agent-session-rail-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+.agent-session-rail-title {
+  padding: 0 7px 5px;
+  color: var(--board-faint);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.agent-session-rail-row {
+  display: flex;
+  min-width: 0;
+  height: 29px;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 7px;
+  background: transparent;
+  color: var(--board-muted);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.agent-session-rail-row > span:not(.agent-session-rail-icon):not(.agent-session-rail-dot) {
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-session-rail-row em {
+  color: var(--board-faint);
+  font-size: 10px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.agent-session-rail-row:hover {
+  background: color-mix(in srgb, var(--board-ink) 5%, transparent);
+  color: var(--board-ink);
+}
+.agent-session-rail-row.is-active {
+  background: color-mix(in srgb, var(--board-accent) 12%, transparent);
+  color: var(--board-accent);
+  font-weight: 600;
+}
+.agent-session-rail-row.is-active em {
+  color: color-mix(in srgb, var(--board-accent) 72%, var(--board-ink));
+}
+.agent-session-rail-icon {
+  display: inline-flex;
+  width: 16px;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  color: currentColor;
+}
+.agent-session-rail-icon.is-agent {
+  color: var(--board-muted);
+}
+.agent-session-rail-dot {
+  width: 8px;
+  flex: 0 0 8px;
+  height: 8px;
+  margin: 0 4px;
+  border-radius: 3px;
+  background: var(--board-faint);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+.agent-session-rail-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: auto;
+  border: 1px solid var(--board-line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--board-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.agent-session-rail-clear:hover {
+  border-color: color-mix(in srgb, var(--board-accent) 40%, var(--board-line));
+  color: var(--board-accent);
 }
 .agent-session-browser {
   display: flex;
@@ -204,12 +350,16 @@
 }
 .agent-session-order {
   margin-left: auto;
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font-size: 12px;
 }
 .agent-session-browser .agent-session-result-summary {
   margin-block: 8px;
   font-size: 11px;
+}
+.agent-session-browser .agent-workspace-empty {
+  align-content: center;
+  gap: 10px;
 }
 .agent-session-browser .agent-session-source-states {
   flex-shrink: 0;
@@ -239,35 +389,38 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   margin: 0;
-  padding: 12px 10px 6px;
-  color: var(--surface-muted);
-  font-size: 11px;
-  font-weight: 500;
+  padding: 14px 10px 7px;
+  color: var(--board-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
 }
 .agent-session-row {
+  --session-accent: transparent;
   min-width: 0;
-  padding: 10px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: var(--surface-panel);
+  padding: 11px 12px 10px;
+  border: 1px solid var(--board-glass-border);
+  border-radius: 12px;
+  background: var(--board-glass);
+  box-shadow:
+    var(--board-glass-shadow),
+    inset 3px 0 0 var(--session-accent);
+  color: var(--board-ink);
   transition:
     background 150ms ease,
-    border-color 150ms ease;
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 .agent-session-row:hover {
-  background: var(--surface-panel-soft);
+  border-color: color-mix(in srgb, var(--board-ink) 16%, var(--board-glass-border));
+  background: var(--board-surface-strong);
 }
 .agent-session-row.is-selected {
-  border-color: color-mix(
-    in srgb,
-    var(--surface-accent) 45%,
-    var(--surface-line)
-  );
-  background: color-mix(
-    in srgb,
-    var(--surface-accent) 6%,
-    var(--surface-panel)
-  );
+  border-color: color-mix(in srgb, var(--board-accent) 45%, var(--board-line));
+  background: color-mix(in srgb, var(--board-accent) 8%, var(--board-glass));
+  box-shadow:
+    var(--board-glass-shadow),
+    inset 3px 0 0 var(--board-accent);
 }
 .agent-session-select {
   display: flex;
@@ -278,7 +431,7 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--surface-ink);
+  color: var(--board-ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -336,7 +489,7 @@
 }
 .agent-session-title-line time {
   flex: 0 0 auto;
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
@@ -346,13 +499,13 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   margin: 5px 0 0;
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font-size: 11px;
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
 .agent-session-preview.is-hit {
-  color: var(--surface-ink-soft);
+  color: var(--board-ink);
 }
 .agent-session-meta {
   display: flex;
@@ -360,8 +513,27 @@
   align-items: center;
   gap: 4px 8px;
   margin: 7px 0 0 31px;
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font-size: 10px;
+}
+.agent-session-project {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 160px;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  color: var(--board-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-session-project > i {
+  width: 7px;
+  flex: 0 0 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--board-faint);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
 }
 .agent-session-model {
   max-width: 140px;
@@ -377,12 +549,12 @@
   flex-wrap: wrap;
   gap: 6px;
   font-size: 11px;
-  color: var(--surface-muted);
+  color: var(--board-muted);
 }
 .agent-session-role {
   border-radius: 4px;
   padding: 1px 5px;
-  background: var(--surface-panel-soft);
+  background: color-mix(in srgb, var(--board-ink) 6%, transparent);
 }
 .agent-session-role.is-subagent {
   color: var(--surface-purple);
@@ -396,7 +568,7 @@
   border: 0;
   padding: 1px 0;
   background: transparent;
-  color: var(--surface-accent);
+  color: var(--board-accent);
   font: inherit;
   cursor: pointer;
 }
@@ -427,30 +599,30 @@
   border: 0;
   padding: 2px 0;
   background: transparent;
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font: inherit;
   font-size: 10px;
   cursor: pointer;
 }
 .agent-session-row-footer button:hover:enabled {
-  color: var(--surface-accent);
+  color: var(--board-accent);
 }
 .agent-session-row-footer button:disabled {
-  color: var(--surface-muted);
+  color: var(--board-faint);
   cursor: default;
 }
 .agent-session-row-footer .agent-session-detail-button {
   min-height: 28px;
-  border: 1px solid var(--surface-control-line);
-  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--board-accent) 28%, var(--board-glass-border));
+  border-radius: 7px;
   padding: 4px 8px;
-  background: var(--surface-panel);
-  color: var(--surface-accent);
+  background: color-mix(in srgb, var(--board-surface-strong) 82%, transparent);
+  color: var(--board-accent);
   font-size: 12px;
 }
 .agent-session-row-footer .agent-session-detail-button:hover:enabled {
-  border-color: var(--surface-accent);
-  background: var(--surface-panel-soft);
+  border-color: var(--board-accent);
+  background: var(--board-surface-strong);
 }
 .agent-session-workdir {
   flex: 1;
@@ -470,12 +642,13 @@
   gap: 10px;
 }
 .agent-session-activity {
-  color: var(--surface-muted);
+  color: var(--board-muted);
   font-size: 10px;
   white-space: nowrap;
 }
 .agent-session-activity.is-active {
   color: var(--surface-success);
+  font-weight: 600;
 }
 .agent-session-activity.is-active::before {
   content: "";
@@ -485,6 +658,16 @@
   margin: 0 5px 1px 0;
   border-radius: 50%;
   background: currentColor;
+  animation: agent-session-pulse 1.8s ease-out infinite;
+}
+@keyframes agent-session-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 5px transparent;
+  }
 }
 .agent-session-pagination {
   display: flex;
@@ -616,14 +799,75 @@
   outline: 2px solid var(--surface-accent);
   outline-offset: 2px;
 }
+.agent-session-panel.agent-board button:focus-visible {
+  outline-color: var(--board-accent);
+}
+/* 画布上的空状态和错误提示按画布墨色呈现，避免灰底文字在彩色光斑上发虚。 */
+.agent-session-panel.agent-board .agent-workspace-empty,
+.agent-session-panel.agent-board .agent-session-result-actions,
+.agent-session-panel.agent-board .agent-session-pagination {
+  color: var(--board-muted);
+}
 @media (max-width: 800px) {
   .agent-session-relation button {
     max-width: 180px;
   }
 }
 
+@container (max-width: 1180px) {
+  /* 阅读时筛选栏不是必需；窗口不够宽就把它收起，把宽度留给列表和正文。 */
+  .agent-session-workbench.is-reading {
+    grid-template-columns: minmax(280px, 36%) minmax(0, 1fr);
+  }
+  .agent-session-workbench.is-reading > .agent-session-rail {
+    display: none;
+  }
+}
+@container (max-width: 980px) {
+  /* 窄画布把筛选栏折成顶部筛选条，列表获得整行宽度；阅读时收起筛选栏，
+     把空间让给正文。项目数量可能很多，筛选条用胶囊换行而不是纵向长列表。 */
+  .agent-session-workbench,
+  .agent-session-workbench:not(.is-reading) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .agent-session-workbench.is-reading {
+    grid-template-columns: minmax(260px, 38%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .agent-session-workbench.is-reading > .agent-session-rail {
+    display: none;
+  }
+  .agent-session-rail {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    overflow: visible;
+    padding: 8px 10px;
+  }
+  .agent-session-rail-group {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .agent-session-rail-title {
+    padding: 0 4px 0 0;
+  }
+  .agent-session-rail-row {
+    height: 26px;
+    max-width: 190px;
+    border-radius: 999px;
+    padding: 0 9px;
+    background: color-mix(in srgb, var(--board-ink) 4%, transparent);
+  }
+  .agent-session-rail-clear {
+    margin-top: 0;
+    align-self: center;
+  }
+}
 @container (max-width: 880px) {
-  .agent-session-workbench {
+  .agent-session-workbench.is-reading {
     grid-template-columns: minmax(0, 1fr);
   }
   .agent-session-workbench.is-reading > .agent-session-browser {
@@ -633,5 +877,8 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-session-row {
     transition: none;
+  }
+  .agent-session-activity.is-active::before {
+    animation: none;
   }
 }

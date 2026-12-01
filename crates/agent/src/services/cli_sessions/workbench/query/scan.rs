@@ -109,7 +109,11 @@ pub(super) fn scan_source(
             .find(|workspace| std::path::Path::new(&workspace.path) == loaded.workdir)
             .cloned()
             .unwrap_or_else(|| super::super::scope::workspace_for_path(&loaded.workdir));
-        outcome.workspaces.push(workspace.clone());
+        // 原生记录缺少有效 cwd 时，占位 workspace 只用于稳定行身份；
+        // 它的 path 为空，放进项目筛选会变成无法打开的“未命名项目”。
+        if !workspace.path.is_empty() {
+            outcome.workspaces.push(workspace.clone());
+        }
         let mut diagnostics = loaded
             .diagnostics
             .into_iter()

@@ -22,6 +22,7 @@ use crate::{
 use chrono::{DateTime, Local};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -104,6 +105,10 @@ struct AccountAggregate {
 #[derive(Default)]
 struct ProjectSourceOutcome {
     projects: Vec<ProjectAggregate>,
+    /// 缺少有效工作目录、无法归入项目的会话数；仍计入原生会话总数。
+    unattributed: u64,
+    /// 其中没有可用时间戳的会话数；让“缺少时间”和总数保持同一口径。
+    unattributed_undated: u64,
     partial: bool,
     diagnostics: Vec<String>,
     error: Option<String>,
@@ -194,15 +199,18 @@ pub(crate) fn collect_project_report(
                 .projects
                 .iter()
                 .map(|project| project.sessions)
-                .sum::<u64>(),
+                .sum::<u64>()
+                .saturating_add(outcome.unattributed),
         );
-        undated = undated.saturating_add(
-            outcome
-                .projects
-                .iter()
-                .map(|project| project.undated)
-                .sum::<u64>(),
-        );
+        undated = undated
+            .saturating_add(
+                outcome
+                    .projects
+                    .iter()
+                    .map(|project| project.undated)
+                    .sum::<u64>(),
+            )
+            .saturating_add(outcome.unattributed_undated);
         partial |= outcome.partial;
         if let Some(error) = outcome.error {
             diagnostics.push(format!("{}：{error}", sources[index].0.label));
@@ -255,6 +263,8 @@ fn collect_project_source(
     };
     outcome.diagnostics.extend(loaded.diagnostics);
     let mut by_path = BTreeMap::<String, ProjectAggregate>::new();
+    let mut unattributed = 0u64;
+    let mut unattributed_undated = 0u64;
     for workspace in loaded.workspaces {
         if !workspace.complete {
             outcome.partial = true;
@@ -262,21 +272,25 @@ fn collect_project_source(
         outcome.diagnostics.extend(workspace.diagnostics);
         let workspace_id = scope::workspace_for_path(&workspace.workdir).id;
         for record in workspace.records {
-            let project_path = if record.summary.workdir.trim().is_empty() {
-                workspace.workdir.to_string_lossy().into_owned()
-            } else {
-                record.summary.workdir.clone()
-            };
-            let project = by_path
-                .entry(project_path.clone())
-                .or_insert_with(|| ProjectAggregate::new(workspace_id.clone(), project_path));
-            project.sessions = project.sessions.saturating_add(1);
             let timestamp = record
                 .summary
                 .updated_at
                 .as_deref()
                 .or(record.summary.created_at.as_deref());
             let updated_at_ms = timestamp.and_then(parse_timestamp_ms);
+            let Some(project_path) =
+                record_project_path(&workspace.workdir, &record.summary.workdir)
+            else {
+                unattributed += 1;
+                if updated_at_ms.is_none() {
+                    unattributed_undated += 1;
+                }
+                continue;
+            };
+            let project = by_path
+                .entry(project_path.clone())
+                .or_insert_with(|| ProjectAggregate::new(workspace_id.clone(), project_path));
+            project.sessions = project.sessions.saturating_add(1);
             match updated_at_ms {
                 Some(updated_at_ms) => {
                     project.last_activity_ms =
@@ -322,8 +336,28 @@ fn collect_project_source(
             }
         }
     }
+    outcome.unattributed = unattributed;
+    outcome.unattributed_undated = unattributed_undated;
+    if unattributed > 0 {
+        outcome.diagnostics.push(format!(
+            "有 {unattributed} 条会话缺少有效工作目录，未计入项目"
+        ));
+    }
     outcome.projects = by_path.into_values().collect();
     outcome
+}
+
+/// 记录自身没有工作目录时跟随来源 workspace；两者都没有可用路径时，
+/// 这条会话无法归属任何项目，放进项目墙只会变成打不开的“未命名项目”。
+fn record_project_path(workspace_workdir: &Path, record_workdir: &str) -> Option<String> {
+    let path = if record_workdir.trim().is_empty() {
+        workspace_workdir.to_string_lossy().into_owned()
+    } else {
+        record_workdir.to_string()
+    };
+    let path = path.trim();
+    (!path.is_empty() && Path::new(path).is_absolute() && !path.chars().any(char::is_control))
+        .then(|| path.to_string())
 }
 
 /// 把扫描结果整理成项目报告；项目路径与账号展示名在这里收口。
@@ -525,5 +559,26 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn project_path_requires_usable_workdir() {
+        let workspace = std::env::temp_dir().join("bh-project-workspace");
+        let record = std::env::temp_dir().join("bh-project-record");
+        let workspace_text = workspace.to_string_lossy();
+        let record_text = record.to_string_lossy();
+
+        assert_eq!(
+            record_project_path(&workspace, ""),
+            Some(workspace_text.to_string())
+        );
+        assert_eq!(
+            record_project_path(&workspace, &record_text),
+            Some(record_text.to_string())
+        );
+        assert_eq!(record_project_path(Path::new(""), ""), None);
+        assert_eq!(record_project_path(Path::new(""), "   "), None);
+        assert_eq!(record_project_path(&workspace, "relative/path"), None);
+        assert_eq!(record_project_path(&workspace, "\u{0}bad"), None);
     }
 }

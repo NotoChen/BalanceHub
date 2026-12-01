@@ -25,6 +25,7 @@ import AgentHookPanel from "./AgentHookPanel.vue";
 import AgentWorkspaceScopeSelect from "../settings/agent-environment/AgentWorkspaceScopeSelect.vue";
 import AgentAssetOperationList from "../settings/agent-environment/AgentAssetOperationList.vue";
 // 工作台专属样式随页面加载，不进入首屏 CSS；顺序保持原先 app.css 的层叠关系。
+import "../../styles/modules/agent-board.css";
 import "../../styles/modules/agent-environment.css";
 import "../../styles/modules/agent-workspace.css";
 import "../../styles/modules/agent-sessions.css";
@@ -270,7 +271,7 @@ defineExpose({ refresh });
         <div v-if="!['sessions', 'projects', 'environments'].includes(model.navigation.page)" class="agent-workspace-scope"><AgentWorkspaceScopeSelect :model-value="model.navigation.workspacePath || ''" :options="model.workspaceOptions" @update:model-value="model.navigation.selectWorkspace($event || undefined)" /></div>
       </div>
     </header>
-    <div ref="content" class="agent-dashboard-content" :class="{ 'has-catalog': !['overview', 'projects', 'sessions'].includes(model.navigation.page), 'has-project-wall': model.navigation.page === 'projects', 'has-session-history': model.navigation.page === 'sessions' && model.navigation.sessionView === 'history' }" @scroll="cancelCardDrag">
+    <div ref="content" class="agent-dashboard-content" :class="{ 'has-catalog': !['overview', 'projects', 'sessions'].includes(model.navigation.page), 'has-project-wall': model.navigation.page === 'projects', 'has-sessions': model.navigation.page === 'sessions' }" @scroll="cancelCardDrag">
       <p v-if="taskRecoveryError" class="agent-workspace-error" role="alert">{{ taskRecoveryError }}<a-button type="text" size="small" :loading="model.catalogStore.recovering || model.lifecycleStore.recovering || maintenance.recovering" @click="recoverTasks">重新读取任务状态</a-button></p>
       <template v-if="model.navigation.page === 'overview'">
         <header class="agent-section-toolbar agent-overview-toolbar"><p>{{ model.cards.length }} 个 Agent</p><div class="agent-inline-actions"><WorkspaceLayoutSwitch :model-value="layout" @update:model-value="layoutStore.setBoardLayout('agents', $event)" /><a-button size="small" @click="recommendationVisible = true"><template #icon><Sparkles :size="16" /></template>中转站推荐</a-button><a-button size="small" @click="model.openSelfCheck()"><template #icon><ShieldCheck :size="16" /></template>环境自检</a-button><a-button size="small" :loading="model.lifecycleStore.checkingVersions" @click="model.lifecycleStore.refresh('force')"><template #icon><RefreshCw :size="16" /></template>检查更新</a-button></div></header>

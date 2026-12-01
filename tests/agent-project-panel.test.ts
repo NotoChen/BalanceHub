@@ -217,6 +217,7 @@ function panel(
       "./AgentProjectDetail.vue": {},
       "./AgentProjectSidebar.vue": {},
       "./AgentSessionResumeModal.vue": {},
+      "../../styles/modules/agent-board.css": {},
       "../../styles/modules/agent-project.css": {},
       "../../utils/promise-timeout": {
         withTimeout: (promise: Promise<unknown>) => promise,

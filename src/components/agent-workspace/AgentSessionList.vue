@@ -17,6 +17,7 @@ import {
   sessionModelLabel,
   sessionTime,
 } from "../../utils/agent-session-display";
+import { normalizeProjectPath, projectName } from "../../utils/agent-project-display";
 import AgentCliIcon from "../AgentCliIcon.vue";
 import AgentSessionRelation from "./AgentSessionRelation.vue";
 import SessionHighlight from "./SessionHighlight.vue";
@@ -37,6 +38,8 @@ const props = withDefaults(
     disabled?: boolean;
     positionKey?: string;
     position?: SessionListPosition | null;
+    /** Per-project accent for the record strip and project chip. */
+    projectAccent?: (path: string | null) => string | null;
   }>(),
   {
     agents: () => [],
@@ -103,6 +106,14 @@ const items = computed(() => virtual.value.getVirtualItems());
 function measure(element: unknown) {
   virtual.value.measureElement(element instanceof HTMLElement ? element : null);
 }
+function rowStyle(row: AgentSessionRow) {
+  const accent = props.projectAccent?.(row.session.workdir);
+  return accent ? { "--session-accent": accent } : undefined;
+}
+// 空 cwd 的会话没有可筛选/可展示的项目身份，不能提供“只看此项目”。
+function hasWorkdir(row: AgentSessionRow) {
+  return Boolean(normalizeProjectPath(row.session.workdir));
+}
 onBeforeUnmount(() => {
   emit("position", {
     key: props.positionKey,
@@ -153,6 +164,7 @@ async function copy(value: string) {
           }"
           :data-session-ref="entries[item.index].row.sessionRef"
           :data-session-role="entries[item.index].row.role"
+          :style="rowStyle(entries[item.index].row)"
         >
           <button
             type="button"
@@ -230,6 +242,19 @@ async function copy(value: string) {
           <div class="agent-session-meta">
             <span>{{ entries[item.index].label }}</span
             ><span
+              v-if="hasWorkdir(entries[item.index].row)"
+              class="agent-session-project"
+              :title="entries[item.index].row.session.workdir"
+              ><i
+                aria-hidden="true"
+                :style="{
+                  background:
+                    projectAccent?.(
+                      entries[item.index].row.session.workdir,
+                    ) ?? undefined,
+                }"
+              />{{ projectName(entries[item.index].row.session.workdir) }}</span
+            ><span
               class="agent-session-model"
               :title="sessionModelLabel(entries[item.index].row.session)"
               >{{ sessionModelLabel(entries[item.index].row.session) }}</span
@@ -265,7 +290,7 @@ async function copy(value: string) {
               }}</span>
             </button>
             <div class="agent-session-row-actions">
-              <a-dropdown v-if="(allowRelocation && entries[item.index].row.projectRelocationAvailable) || (allowWorkspaceFilter && entries[item.index].row.workspaceId)" trigger="click" position="br"><button type="button" :disabled="disabled" aria-label="更多会话操作"><MoreHorizontal :size="16" /></button><template #content><a-doption v-if="allowWorkspaceFilter && entries[item.index].row.workspaceId" @click="emit('workspaceFilter', entries[item.index].row.workspaceId)">只看此项目</a-doption><a-doption v-if="allowRelocation && entries[item.index].row.projectRelocationAvailable" :disabled="entries[item.index].row.activityState === 'active'" @click="emit('relocate', entries[item.index].row)">迁移项目会话</a-doption></template></a-dropdown>
+              <a-dropdown v-if="(allowRelocation && entries[item.index].row.projectRelocationAvailable) || (allowWorkspaceFilter && entries[item.index].row.workspaceId && hasWorkdir(entries[item.index].row))" trigger="click" position="br"><button type="button" :disabled="disabled" aria-label="更多会话操作"><MoreHorizontal :size="16" /></button><template #content><a-doption v-if="allowWorkspaceFilter && entries[item.index].row.workspaceId && hasWorkdir(entries[item.index].row)" @click="emit('workspaceFilter', entries[item.index].row.workspaceId)">只看此项目</a-doption><a-doption v-if="allowRelocation && entries[item.index].row.projectRelocationAvailable" :disabled="entries[item.index].row.activityState === 'active'" @click="emit('relocate', entries[item.index].row)">迁移项目会话</a-doption></template></a-dropdown>
               <button
                 type="button"
                 class="agent-session-detail-button"

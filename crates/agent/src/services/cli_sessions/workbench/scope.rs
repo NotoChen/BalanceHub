@@ -132,6 +132,11 @@ pub(super) fn workspace_scope(
             continue;
         }
         let identity = path_identity(&path);
+        // 相对路径和控制字符路径没有可用身份；放进来会变成无法打开的
+        // “未命名项目”，也会让项目筛选永远查不到会话。
+        if identity.is_empty() {
+            continue;
+        }
         let id = hash(&["workspace", &identity]);
         if workspaces.iter().any(|workspace| workspace.id == id) {
             continue;
@@ -473,6 +478,23 @@ mod tests {
         );
         #[cfg(windows)]
         assert!(!explicit[0].path.starts_with(r"\\?\"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn control_character_paths_do_not_become_unnamed_workspaces() {
+        let root = root("control-path");
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let invalid = root.join("bad\npath");
+        let scope = workspace_scope(&home, &[invalid], None).unwrap();
+        assert_eq!(scope.len(), 1);
+        assert_eq!(
+            Path::new(&scope[0].path).canonicalize().unwrap(),
+            home.canonicalize().unwrap()
+        );
+        assert!(scope.iter().all(|workspace| !workspace.path.is_empty()));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[cfg(unix)]

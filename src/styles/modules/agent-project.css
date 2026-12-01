@@ -11,124 +11,22 @@
   /* 面板随内容增高，由外层 .agent-dashboard-content 负责滚动；
      参与 flex 收缩会把超出视口的内容裁掉，滚轮就再也滚不动。 */
   flex: 0 0 auto;
-  --project-canvas-1: #e2e7f5;
-  --project-canvas-2: #d7deeb;
-  --project-surface: rgba(255, 255, 255, 0.34);
-  --project-surface-strong: rgba(255, 255, 255, 0.88);
-  --project-line: rgba(28, 38, 56, 0.1);
-  --project-line-strong: rgba(28, 38, 56, 0.18);
-  --project-ink: #1b2230;
-  --project-muted: #616b7c;
-  --project-faint: #98a1b1;
-  --project-accent: #3e63dd;
-  --project-shadow: 0 24px 56px rgba(35, 48, 70, 0.13);
-  --project-glass: rgba(255, 255, 255, 0.44);
-  --project-glass-border: rgba(255, 255, 255, 0.62);
-  --project-glass-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.68),
-    0 14px 34px rgba(35, 48, 70, 0.08);
-  --project-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  min-width: 0;
   min-height: 100%;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px 18px 14px;
-  border: 1px solid var(--project-line);
-  border-radius: 24px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.26), transparent 30%),
-    linear-gradient(180deg, var(--project-canvas-1), var(--project-canvas-2));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    0 30px 80px rgba(35, 48, 70, 0.12);
-  color: var(--project-ink);
-  overflow: clip;
-}
-
-.agent-project-panel::before {
-  position: absolute;
-  inset: -12% -8%;
-  z-index: -1;
-  background:
-    radial-gradient(50% 44% at 4% 0%, rgba(84, 105, 255, 0.72), transparent 72%),
-    radial-gradient(42% 38% at 98% 2%, rgba(255, 77, 148, 0.56), transparent 74%),
-    radial-gradient(46% 42% at 94% 100%, rgba(20, 190, 160, 0.56), transparent 74%),
-    radial-gradient(40% 36% at 0% 96%, rgba(255, 150, 50, 0.5), transparent 74%),
-    radial-gradient(36% 34% at 30% 42%, rgba(96, 132, 255, 0.4), transparent 76%),
-    radial-gradient(34% 32% at 72% 52%, rgba(190, 105, 255, 0.42), transparent 76%),
-    radial-gradient(40% 36% at 50% 90%, rgba(60, 220, 220, 0.3), transparent 76%),
-    radial-gradient(16% 18% at 22% 62%, rgba(255, 120, 180, 0.32), transparent 78%),
-    radial-gradient(15% 17% at 58% 70%, rgba(255, 200, 100, 0.28), transparent 78%),
-    radial-gradient(17% 19% at 84% 44%, rgba(90, 230, 200, 0.3), transparent 78%);
-  filter: blur(68px) saturate(1.25);
-  pointer-events: none;
-  content: "";
-}
-
-.agent-project-panel::after {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background-image: var(--project-grain);
-  background-size: 170px 170px;
-  mix-blend-mode: soft-light;
-  opacity: 0.5;
-  pointer-events: none;
-  content: "";
-}
-
-:root.theme-dark .agent-project-panel {
-  --project-canvas-1: #14161c;
-  --project-canvas-2: #0a0b0f;
-  --project-surface: rgba(255, 255, 255, 0.06);
-  --project-surface-strong: rgba(38, 42, 52, 0.92);
-  --project-line: rgba(255, 255, 255, 0.09);
-  --project-line-strong: rgba(255, 255, 255, 0.16);
-  --project-ink: #f2f5fa;
-  --project-muted: #9aa4b5;
-  --project-faint: #677081;
-  --project-accent: #8fb1ff;
-  --project-shadow: 0 28px 70px rgba(0, 0, 0, 0.5);
-  --project-glass: rgba(18, 20, 27, 0.62);
-  --project-glass-border: rgba(255, 255, 255, 0.11);
-  --project-glass-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 18px 44px rgba(0, 0, 0, 0.36);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 32%),
-    linear-gradient(180deg, var(--project-canvas-1), var(--project-canvas-2));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 34px 90px rgba(0, 0, 0, 0.55);
-}
-
-:root.theme-dark .agent-project-panel::before {
-  background:
-    radial-gradient(50% 44% at 4% 0%, rgba(96, 116, 255, 0.7), transparent 72%),
-    radial-gradient(42% 38% at 98% 2%, rgba(255, 70, 140, 0.54), transparent 74%),
-    radial-gradient(46% 42% at 94% 100%, rgba(20, 210, 176, 0.52), transparent 74%),
-    radial-gradient(40% 36% at 0% 96%, rgba(255, 140, 40, 0.48), transparent 74%),
-    radial-gradient(36% 34% at 30% 42%, rgba(96, 132, 255, 0.38), transparent 76%),
-    radial-gradient(34% 32% at 72% 52%, rgba(190, 105, 255, 0.4), transparent 76%),
-    radial-gradient(40% 36% at 50% 90%, rgba(60, 220, 220, 0.28), transparent 76%),
-    radial-gradient(16% 18% at 22% 62%, rgba(255, 120, 180, 0.28), transparent 78%),
-    radial-gradient(15% 17% at 58% 70%, rgba(255, 200, 100, 0.24), transparent 78%),
-    radial-gradient(17% 19% at 84% 44%, rgba(90, 230, 200, 0.26), transparent 78%);
-}
-
-:root.theme-dark .agent-project-panel::after {
-  mix-blend-mode: overlay;
-  opacity: 0.42;
-}
-
-.agent-project-panel *,
-.agent-project-panel *::before,
-.agent-project-panel *::after {
-  box-sizing: border-box;
+  /* 画布本体是共享的 .agent-board；这里的文件墙样式继续沿用 --project-* 变量。 */
+  --project-canvas-1: var(--board-canvas-1);
+  --project-canvas-2: var(--board-canvas-2);
+  --project-surface: var(--board-surface);
+  --project-surface-strong: var(--board-surface-strong);
+  --project-line: var(--board-line);
+  --project-line-strong: var(--board-line-strong);
+  --project-ink: var(--board-ink);
+  --project-muted: var(--board-muted);
+  --project-faint: var(--board-faint);
+  --project-accent: var(--board-accent);
+  --project-shadow: var(--board-shadow);
+  --project-glass: var(--board-glass);
+  --project-glass-border: var(--board-glass-border);
+  --project-glass-shadow: var(--board-glass-shadow);
 }
 
 .agent-project-panel button {

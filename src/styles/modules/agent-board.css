@@ -1,0 +1,131 @@
+/* 共享画布：项目页与会话页共用的磨砂玻璃底板。底部铺环境色光斑，表面加
+   颗粒，配合 `--board-glass-*` 生成亚克力记录条和侧栏。页面只负责在画布
+   内排列内容，不要在页面样式里再复制一套画布定义。 */
+
+/* 令牌放在 :root，因为会话记录条也会出现在工作台以外的选择弹窗里；
+   没有画布祖先时同样需要可解析的玻璃和墨色。 */
+:root {
+  --board-canvas-1: #e2e7f5;
+  --board-canvas-2: #d7deeb;
+  --board-surface: rgba(255, 255, 255, 0.34);
+  --board-surface-strong: rgba(255, 255, 255, 0.88);
+  --board-line: rgba(28, 38, 56, 0.1);
+  --board-line-strong: rgba(28, 38, 56, 0.18);
+  --board-ink: #1b2230;
+  --board-muted: #616b7c;
+  --board-faint: #98a1b1;
+  --board-accent: #3e63dd;
+  --board-shadow: 0 24px 56px rgba(35, 48, 70, 0.13);
+  --board-glass: rgba(255, 255, 255, 0.44);
+  --board-glass-border: rgba(255, 255, 255, 0.62);
+  --board-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.68),
+    0 14px 34px rgba(35, 48, 70, 0.08);
+  --board-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+}
+
+.agent-board {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 18px 14px;
+  border: 1px solid var(--board-line);
+  border-radius: 24px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.26), transparent 30%),
+    linear-gradient(180deg, var(--board-canvas-1), var(--board-canvas-2));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 30px 80px rgba(35, 48, 70, 0.12);
+  color: var(--board-ink);
+  overflow: clip;
+}
+
+.agent-board::before {
+  position: absolute;
+  inset: -12% -8%;
+  z-index: -1;
+  background:
+    radial-gradient(50% 44% at 4% 0%, rgba(84, 105, 255, 0.72), transparent 72%),
+    radial-gradient(42% 38% at 98% 2%, rgba(255, 77, 148, 0.56), transparent 74%),
+    radial-gradient(46% 42% at 94% 100%, rgba(20, 190, 160, 0.56), transparent 74%),
+    radial-gradient(40% 36% at 0% 96%, rgba(255, 150, 50, 0.5), transparent 74%),
+    radial-gradient(36% 34% at 30% 42%, rgba(96, 132, 255, 0.4), transparent 76%),
+    radial-gradient(34% 32% at 72% 52%, rgba(190, 105, 255, 0.42), transparent 76%),
+    radial-gradient(40% 36% at 50% 90%, rgba(60, 220, 220, 0.3), transparent 76%),
+    radial-gradient(16% 18% at 22% 62%, rgba(255, 120, 180, 0.32), transparent 78%),
+    radial-gradient(15% 17% at 58% 70%, rgba(255, 200, 100, 0.28), transparent 78%),
+    radial-gradient(17% 19% at 84% 44%, rgba(90, 230, 200, 0.3), transparent 78%);
+  filter: blur(68px) saturate(1.25);
+  pointer-events: none;
+  content: "";
+}
+
+.agent-board::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-image: var(--board-grain);
+  background-size: 170px 170px;
+  mix-blend-mode: soft-light;
+  opacity: 0.5;
+  pointer-events: none;
+  content: "";
+}
+
+:root.theme-dark {
+  --board-canvas-1: #14161c;
+  --board-canvas-2: #0a0b0f;
+  --board-surface: rgba(255, 255, 255, 0.06);
+  --board-surface-strong: rgba(38, 42, 52, 0.92);
+  --board-line: rgba(255, 255, 255, 0.09);
+  --board-line-strong: rgba(255, 255, 255, 0.16);
+  --board-ink: #f2f5fa;
+  --board-muted: #9aa4b5;
+  --board-faint: #677081;
+  --board-accent: #8fb1ff;
+  --board-shadow: 0 28px 70px rgba(0, 0, 0, 0.5);
+  --board-glass: rgba(18, 20, 27, 0.62);
+  --board-glass-border: rgba(255, 255, 255, 0.11);
+  --board-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 18px 44px rgba(0, 0, 0, 0.36);
+}
+
+:root.theme-dark .agent-board {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 32%),
+    linear-gradient(180deg, var(--board-canvas-1), var(--board-canvas-2));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 34px 90px rgba(0, 0, 0, 0.55);
+}
+
+:root.theme-dark .agent-board::before {
+  background:
+    radial-gradient(50% 44% at 4% 0%, rgba(96, 116, 255, 0.7), transparent 72%),
+    radial-gradient(42% 38% at 98% 2%, rgba(255, 70, 140, 0.54), transparent 74%),
+    radial-gradient(46% 42% at 94% 100%, rgba(20, 210, 176, 0.52), transparent 74%),
+    radial-gradient(40% 36% at 0% 96%, rgba(255, 140, 40, 0.48), transparent 74%),
+    radial-gradient(36% 34% at 30% 42%, rgba(96, 132, 255, 0.38), transparent 76%),
+    radial-gradient(34% 32% at 72% 52%, rgba(190, 105, 255, 0.4), transparent 76%),
+    radial-gradient(40% 36% at 50% 90%, rgba(60, 220, 220, 0.28), transparent 76%),
+    radial-gradient(16% 18% at 22% 62%, rgba(255, 120, 180, 0.28), transparent 78%),
+    radial-gradient(15% 17% at 58% 70%, rgba(255, 200, 100, 0.24), transparent 78%),
+    radial-gradient(17% 19% at 84% 44%, rgba(90, 230, 200, 0.26), transparent 78%);
+}
+
+:root.theme-dark .agent-board::after {
+  mix-blend-mode: overlay;
+  opacity: 0.42;
+}
+
+.agent-board *,
+.agent-board *::before,
+.agent-board *::after {
+  box-sizing: border-box;
+}

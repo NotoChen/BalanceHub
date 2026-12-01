@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import {
+  computed,
+  onMounted,
+  reactive,
+  ref,
+  shallowRef,
+  watch,
+  type Component,
+} from "vue";
 import { storeToRefs } from "pinia";
 import {
   ChartColumn,
@@ -7,12 +15,18 @@ import {
   CircleAlert,
   CircleHelp,
   FolderGit2,
+  Layers,
+  MessagesSquare,
+  MessageSquare,
   RefreshCw,
+  Users,
   X,
 } from "@lucide/vue";
+import { getAgentProjectPreferences } from "../../api/agent-projects";
 import { useAgentSessions } from "../../composables/useAgentSessions";
 import { useAgentWorkspaceStore } from "../../stores/agent-workspace";
 import { useAgentSessionResumeStore } from "../../stores/agent-session-resume";
+import type { AgentProjectColor, AgentProjectPreferences } from "../../stores/agent-project-preference-types";
 import type {
   AgentCliKind,
   AgentInstallation,
@@ -23,11 +37,20 @@ import type {
   TemporaryCliLaunchContext,
 } from "../../stores/provider-types";
 import type {
+  AgentSessionCount,
+  AgentSessionRoleFilter,
   AgentSessionRow,
   AgentSessionSourceState,
 } from "../../stores/agent-session-types";
 import type { SessionListPosition } from "../../stores/session-reader-types";
+import {
+  agentProjectColorHex,
+  defaultProjectColor,
+  normalizeProjectPath,
+  projectName,
+} from "../../utils/agent-project-display";
 import { agentSessionSourceLabels } from "../../utils/agent-session-display";
+import AgentCliIcon from "../AgentCliIcon.vue";
 import AgentSessionList from "./AgentSessionList.vue";
 import AgentSessionResumeModal from "./AgentSessionResumeModal.vue";
 import AgentSessionRelocationModal from './AgentSessionRelocationModal.vue';
@@ -109,13 +132,29 @@ const listPositionKey = computed(() =>
 );
 const environments = computed(() => [...new Map((history.scope?.sources ?? []).map((source) => [JSON.stringify(source.runtimeScope), { value: JSON.stringify(source.runtimeScope), label: source.label, scope: source.runtimeScope }])).values()]);
 const environmentValue = computed({ get: () => sessionEnvironment.value ? JSON.stringify(sessionEnvironment.value) : "", set: (value: string) => { sessionEnvironment.value = environments.value.find((entry) => entry.value === value)?.scope ?? null; navigation.selectSessionWorkspace([]); } });
+// 环境来源消失后（例如 WSL 发行版被移除），旧筛选会让下拉框显示不在
+// 选项里的值，查询也永远为空；和项目筛选一样自动回到全部环境。
+watch(environments, (options) => {
+  if (!history.scope || !navigation.sessionEnvironment) return;
+  const selected = JSON.stringify(navigation.sessionEnvironment);
+  if (!options.some((option) => option.value === selected)) {
+    sessionEnvironment.value = null;
+    navigation.selectSessionWorkspace([]);
+  }
+});
 /// 工作目录来自原生会话范围；已加载行可以补上范围刷新时暂时缺失的目录。
 const workspaceOptions = computed(() => {
   const byId = new Map(
     (history.scope?.workspaces ?? []).map((workspace) => [workspace.id, workspace]),
   );
   for (const row of history.rows) {
-    if (!byId.has(row.workspaceId) && row.session.workdir) {
+    // 原生记录里的空白 cwd 不能当成项目：归一化后没有路径，会在筛选栏
+    // 变成一个打不开的“未命名项目”。
+    if (
+      !byId.has(row.workspaceId) &&
+      row.session.workdir &&
+      normalizeProjectPath(row.session.workdir)
+    ) {
       byId.set(row.workspaceId, {
         id: row.workspaceId,
         path: row.session.workdir,
@@ -130,10 +169,143 @@ const workspaceOptions = computed(() => {
       left.path.localeCompare(right.path),
   );
 });
-const workspaceValue = computed({
-  get: () => navigation.sessionWorkspaceFilter[0] ?? "",
-  set: (value: string) => navigation.selectSessionWorkspace(value ? [value] : []),
+const selectedWorkspaceIds = computed(
+  () => new Set(navigation.sessionWorkspaceFilter),
+);
+const hasWorkspaceFilter = computed(
+  () => navigation.sessionWorkspaceFilter.length > 0,
+);
+function workspaceLabel(workspace: { isHome: boolean; path: string }) {
+  if (workspace.isHome) return "主目录";
+  const name = projectName(workspace.path);
+  return name === "未命名项目"
+    ? normalizeProjectPath(workspace.path) || name
+    : name;
+}
+function parentFolderName(path: string) {
+  const normalized = normalizeProjectPath(path);
+  const parent = normalized.slice(0, Math.max(0, normalized.lastIndexOf("/")));
+  return parent.slice(parent.lastIndexOf("/") + 1);
+}
+// 不同目录可能同名；筛选栏只显示末级目录名，重名时补上级目录区分。
+const workspaceRailOptions = computed(() => {
+  const options = workspaceOptions.value.map((workspace) => ({
+    workspace,
+    label: workspaceLabel(workspace),
+  }));
+  const duplicates = new Map<string, number>();
+  for (const option of options)
+    duplicates.set(option.label, (duplicates.get(option.label) ?? 0) + 1);
+  return options.map((option) =>
+    (duplicates.get(option.label) ?? 0) > 1
+      ? {
+          ...option,
+          label: `${parentFolderName(option.workspace.path)}/${option.label}`,
+        }
+      : option,
+  );
 });
+const roleOptions: { value: AgentSessionRoleFilter; label: string; icon: Component }[] = [
+  { value: "all", label: "全部会话", icon: MessagesSquare },
+  { value: "main", label: "主会话", icon: MessageSquare },
+  { value: "subagent", label: "子 Agent 会话", icon: Users },
+];
+// 查询开始会先清空 agentCounts；保留上一次结果，避免筛选栏在每次检索时
+// 整组消失再出现。计数只随角色、环境、项目和搜索条件失效；切换 Agent
+// 时各 Agent 的总数不变，继续沿用上一轮结果，侧栏不会突然只剩当前 Agent。
+const lastAgentCounts = shallowRef<AgentSessionCount[]>([]);
+const countContextKey = computed(() =>
+  JSON.stringify([
+    history.roleFilter,
+    navigation.sessionEnvironment,
+    navigation.sessionWorkspaceFilter,
+    query.value.trim(),
+  ]),
+);
+watch(
+  countContextKey,
+  () => {
+    lastAgentCounts.value = [];
+  },
+  { flush: "sync" },
+);
+watch(
+  () => history.agentCounts,
+  (counts) => {
+    if (!counts.length) return;
+    const merged = new Map(
+      lastAgentCounts.value.map((count) => [count.agentKind, count]),
+    );
+    for (const count of counts) merged.set(count.agentKind, count);
+    lastAgentCounts.value = [...merged.values()];
+  },
+  { immediate: true },
+);
+const agentOptions = computed(() => {
+  const counts = new Map(
+    lastAgentCounts.value.map((count) => [
+      count.agentKind,
+      count.total ?? count.loadedCount,
+    ]),
+  );
+  const options = new Map<
+    AgentCliKind,
+    { kind: AgentCliKind; label: string; count: number | null }
+  >();
+  for (const agent of props.cliRuntime.agents) {
+    if (!agent.capabilities.sessionHistory) continue;
+    options.set(agent.kind, {
+      kind: agent.kind,
+      label: agent.label,
+      count: counts.get(agent.kind) ?? null,
+    });
+  }
+  // 原生来源可能仍保留已卸载 Agent 的会话；没有运行时描述时退回 kind。
+  for (const count of lastAgentCounts.value) {
+    if (options.has(count.agentKind)) continue;
+    options.set(count.agentKind, {
+      kind: count.agentKind,
+      label: count.agentKind,
+      count: count.total ?? count.loadedCount,
+    });
+  }
+  // 没有计数时：首批结果回来前先保留选项避免闪动；已选了某个 Agent
+  // 时也要保留其余 Agent，否则筛选栏会只剩当前项，无法直接切换。
+  const showUnknown =
+    Boolean(navigation.sessionAgentFilter) ||
+    lastAgentCounts.value.length === 0;
+  return [...options.values()].filter((option) =>
+    option.count === null
+      ? showUnknown
+      : option.count > 0 || navigation.sessionAgentFilter === option.kind,
+  );
+});
+// 会话列表只加载项目颜色偏好；项目名和默认色仍由共享工具函数决定，
+// 与项目墙保持同一套配色真源。
+const projectPreferences = shallowRef<AgentProjectPreferences | null>(null);
+const explicitProjectColors = computed(() => {
+  const colors = new Map<string, AgentProjectColor>();
+  for (const [path, preference] of Object.entries(
+    projectPreferences.value?.projects ?? {},
+  )) {
+    if (preference.color) colors.set(normalizeProjectPath(path), preference.color);
+  }
+  return colors;
+});
+async function loadProjectPreferences() {
+  try {
+    projectPreferences.value = await getAgentProjectPreferences();
+  } catch {
+    projectPreferences.value = null;
+  }
+}
+function projectAccent(path: string | null | undefined) {
+  if (!path) return null;
+  const color =
+    explicitProjectColors.value.get(normalizeProjectPath(path)) ??
+    defaultProjectColor(path);
+  return agentProjectColorHex[color];
+}
 // 范围刷新后项目可能已被删除或不再出现；悬空的项目筛选会让列表永远为空。
 watch(workspaceOptions, (options) => {
   if (!history.scope) return;
@@ -164,6 +336,17 @@ const hasSearchFilters = computed(
     history.roleFilter !== "all" ||
     navigation.sessionWorkspaceFilter.length > 0,
 );
+// 空结果可能来自搜索、角色/项目筛选或 Agent 筛选；只写“暂无可展示的
+// 原生会话”会让用户以为本地没有会话，而不是条件太窄。
+const emptyMessage = computed(() => {
+  if (history.cancelled) return "读取已取消，可以继续读取";
+  if (history.scanPending) return "正在检索会话正文，找到后会自动显示";
+  if (history.incomplete) return "本次未读取到可展示会话，请查看来源状态";
+  if (query.value.trim()) return "没有匹配的会话";
+  if (hasSearchFilters.value || navigation.sessionAgentFilter)
+    return "没有符合筛选条件的会话";
+  return "暂无可展示的原生会话";
+});
 const detailRuntime = computed(() =>
   props.runtimeSnapshot.sessions.filter((session) =>
     history.detailRow?.runtimeIds.includes(session.runtimeId),
@@ -231,6 +414,14 @@ watch(
   (role) => { navigation.sessionRoleFilter = role; },
   { flush: "sync" },
 );
+// 项目墙可能刚改过颜色；每次进入历史会话都重新读取，让列表和项目页一致。
+watch(
+  historyActive,
+  (active) => {
+    if (active) void loadProjectPreferences();
+  },
+  { immediate: true },
+);
 onMounted(() => {
   void tasks.recover();
   emit("refreshRuntime");
@@ -239,7 +430,7 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <section class="agent-session-panel" aria-label="Agent 会话">
+  <section class="agent-session-panel agent-board" aria-label="Agent 会话">
     <header class="agent-session-toolbar">
       <div class="agent-session-tabs" role="group" aria-label="会话视图">
         <button
@@ -296,28 +487,97 @@ defineExpose({ refresh });
       class="agent-session-workbench"
       :class="{ 'is-reading': history.detailVisible }"
     >
+      <aside class="agent-session-rail" aria-label="会话筛选">
+        <section class="agent-session-rail-group">
+          <span class="agent-session-rail-title">会话</span>
+          <button
+            v-for="option in roleOptions"
+            :key="option.value"
+            type="button"
+            class="agent-session-rail-row"
+            :class="{ 'is-active': history.roleFilter === option.value }"
+            :aria-pressed="history.roleFilter === option.value"
+            @click="history.roleFilter = option.value"
+          >
+            <span class="agent-session-rail-icon"
+              ><component :is="option.icon" :size="14"
+            /></span>
+            <span>{{ option.label }}</span>
+          </button>
+        </section>
+        <section v-if="agentOptions.length" class="agent-session-rail-group">
+          <span class="agent-session-rail-title">Agent</span>
+          <button
+            type="button"
+            class="agent-session-rail-row"
+            :class="{ 'is-active': !navigation.sessionAgentFilter }"
+            :aria-pressed="!navigation.sessionAgentFilter"
+            @click="navigation.selectAgent(null)"
+          >
+            <span class="agent-session-rail-icon"><Layers :size="14" /></span>
+            <span>全部 Agent</span>
+          </button>
+          <button
+            v-for="option in agentOptions"
+            :key="option.kind"
+            type="button"
+            class="agent-session-rail-row"
+            :class="{ 'is-active': navigation.sessionAgentFilter === option.kind }"
+            :aria-pressed="navigation.sessionAgentFilter === option.kind"
+            @click="navigation.selectAgent(option.kind)"
+          >
+            <span class="agent-session-rail-icon is-agent"
+              ><AgentCliIcon :kind="option.kind" :size="14"
+            /></span>
+            <span>{{ option.label }}</span>
+            <em v-if="option.count !== null">{{ option.count }}</em>
+          </button>
+        </section>
+        <section v-if="workspaceOptions.length" class="agent-session-rail-group">
+          <span class="agent-session-rail-title">项目</span>
+          <button
+            type="button"
+            class="agent-session-rail-row"
+            :class="{ 'is-active': !hasWorkspaceFilter }"
+            :aria-pressed="!hasWorkspaceFilter"
+            @click="navigation.selectSessionWorkspace([])"
+          >
+            <span class="agent-session-rail-icon"><Layers :size="14" /></span>
+            <span>全部项目</span>
+          </button>
+          <button
+            v-for="option in workspaceRailOptions"
+            :key="option.workspace.id"
+            type="button"
+            class="agent-session-rail-row"
+            :class="{ 'is-active': selectedWorkspaceIds.has(option.workspace.id) }"
+            :aria-pressed="selectedWorkspaceIds.has(option.workspace.id)"
+            :title="option.workspace.path"
+            @click="filterWorkspace(option.workspace.id)"
+          >
+            <span
+              class="agent-session-rail-dot"
+              :style="{
+                background: projectAccent(option.workspace.path) ?? undefined,
+              }"
+              aria-hidden="true"
+            />
+            <span>{{ option.label }}</span>
+          </button>
+        </section>
+        <button
+          v-if="hasSearchFilters"
+          type="button"
+          class="agent-session-rail-clear"
+          title="清除搜索、角色和项目筛选，保留当前 Agent"
+          @click="clearSearchFilters"
+        >
+          <X :size="12" aria-hidden="true" />清除筛选
+        </button>
+      </aside>
       <aside class="agent-session-browser" aria-label="会话检索">
         <div class="agent-session-filters">
           <a-select v-if="environments.length > 1" v-model="environmentValue" aria-label="会话运行环境"><a-option value="">全部环境</a-option><a-option v-for="environment in environments" :key="environment.value" :value="environment.value">{{ environment.label }}</a-option></a-select>
-          <a-select
-            v-if="workspaceOptions.length > 1"
-            v-model="workspaceValue"
-            class="agent-session-workspace-filter"
-            aria-label="会话项目"
-          >
-            <a-option value="">全部项目</a-option>
-            <a-option
-              v-for="workspace in workspaceOptions"
-              :key="workspace.id"
-              :value="workspace.id"
-              >{{ workspace.isHome ? "主目录" : workspace.path }}</a-option
-            >
-          </a-select>
-          <a-select v-model="history.roleFilter" aria-label="会话角色"
-            ><a-option value="all">全部会话</a-option
-            ><a-option value="main">主会话</a-option
-            ><a-option value="subagent">子 Agent 会话</a-option></a-select
-          >
           <span class="agent-session-order">最近更新优先</span>
         </div>
         <p
@@ -347,7 +607,7 @@ defineExpose({ refresh });
               v-if="hasSearchFilters"
               type="button"
               class="agent-session-clear-filters"
-              title="清除搜索和角色筛选，保留当前 Agent"
+              title="清除搜索、角色和项目筛选，保留当前 Agent"
               @click="clearSearchFilters"
             >
               <X :size="12" aria-hidden="true" />清除筛选
@@ -404,17 +664,13 @@ defineExpose({ refresh });
           "
           class="agent-workspace-empty"
         >
-          <span>{{
-            history.cancelled
-              ? "读取已取消，可以继续读取"
-              : history.scanPending
-                ? "正在检索会话正文，找到后会自动显示"
-                : history.incomplete
-                  ? "本次未读取到可展示会话，请查看来源状态"
-                  : query.trim()
-                    ? "没有匹配的会话"
-                    : "暂无可展示的原生会话"
-          }}</span>
+          <span>{{ emptyMessage }}</span>
+          <a-button
+            v-if="hasSearchFilters"
+            size="small"
+            @click="clearSearchFilters"
+            >清除筛选</a-button
+          >
         </div>
         <AgentSessionList
           :key="listPositionKey"
@@ -423,6 +679,7 @@ defineExpose({ refresh });
           :selected-session-ref="history.detailRow?.sessionRef"
           :rows="history.rows"
           :agents="cliRuntime.agents"
+          :project-accent="projectAccent"
           allow-resume
           allow-relocation
           allow-workspace-filter

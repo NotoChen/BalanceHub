@@ -74,6 +74,7 @@ before(async () => {
         return replies.shift() ?? Promise.resolve(countResult());
       }
       if (command === "cancel_agent_session_query") { cancellations.push(args.request as AgentSessionCancelRequest); return Promise.resolve(); }
+      if (command === "get_agent_project_preferences") return Promise.resolve({ schemaVersion: 1, revision: 0, projects: {} });
       if (command === "get_agent_asset_catalog") {
         const catalog = catalogSnapshot(); catalog.inventory.workspace = args.workspace as string | null;
         return Promise.resolve(catalog);
