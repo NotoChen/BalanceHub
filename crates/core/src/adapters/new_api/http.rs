@@ -132,19 +132,27 @@ pub fn authenticated_from_login_response(
         .trim();
 
     if !status.is_success() || !success {
-        let detail = if message.is_empty() {
-            format!("HTTP {}", status.as_u16())
+        let detail = if !status.is_success() {
+            super::response::format_http_error(status, body)
         } else {
-            message.to_string()
+            super::response::explain_api_error(
+                payload.get("code").and_then(Value::as_str),
+                message,
+                None,
+            )
         };
         return Err(format!("账号密码登录失败: {detail}"));
     }
 
     let data = payload.get("data").cloned().unwrap_or(Value::Null);
-    if data
-        .get("require_2fa")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if [
+        "require_2fa",
+        "requires_2fa",
+        "require2fa",
+        "two_fa_required",
+    ]
+    .iter()
+    .any(|key| data.get(*key).and_then(Value::as_bool).unwrap_or(false))
     {
         return Err("该账号启用了 2FA，请使用登录并导入，在站点窗口中完成验证".to_string());
     }
@@ -158,6 +166,7 @@ pub fn authenticated_from_login_response(
     })?;
     let api_user = data
         .get("id")
+        .or_else(|| data.pointer("/user/id"))
         .and_then(|value| {
             value
                 .as_i64()
@@ -574,5 +583,30 @@ mod tests {
 
         let cookie = extract_login_cookie(&headers).expect("session cookie should be present");
         assert_eq!(cookie, "session=abc; csrf=def");
+    }
+
+    #[test]
+    fn login_response_handles_variant_2fa_flags_and_nested_user_id() {
+        let provider = provider_with_user_credentials("", "", "");
+        let two_fa = crate::adapters::transport::TransportResponse {
+            status: reqwest::StatusCode::OK,
+            headers: reqwest::header::HeaderMap::new(),
+            body: r#"{"success":true,"data":{"requires_2fa":true}}"#.to_string(),
+            url: Url::parse("https://relay.example.com/api/user/login").unwrap(),
+        };
+        let err = authenticated_from_login_response(&provider, &two_fa).unwrap_err();
+        assert!(err.contains("2FA"), "{err}");
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append(SET_COOKIE, "session=xyz; Path=/".parse().unwrap());
+        let nested_user = crate::adapters::transport::TransportResponse {
+            status: reqwest::StatusCode::OK,
+            headers,
+            body: r#"{"success":true,"data":{"user":{"id":9001}}}"#.to_string(),
+            url: Url::parse("https://relay.example.com/api/user/login").unwrap(),
+        };
+        let auth = authenticated_from_login_response(&provider, &nested_user).unwrap();
+        assert_eq!(auth.auth.api_user, "9001");
+        assert_eq!(auth.auth.session_cookie, "session=xyz");
     }
 }

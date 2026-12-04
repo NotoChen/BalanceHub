@@ -63,6 +63,10 @@ async fn request_json_inner(
 ) -> Result<Value, String> {
     let mut request = client
         .request(method, url)
+        .header(
+            reqwest::header::USER_AGENT,
+            crate::adapters::transport::USER_AGENT_VALUE,
+        )
         .header("Accept", "application/json")
         .header("Content-Type", "application/json");
     if let Some(timeout) = timeout {
@@ -83,22 +87,35 @@ pub(super) fn parse_response(
     body: &str,
     context: &str,
 ) -> Result<Value, String> {
+    if !status.is_success() {
+        let detail = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|value| string_field(&value, &["message", "error", "detail"]))
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| {
+                let text = body.trim();
+                if text.is_empty() {
+                    "请求失败".to_string()
+                } else {
+                    let truncated: String = text.chars().take(180).collect();
+                    if truncated.len() < text.len() {
+                        format!("{truncated}...")
+                    } else {
+                        truncated
+                    }
+                }
+            });
+        return Err(format!("HTTP {}: {detail}", status.as_u16()));
+    }
     let value = serde_json::from_str::<Value>(body)
         .map_err(|err| format!("解析{context}响应失败: {err}"))?;
-    if !status.is_success() {
-        return Err(format!(
-            "HTTP {}: {}",
-            status.as_u16(),
-            string_field(&value, &["message", "error"]).unwrap_or_else(|| "请求失败".to_string())
-        ));
-    }
     let code = value
         .get("code")
         .and_then(|item| item.as_i64().or_else(|| item.as_str()?.parse().ok()));
     if code.is_some_and(|code| code != 0)
         || value.get("success").and_then(Value::as_bool) == Some(false)
     {
-        return Err(string_field(&value, &["message", "error"])
+        return Err(string_field(&value, &["message", "error", "detail"])
             .unwrap_or_else(|| "接口返回失败".to_string()));
     }
     Ok(value.get("data").cloned().unwrap_or(value))
@@ -146,5 +163,18 @@ mod tests {
         .expect_err("401 should fail");
         assert!(error.starts_with("HTTP 401"));
         assert!(error.contains("token expired"));
+
+        // 反代或 WAF 返回非 JSON 的 502/401/429 时必须保留状态码，不能退化成 JSON 解析错误。
+        let bad_gateway = parse_response(
+            StatusCode::BAD_GATEWAY,
+            "<html><body>502 Bad Gateway</body></html>",
+            "测试",
+        )
+        .expect_err("502 html should preserve status code");
+        assert!(bad_gateway.starts_with("HTTP 502:"), "{bad_gateway}");
+
+        let plain_401 = parse_response(StatusCode::UNAUTHORIZED, "Unauthorized", "测试")
+            .expect_err("plain 401 should preserve status code");
+        assert_eq!(plain_401, "HTTP 401: Unauthorized");
     }
 }

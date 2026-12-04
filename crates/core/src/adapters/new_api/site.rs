@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::http::{build_url, ProviderTransport, USER_AGENT_VALUE};
-use super::response::{extract_f64_field, extract_string_field, trim_message};
+use super::response::{extract_f64_field, extract_string_field, format_http_error, trim_message};
 
 #[derive(Debug, Clone)]
 pub struct SiteMetadata {
@@ -108,7 +108,7 @@ async fn fetch_site_metadata_uncached(
     let body = response.body;
 
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), trim_message(&body)));
+        return Err(format_http_error(status, &body));
     }
 
     let decoded = serde_json::from_str::<Value>(&body)

@@ -16,10 +16,10 @@ use serde_json::Value;
 use std::time::Duration;
 
 use super::http::{
-    build_url, build_user_request, normalize_base_url, provider_user_management_context,
-    USER_AGENT_VALUE,
+    access_token_fallback_provider, build_url, build_user_request, normalize_base_url,
+    provider_user_management_context, USER_AGENT_VALUE,
 };
-use super::response::{send_text, trim_message};
+use super::response::{explain_api_error, format_http_error, send_text};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -156,9 +156,34 @@ async fn probe_user_endpoint(
     let Ok(url) = build_url(&base_url, &format!("{path}{query}")) else {
         return ProviderOptionalCapabilityState::unknown(capability, "接口地址无效");
     };
-    let request = build_user_request(client, Method::GET, url, &base_url, &api_user, credential)
-        .timeout(REQUEST_TIMEOUT);
-    classify_probe(client, request, context, capability).await
+    let request = build_user_request(
+        client,
+        Method::GET,
+        url.clone(),
+        &base_url,
+        &api_user,
+        credential,
+    )
+    .timeout(REQUEST_TIMEOUT);
+    let first = classify_probe(client, request, context, capability).await;
+    // 旧 Cookie 会话在新版 NewAPI 上被 401/403 拒绝时，自动改用已保存的访问令牌
+    // 复测一次，避免把正常可用的站点能力误留为未知。
+    if !first.known
+        && first
+            .error
+            .as_deref()
+            .is_some_and(super::http::should_retry_with_access_token)
+    {
+        if let Some(fallback) = access_token_fallback_provider(provider) {
+            if let Ok((fb_base, fb_user, fb_cred)) = provider_user_management_context(&fallback) {
+                let retry_request =
+                    build_user_request(client, Method::GET, url, &fb_base, &fb_user, fb_cred)
+                        .timeout(REQUEST_TIMEOUT);
+                return classify_probe(client, retry_request, context, capability).await;
+            }
+        }
+    }
+    first
 }
 
 async fn probe_announcements(
@@ -231,7 +256,7 @@ async fn classify_probe(
     if !status.is_success() {
         return ProviderOptionalCapabilityState::unknown(
             capability,
-            format!("HTTP {}: {}", status.as_u16(), trim_message(&body)),
+            format_http_error(status, &body),
         );
     }
     match parse_probe_body(&body) {
@@ -254,16 +279,37 @@ fn parse_probe_body(body: &str) -> Result<(), ProbeFailure> {
     if decoded.get("success").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
+    let code = decoded.get("code").and_then(Value::as_str);
     let message = decoded
         .get("message")
+        .or_else(|| decoded.get("msg"))
         .and_then(Value::as_str)
         .unwrap_or("接口返回失败")
         .trim()
         .to_string();
+    // 新版 NewAPI 的令牌权限不足/过期属于当前凭据限制，不是站点未实现该功能，
+    // 绝不能据此把功能永久标成 Unsupported。
+    if code.is_some_and(|c| {
+        let upper = c.trim().to_ascii_uppercase();
+        matches!(
+            upper.as_str(),
+            "ACCESS_TOKEN_SCOPE_DENIED"
+                | "ACCESS_TOKEN_ROUTE_UNDECLARED"
+                | "ACCESS_TOKEN_EXPIRED"
+                | "ACCESS_TOKEN_LEGACY_RETIRED"
+                | "AUTH_UNAUTHORIZED"
+        )
+    }) {
+        return Err(ProbeFailure::Failed(explain_api_error(
+            code, &message, None,
+        )));
+    }
     if looks_unsupported(&message) {
         Err(ProbeFailure::Unsupported(message))
     } else {
-        Err(ProbeFailure::Failed(message))
+        Err(ProbeFailure::Failed(explain_api_error(
+            code, &message, None,
+        )))
     }
 }
 
@@ -282,4 +328,23 @@ fn looks_unsupported(message: &str) -> bool {
 
 fn now_seconds() -> i64 {
     chrono::Utc::now().timestamp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_denied_json_response_stays_unknown_instead_of_unsupported() {
+        let failure = parse_probe_body(
+            r#"{"success":false,"code":"ACCESS_TOKEN_SCOPE_DENIED","message":"insufficient permission"}"#,
+        )
+        .expect_err("scope denial must fail probe");
+        match failure {
+            ProbeFailure::Failed(msg) => assert!(msg.contains("缺少该操作权限"), "{msg}"),
+            ProbeFailure::Unsupported(msg) => {
+                panic!("scope denial must never be treated as unsupported: {msg}")
+            }
+        }
+    }
 }

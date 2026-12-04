@@ -135,12 +135,10 @@ impl Sub2ApiAdapter {
         // 刷新路径会轮换 refresh_token。服务层在进入该适配器前持有网络认证闸门，
         // 交互式账号请求也复用同一闸门，避免已轮换的令牌被并发重复提交。
         let mut working = provider.clone();
-        let mut token_refresh_succeeded = false;
         if needs_token_refresh(&working) {
             match refresh_tokens(client, &working).await {
                 Ok(refreshed) => {
                     working = refreshed;
-                    token_refresh_succeeded = true;
                 }
                 Err(err) if is_refresh_chain_broken(&err) => {
                     // 刷新链已断（过期/吊销/重用）：清空令牌，下面回退账号密码登录（无密码则报错）。
@@ -168,8 +166,16 @@ impl Sub2ApiAdapter {
             }
         }
 
-        let authentication =
-            authenticate_account_with_refresh(client, &mut working, token_refresh_succeeded).await;
+        // `authenticate_account` 内部已包含单次 refresh_token 轮换与密码重登回退；
+        // 这里绝不再外层重复提交同一个 refresh_token，避免触发服务端重用吊销。
+        let authentication = authenticate_account(client, &working).await;
+        if let Err(ref message) = authentication {
+            if is_refresh_chain_broken(message) {
+                working.auth.access_token.clear();
+                working.auth.refresh_token.clear();
+                working.auth.access_token_expires_at = None;
+            }
+        }
         next.auth.access_token = working.auth.access_token.clone();
         next.auth.refresh_token = working.auth.refresh_token.clone();
         next.auth.access_token_expires_at = working.auth.access_token_expires_at;
@@ -233,11 +239,7 @@ impl Sub2ApiAdapter {
                 }
             }
             Err(message) => {
-                let failure = if is_refresh_chain_broken(&message) || is_auth_failure(&message) {
-                    ProviderFailureKind::Credential
-                } else {
-                    ProviderFailureKind::Transient
-                };
+                let failure = classify_sub2_refresh_failure(&message);
                 (provider_with_error(&next, message), Some(failure))
             }
         };
@@ -286,43 +288,28 @@ async fn fetch_subscription_windows(
     else {
         return Vec::new();
     };
-    let items = data.as_array().cloned().unwrap_or_default();
+    let items = extract_subscription_items(&data);
     subscription_windows(&items)
 }
 
-async fn authenticate_account_with_refresh(
-    client: &ProviderTransport,
-    working: &mut Provider,
-    token_refresh_succeeded: bool,
-) -> Result<(Provider, Value), String> {
-    match authenticate_account(client, working).await {
-        Ok(result) => Ok(result),
-        Err(message)
-            if !token_refresh_succeeded
-                && is_auth_failure(&message)
-                && !working.auth.refresh_token.trim().is_empty() =>
-        {
-            match refresh_tokens(client, working).await {
-                Ok(refreshed) => {
-                    *working = refreshed;
-                    authenticate_account(client, working)
-                        .await
-                        .map_err(|retry_error| {
-                            format!("{message}；刷新令牌后重试失败: {retry_error}")
-                        })
-                }
-                Err(refresh_error) if is_refresh_chain_broken(&refresh_error) => {
-                    working.auth.access_token.clear();
-                    working.auth.refresh_token.clear();
-                    working.auth.access_token_expires_at = None;
-                    Err(format!("{message}；刷新 Sub2API 令牌失败: {refresh_error}"))
-                }
-                Err(refresh_error) => {
-                    Err(format!("{message}；刷新 Sub2API 令牌失败: {refresh_error}"))
-                }
-            }
+fn extract_subscription_items(data: &Value) -> Vec<Value> {
+    data.as_array()
+        .or_else(|| data.get("items").and_then(Value::as_array))
+        .or_else(|| data.get("subscriptions").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn classify_sub2_refresh_failure(message: &str) -> ProviderFailureKind {
+    let normalized = message.trim().to_ascii_lowercase();
+    if normalized.starts_with("http 429") || normalized.contains("rate limit") {
+        ProviderFailureKind::RateLimited {
+            retry_after_secs: None,
         }
-        Err(message) => Err(message),
+    } else if is_refresh_chain_broken(message) || is_auth_failure(message) {
+        ProviderFailureKind::Credential
+    } else {
+        ProviderFailureKind::Transient
     }
 }
 
@@ -352,4 +339,38 @@ fn provider_with_error(provider: &Provider, message: String) -> Provider {
     next.runtime.status = ProviderStatus::Error;
     next.runtime.error_message = Some(message);
     next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sub2_refresh_failure_separates_rate_limit_credential_and_transient() {
+        assert_eq!(
+            classify_sub2_refresh_failure("HTTP 429: too many requests"),
+            ProviderFailureKind::RateLimited {
+                retry_after_secs: None
+            }
+        );
+        assert_eq!(
+            classify_sub2_refresh_failure("HTTP 401: token expired"),
+            ProviderFailureKind::Credential
+        );
+        assert_eq!(
+            classify_sub2_refresh_failure("HTTP 502: Bad Gateway"),
+            ProviderFailureKind::Transient
+        );
+    }
+
+    #[test]
+    fn sub2_subscriptions_accept_plain_array_and_wrapped_envelopes() {
+        let bare = json!([{"group_name": "pro"}]);
+        let wrapped_items = json!({"items": [{"group_name": "pro"}]});
+        let wrapped_subs = json!({"subscriptions": [{"group_name": "pro"}]});
+        assert_eq!(extract_subscription_items(&bare).len(), 1);
+        assert_eq!(extract_subscription_items(&wrapped_items).len(), 1);
+        assert_eq!(extract_subscription_items(&wrapped_subs).len(), 1);
+    }
 }

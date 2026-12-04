@@ -279,13 +279,21 @@ fn has_login_credentials(provider: &Provider) -> bool {
 }
 
 pub(super) fn is_auth_failure(message: &str) -> bool {
-    let normalized = message.trim().to_ascii_lowercase();
+    let trimmed = message.trim();
+    let normalized = trimmed.to_ascii_lowercase();
     normalized.starts_with("http 401")
         || normalized.starts_with("http 403")
         || normalized.contains("unauthorized")
         || normalized.contains("token expired")
+        || normalized.contains("token_expired")
+        || normalized.contains("token has expired")
         || normalized.contains("jwt expired")
         || normalized.contains("invalid token")
+        || normalized.contains("invalid_token")
+        || trimmed.contains("未登录")
+        || trimmed.contains("令牌已过期")
+        || trimmed.contains("令牌无效")
+        || trimmed.contains("认证失败")
 }
 
 #[cfg(test)]
@@ -299,6 +307,8 @@ mod tests {
         assert!(is_auth_failure("HTTP 401: token expired"));
         assert!(is_auth_failure("HTTP 403: forbidden"));
         assert!(is_auth_failure("JWT expired"));
+        assert!(is_auth_failure("token_expired"));
+        assert!(is_auth_failure("令牌已过期，请重新登录"));
         assert!(!is_auth_failure("HTTP 500: unavailable"));
     }
 
