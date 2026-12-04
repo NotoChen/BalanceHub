@@ -21,8 +21,8 @@ use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 
 use super::http::{
-    build_url, build_user_request, normalize_base_url, provider_user_management_context,
-    USER_AGENT_VALUE,
+    access_token_fallback_provider, build_url, build_user_request, normalize_base_url,
+    provider_user_management_context, USER_AGENT_VALUE,
 };
 use super::response::{send_text, trim_message};
 
@@ -108,8 +108,14 @@ async fn fetch_performance(
     let (mut status, mut body) =
         send_performance(client, provider, url.clone(), &base_url, authenticated).await?;
     if authenticated && matches!(status.as_u16(), 401 | 403) {
-        // 模型广场在多数站点是公开的；账号凭据被拒时用匿名请求再试一次。
-        (status, body) = send_performance(client, provider, url, &base_url, false).await?;
+        if let Some(fallback) = access_token_fallback_provider(provider) {
+            (status, body) =
+                send_performance(client, &fallback, url.clone(), &base_url, true).await?;
+        }
+        if matches!(status.as_u16(), 401 | 403) {
+            // 模型广场在多数站点是公开的；账号凭据被拒时用匿名请求再试一次。
+            (status, body) = send_performance(client, provider, url, &base_url, false).await?;
+        }
     }
 
     if matches!(status.as_u16(), 404 | 501) {
@@ -372,5 +378,46 @@ mod tests {
         .expect("summary should parse");
         assert!(!loaded.models.contains_key("odd-model"));
         assert_eq!(loaded.models["ok-model"].success_rate, Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn performance_retries_with_saved_access_token_before_anonymous_fallback() {
+        use crate::adapters::test_support::{serve, Reply};
+
+        let unauthorized = r#"{"success":false,"message":"Unauthorized, invalid access token"}"#;
+        let perf_ok = r#"{
+            "success": true,
+            "data": {
+                "window_start": 100,
+                "window_end": 200,
+                "models": [
+                    {"model_name": "gpt-5", "success_rate": 99.5, "avg_latency_ms": 800, "avg_tps": 50.0}
+                ]
+            }
+        }"#;
+        let (mut provider, requests, server) =
+            serve(vec![Reply(401, unauthorized), Reply(200, perf_ok)]);
+        provider.auth.mode = crate::models::AuthMode::Session;
+        provider.auth.session_cookie = "session=legacy-cookie".into();
+        provider.auth.access_token = "pat-token".into();
+        provider.auth.api_user = "42".into();
+
+        let client = crate::adapters::transport::build_client(
+            &crate::models::AppSettings::default(),
+            &provider,
+        )
+        .await
+        .unwrap();
+        let probe = probe_performance(&client, &provider).await;
+        server.join().unwrap();
+
+        assert!(probe.state.known && probe.state.supported);
+        assert!(probe.snapshot.models.contains_key("gpt-5"));
+        let requests = requests.try_iter().collect::<Vec<_>>();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer pat-token"));
+        assert!(!requests[1].to_ascii_lowercase().contains("\r\ncookie:"));
     }
 }

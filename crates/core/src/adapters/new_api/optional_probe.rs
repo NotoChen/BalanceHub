@@ -118,7 +118,7 @@ async fn probe_subscription(
         provider,
         "/api/subscription/self",
         "",
-        "订阅接口",
+        "订阅",
         ProviderOptionalCapability::Subscription,
     )
     .await
@@ -133,7 +133,7 @@ async fn probe_groups(
         provider,
         "/api/user/self/groups",
         "",
-        "分组接口",
+        "分组",
         ProviderOptionalCapability::Groups,
     )
     .await

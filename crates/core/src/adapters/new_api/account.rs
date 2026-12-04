@@ -3,7 +3,8 @@ use reqwest::Method;
 use serde_json::json;
 
 use super::http::{
-    build_url, build_user_request, provider_user_management_context, ProviderTransport,
+    build_url, build_user_request, dashboard_access_token, provider_user_management_context,
+    ProviderTransport, UserCredential,
 };
 use super::response::{parse_success_data, send_text};
 
@@ -62,12 +63,15 @@ pub async fn change_user_password(
     }
 
     let (base_url, api_user, credential) = provider_user_management_context(provider)?;
+    let using_pat = matches!(credential, UserCredential::AccessToken(_))
+        && dashboard_access_token(provider).is_none();
     let url = build_url(&base_url, "/api/user/self")?;
     let request = build_user_request(client, Method::PUT, url, &base_url, &api_user, credential)
         .json(&password_payload(original_password, password));
 
     let (status, body) = send_text(client, request, "修改用户密码").await?;
-    parse_success_data(&status, body, "修改用户密码").map_err(password_change_failure)?;
+    parse_success_data(&status, body, "修改用户密码")
+        .map_err(|message| password_change_failure(message, using_pat))?;
     Ok("密码已更新".to_string())
 }
 
@@ -83,16 +87,21 @@ fn password_payload(original_password: &str, password: &str) -> serde_json::Valu
 }
 
 /// 新版 NewAPI 的密码修改强制要求安全验证（`X-Security-Proof`）。访问令牌
-/// 无法取得验证证明，站点会直接拒绝；把原始英文错误换成可执行的下一步，
-/// 否则用户只会看到一句与当前操作无关的认证提示。
-fn password_change_failure(message: String) -> String {
+/// 无法取得验证证明，站点可能返回明确的安全验证提示，或直接返回 401
+/// `AUTH_UNAUTHORIZED`；把原始英文错误换成可执行的下一步，否则用户只会看到
+/// 一句与当前操作无关的认证提示。
+fn password_change_failure(message: String, using_pat: bool) -> String {
     let lower = message.to_ascii_lowercase();
     let requires_proof = lower.contains("security verification")
         || lower.contains("security proof")
         || lower.contains("x-security-proof")
         || lower.contains("verification required")
         || message.contains("安全验证");
-    if requires_proof {
+    let pat_unauthorized = using_pat
+        && (lower.contains("http 401")
+            || lower.contains("auth_unauthorized")
+            || lower.contains("unauthorized"));
+    if requires_proof || pat_unauthorized {
         format!(
             "{message}；站点要求先完成安全验证，访问令牌无法完成这一步。请登录站点修改密码，或使用“登录并导入”后再试"
         )
@@ -160,11 +169,24 @@ mod tests {
     fn password_change_explains_the_security_verification_requirement() {
         let message = password_change_failure(
             "The current sign-in method does not support security verification".to_string(),
+            false,
         );
         assert!(message.contains("安全验证"), "{message}");
         assert!(message.contains("登录并导入"), "{message}");
+        let pat_401 = password_change_failure(
+            r#"HTTP 401: {"code":"AUTH_UNAUTHORIZED","message":"Unauthorized","success":false}"#
+                .to_string(),
+            true,
+        );
+        assert!(pat_401.contains("安全验证"), "{pat_401}");
+        assert!(pat_401.contains("登录并导入"), "{pat_401}");
         assert!(
-            !password_change_failure("原密码错误".to_string()).contains("安全验证"),
+            !password_change_failure("HTTP 401: Unauthorized".to_string(), false)
+                .contains("安全验证"),
+            "非访问令牌的普通 401 不应误导为访问令牌限制"
+        );
+        assert!(
+            !password_change_failure("原密码错误".to_string(), true).contains("安全验证"),
             "普通密码错误不应被改写成安全验证提示"
         );
     }

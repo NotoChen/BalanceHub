@@ -37,6 +37,8 @@ pub fn looks_like_credential_rejection(message: &str) -> bool {
         || message.contains("访问令牌无效")
         || lower.contains("invalid access token")
         || lower.contains("access token has expired")
+        || lower.contains("legacy access tokens have been retired")
+        || lower.contains("access_token_legacy_retired")
         || lower.contains("not logged in")
         || lower.contains("no access token")
         // 部分 NewAPI 分支（每日奖励签到）要求当天创建的新会话；旧会话
@@ -343,6 +345,9 @@ mod tests {
         assert!(looks_like_credential_rejection("访问令牌无效"));
         assert!(looks_like_credential_rejection(
             "Unauthorized, invalid access token"
+        ));
+        assert!(looks_like_credential_rejection(
+            "Legacy access tokens have been retired. Create a new access token in security settings"
         ));
         assert!(looks_like_credential_rejection("not logged in"));
         assert!(looks_like_credential_rejection("no access token provided"));
