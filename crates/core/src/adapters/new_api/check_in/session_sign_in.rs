@@ -66,7 +66,7 @@ pub(super) async fn run(
             needs_token |= kind == ProviderCheckInVerification::Turnstile;
             continue;
         }
-        // AnyRouter 等站点会在登录/签到接口前放行一层脚本挑战，HTTP 客户端
+        // 部分站点会在登录/签到接口前放行一层脚本挑战，HTTP 客户端
         // 只会拿到 HTML。标准签到已经会把这种响应交给浏览器；会话签到也必须
         // 走同一条路，否则用户只会看到“结果无法确认”，永远不会打开签到窗口。
         if !executor.is_browser()
@@ -160,7 +160,7 @@ fn parse_check_in_response(response_status: StatusCode, body_text: &str) -> Acco
             },
         },
         Some(false) => AccountResult {
-            ok: anyrouter_message_indicates_already_checked_in(message),
+            ok: message_indicates_already_checked_in(message),
             message: if message.is_empty() {
                 format!("签到失败: {data}")
             } else {
@@ -168,7 +168,7 @@ fn parse_check_in_response(response_status: StatusCode, body_text: &str) -> Acco
             },
         },
         None => AccountResult {
-            ok: anyrouter_message_indicates_already_checked_in(message),
+            ok: message_indicates_already_checked_in(message),
             message: if message.is_empty() {
                 format!("响应缺少 success 字段: {data}")
             } else {
@@ -178,7 +178,7 @@ fn parse_check_in_response(response_status: StatusCode, body_text: &str) -> Acco
     }
 }
 
-pub fn anyrouter_message_indicates_already_checked_in(message: &str) -> bool {
+fn message_indicates_already_checked_in(message: &str) -> bool {
     let compact = message
         .chars()
         .filter(|ch| !ch.is_whitespace())
@@ -218,8 +218,7 @@ fn normalize_session_value(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        anyrouter_message_indicates_already_checked_in, normalize_session_value,
-        parse_check_in_response,
+        message_indicates_already_checked_in, normalize_session_value, parse_check_in_response,
     };
     use reqwest::StatusCode;
 
@@ -242,15 +241,9 @@ mod tests {
 
     #[test]
     fn recognizes_common_already_checked_in_messages() {
-        assert!(anyrouter_message_indicates_already_checked_in(
-            "今天已经签到过了"
-        ));
-        assert!(anyrouter_message_indicates_already_checked_in(
-            "already signed in"
-        ));
-        assert!(!anyrouter_message_indicates_already_checked_in(
-            "签到失败，余额不足"
-        ));
+        assert!(message_indicates_already_checked_in("今天已经签到过了"));
+        assert!(message_indicates_already_checked_in("already signed in"));
+        assert!(!message_indicates_already_checked_in("签到失败，余额不足"));
     }
 
     #[test]

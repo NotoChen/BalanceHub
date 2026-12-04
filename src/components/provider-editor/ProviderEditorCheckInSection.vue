@@ -31,7 +31,7 @@ const checkInInheritsGlobal = computed({
 const methodOptions: SelectOption<ProviderCheckInMethod>[] = [
   { value: "auto", label: "自动选择（推荐）" },
   { value: "standard", label: "标准签到" },
-  { value: "sessionSignIn", label: "会话签到（如 AnyRouter）" },
+  { value: "sessionSignIn", label: "会话签到（仅 session Cookie）" },
   { value: "freshLogin", label: "重新登录签到（如 AgentRouter）" },
 ];
 const turnstileOptions: SelectOption<ProviderTurnstileMode>[] = [

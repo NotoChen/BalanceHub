@@ -118,7 +118,7 @@ pub async fn refresh_provider(
     .apply(&mut next);
 
     match quota_result {
-        Ok(profile) => {
+        Ok((quota_provider, profile)) => {
             next.quota.available = profile.available;
             next.quota.used = profile.used;
             next.quota.scope = profile.quota_scope;
@@ -139,7 +139,7 @@ pub async fn refresh_provider(
             next.quota.windows = if matches!(provider.auth.mode, AuthMode::ApiKey) {
                 Vec::new()
             } else {
-                fetch_subscription_windows(client, &effective_provider, &profile.site).await
+                fetch_subscription_windows(client, &quota_provider, &profile.site).await
             };
             apply_site_metadata(&mut next, profile.site);
             if matches!(provider.auth.mode, AuthMode::Password) {
@@ -189,9 +189,9 @@ fn classify_refresh_failure(message: &str) -> Option<ProviderFailureKind> {
 async fn fetch_quota_with_access_token_fallback(
     client: &ProviderTransport,
     provider: &Provider,
-) -> Result<QuotaProfile, String> {
+) -> Result<(Provider, QuotaProfile), String> {
     match fetch_quota(client, provider).await {
-        Ok(profile) => Ok(profile),
+        Ok(profile) => Ok((provider.clone(), profile)),
         Err(message) => {
             // A challenge failure is an operation-level breaker. It must not
             // be mistaken for an authentication failure and sent through a
@@ -206,11 +206,12 @@ async fn fetch_quota_with_access_token_fallback(
             }
             if should_retry_with_access_token(&message) {
                 if let Some(fallback_provider) = access_token_fallback_provider(provider) {
-                    return fetch_quota(client, &fallback_provider).await.map_err(
-                        |fallback_message| {
+                    return fetch_quota(client, &fallback_provider)
+                        .await
+                        .map(|profile| (fallback_provider, profile))
+                        .map_err(|fallback_message| {
                             format!("{message}；已尝试改用访问令牌，仍失败: {fallback_message}")
-                        },
-                    );
+                        });
                 }
             }
             Err(message)
@@ -513,5 +514,50 @@ mod tests {
             None
         );
         assert_eq!(classify_refresh_failure("HTTP 503: maintenance"), None);
+    }
+
+    #[tokio::test]
+    async fn quota_refresh_reuses_access_token_fallback_for_subscription_windows() {
+        use crate::adapters::test_support::{serve, Reply};
+
+        let status = r#"{"success":true,"data":{"quota_per_unit":500000}}"#;
+        let unauthorized = r#"{"success":false,"message":"Unauthorized, invalid access token"}"#;
+        let user_self = r#"{"success":true,"data":{"id":42,"username":"alice","quota":1000000,"used_quota":500000}}"#;
+        let subscriptions = r#"{"success":true,"data":{"subscriptions":[{"id":1,"status":"active","amount_total":2500000,"amount_used":500000}]}}"#;
+        let (mut provider, requests, server) = serve(vec![
+            Reply(200, status),
+            Reply(401, unauthorized),
+            Reply(200, status),
+            Reply(200, user_self),
+            Reply(200, subscriptions),
+        ]);
+        provider.auth.mode = AuthMode::Session;
+        provider.auth.session_cookie = "session=legacy-cookie".into();
+        provider.auth.access_token = "pat-token".into();
+        provider.auth.api_user = "42".into();
+
+        let client = crate::adapters::transport::build_client(
+            &crate::models::AppSettings::default(),
+            &provider,
+        )
+        .await
+        .unwrap();
+        let (refreshed, failure) = refresh_provider(&client, &provider).await;
+        server.join().unwrap();
+
+        assert_eq!(failure, None);
+        assert_eq!(refreshed.auth.mode, AuthMode::Session);
+        assert_eq!(refreshed.quota.available, 2.0);
+        assert_eq!(refreshed.quota.windows.len(), 1);
+        assert_eq!(refreshed.quota.windows[0].limit, 5.0);
+        let requests = requests.try_iter().collect::<Vec<_>>();
+        let sub_request = requests
+            .iter()
+            .find(|request| request.contains("/api/subscription/self"))
+            .expect("subscription request");
+        assert!(sub_request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer pat-token"));
+        assert!(!sub_request.to_ascii_lowercase().contains("\r\ncookie:"));
     }
 }

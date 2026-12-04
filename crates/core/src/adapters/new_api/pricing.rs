@@ -18,7 +18,8 @@ use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 
 use super::http::{
-    apply_auth_headers, apply_session_cookie, build_url, normalize_base_url, USER_AGENT_VALUE,
+    access_token_fallback_provider, apply_auth_headers, apply_session_cookie, build_url,
+    normalize_base_url, USER_AGENT_VALUE,
 };
 use super::response::{extract_f64_field, extract_string_field, send_text, trim_message};
 use super::site::{fetch_site_metadata_or, site_metadata_from_provider};
@@ -116,10 +117,20 @@ async fn fetch_pricing(
     let url = build_url(&base_url, "/api/pricing").map_err(PricingFailure::Failed)?;
     let (status, body) = send_pricing(client, provider, url, &base_url, true).await?;
     let (status, body) = if matches!(status.as_u16(), 401 | 403) {
-        // 价目接口在多数站点是公开的；带账号凭据被拒时用匿名请求再试一次，
-        // 不把认证方式差异当成站点不支持价格。
-        let url = build_url(&base_url, "/api/pricing").map_err(PricingFailure::Failed)?;
-        send_pricing(client, provider, url, &base_url, false).await?
+        let retried = if let Some(fallback) = access_token_fallback_provider(provider) {
+            let url = build_url(&base_url, "/api/pricing").map_err(PricingFailure::Failed)?;
+            send_pricing(client, &fallback, url, &base_url, true).await?
+        } else {
+            (status, body)
+        };
+        if matches!(retried.0.as_u16(), 401 | 403) {
+            // 价目接口在多数站点是公开的；带账号凭据被拒时用匿名请求再试一次，
+            // 不把认证方式差异当成站点不支持价格。
+            let url = build_url(&base_url, "/api/pricing").map_err(PricingFailure::Failed)?;
+            send_pricing(client, provider, url, &base_url, false).await?
+        } else {
+            retried
+        }
     } else {
         (status, body)
     };
@@ -616,5 +627,43 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("无权进行此操作"));
+    }
+
+    #[tokio::test]
+    async fn pricing_retries_with_saved_access_token_before_anonymous_fallback() {
+        let pricing_ok = r#"{
+            "success": true,
+            "data": [{
+                "model_name": "gpt-5",
+                "quota_type": 0,
+                "model_ratio": 1.0,
+                "completion_ratio": 2.0,
+                "enable_groups": ["vip"]
+            }],
+            "group_ratio": { "vip": 1.5 },
+            "usable_group": { "vip": "VIP" }
+        }"#;
+        let (mut provider, requests, server) = serve(vec![
+            Reply(200, STATUS_BODY),
+            Reply(401, PRICING_UNAUTHORIZED),
+            Reply(200, pricing_ok),
+        ]);
+        provider.auth.mode = crate::models::AuthMode::Session;
+        provider.auth.session_cookie = "session=legacy-cookie".into();
+        provider.auth.access_token = "pat-token".into();
+        provider.auth.api_user = "42".into();
+
+        let client = fixture_client(&provider).await;
+        let probe = probe_pricing(&client, &provider).await;
+        server.join().unwrap();
+
+        assert!(probe.state.known && probe.state.supported);
+        assert!(probe.snapshot.models.contains_key("gpt-5"));
+        let requests = requests.try_iter().collect::<Vec<_>>();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer pat-token"));
+        assert!(!requests[2].to_ascii_lowercase().contains("\r\ncookie:"));
     }
 }

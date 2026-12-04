@@ -111,26 +111,44 @@ impl ProviderService {
         task.authenticated(&effective_provider);
         let mut browser_assisted =
             browser_account.is_some() || result.verification_required.is_some();
+        let mut browser_credential_error = None;
         if let Some(verification) = result.verification_required {
-            let (provider, browser_result) = self
+            match self
                 .complete_browser_check_in(
                     &data.settings,
-                    effective_provider,
+                    effective_provider.clone(),
                     crate::models::CheckInVerificationRequest {
                         kind: verification,
                         requires_login: result.verification_requires_login,
                     },
                     task,
                 )
-                .await?;
-            effective_provider = provider;
-            result = browser_result;
-            browser_assisted = true;
+                .await
+            {
+                Ok((provider, browser_result)) => {
+                    effective_provider = provider;
+                    result = browser_result;
+                    browser_assisted = true;
+                }
+                Err(error) => {
+                    if relogin_account_after_credential_failure(&effective_provider, &error)
+                        .is_some()
+                    {
+                        browser_credential_error = Some(error);
+                        browser_assisted = true;
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
         }
         // 浏览器挑战通过后站点仍可能回 401（会话在挑战期间过期，或
-        // AnyRouter 一类站点只接受新的登录会话）。绑定了登录账号的卡可以
-        // 再自动登录一次，并让浏览器重新执行签到；不再让用户自己重走流程。
-        if let Some(error) = check_in_result_credential_failure(&result) {
+        // AnyRouter 一类站点只接受新的登录会话）。无论是状态查询返回错误还是
+        // 提交响应返回失败结果，绑定了登录账号的卡都可以再自动登录一次，
+        // 并让浏览器重新执行签到；不再让用户自己重走流程。
+        if let Some(error) =
+            browser_credential_error.or_else(|| check_in_result_credential_failure(&result))
+        {
             if let Some(account_id) =
                 relogin_account_after_credential_failure(&effective_provider, &error)
             {
@@ -684,6 +702,27 @@ mod tests {
         let mut unconfirmed = failed_check_in("认证无效(401)");
         unconfirmed.unconfirmed = true;
         assert!(check_in_result_credential_failure(&unconfirmed).is_none());
+    }
+
+    #[test]
+    fn browser_status_probe_http_401_error_also_triggers_relogin() {
+        let provider = provider_with_browser_binding();
+        assert_eq!(
+            credential_failure_relogin_account(
+                &provider,
+                &CheckInError::Failed(
+                    "读取签到状态失败：HTTP 401: Unauthorized, invalid access token".to_string()
+                )
+            ),
+            Some("linux-do-1")
+        );
+        assert_eq!(
+            credential_failure_relogin_account(
+                &provider,
+                &CheckInError::Unconfirmed("结果尚未确认".to_string())
+            ),
+            None
+        );
     }
 
     #[test]

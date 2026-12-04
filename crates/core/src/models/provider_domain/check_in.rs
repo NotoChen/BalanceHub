@@ -7,9 +7,9 @@ use super::auth;
 pub fn preset_for_url(base_url: &str) -> Option<ProviderCheckInMethod> {
     let url = reqwest::Url::parse(base_url.trim()).ok()?;
     let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    if host == "anyrouter.top" || host.ends_with(".anyrouter.top") {
-        Some(ProviderCheckInMethod::SessionSignIn)
-    } else if host == "agentrouter.org" || host.ends_with(".agentrouter.org") {
+    // AnyRouter 新版改用 NewAPI 官方的 /api/user/checkin，并要求访问令牌
+    // 认证；旧的 /api/user/sign_in 会话签到不再适用，因此不再按站点预设。
+    if host == "agentrouter.org" || host.ends_with(".agentrouter.org") {
         Some(ProviderCheckInMethod::FreshLogin)
     } else {
         None
@@ -167,13 +167,14 @@ mod tests {
     #[test]
     fn manual_method_overrides_presets_and_works_on_unfamiliar_hosts() {
         let mut provider = Provider::from_input(ProviderInput::default(), "fixture".into());
+        // AnyRouter 新版走标准签到；仍允许用户手动改回其他方式。
         provider.identity.base_url = "https://anyrouter.top".into();
+        assert_eq!(effective_method(&provider), ProviderCheckInMethod::Standard);
+        provider.automation.check_in_method = ProviderCheckInMethod::SessionSignIn;
         assert_eq!(
             effective_method(&provider),
             ProviderCheckInMethod::SessionSignIn
         );
-        provider.automation.check_in_method = ProviderCheckInMethod::Standard;
-        assert_eq!(effective_method(&provider), ProviderCheckInMethod::Standard);
         provider.identity.base_url = "https://example.test/relay".into();
         provider.automation.check_in_method = ProviderCheckInMethod::FreshLogin;
         assert_eq!(
@@ -190,6 +191,7 @@ mod tests {
     fn preset_matches_host_not_path_or_hostname_substring() {
         assert_eq!(preset_for_url("https://example.test/agentrouter.org"), None);
         assert_eq!(preset_for_url("https://anyrouter.top.example.test"), None);
+        assert_eq!(preset_for_url("https://anyrouter.top"), None);
         assert_eq!(
             preset_for_url("https://api.agentrouter.org"),
             Some(ProviderCheckInMethod::FreshLogin)

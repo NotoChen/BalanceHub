@@ -538,10 +538,10 @@ async fn fetch_chat_completion(
             "模型调用返回错误，响应里没有可用结果".to_string(),
         ));
     }
-    if !value
+    if value
         .get("choices")
         .and_then(Value::as_array)
-        .is_some_and(|choices| !choices.is_empty())
+        .is_none_or(Vec::is_empty)
     {
         return Err(AdapterError::transient(
             "模型调用已返回，但响应里没有 choices".to_string(),

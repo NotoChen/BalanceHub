@@ -34,8 +34,11 @@ pub fn looks_like_credential_rejection(message: &str) -> bool {
         || message.contains("HTTP 403")
         // 新版 NewAPI 的会话接口用英文返回令牌失效；这不是普通业务失败，
         // 绑定账号可以就地重新登录后重试。
+        || message.contains("访问令牌无效")
         || lower.contains("invalid access token")
         || lower.contains("access token has expired")
+        || lower.contains("not logged in")
+        || lower.contains("no access token")
         // 部分 NewAPI 分支（每日奖励签到）要求当天创建的新会话；旧会话
         // 重新登录即可继续，不能当成普通业务失败。
         || lower.contains("session created today")
@@ -333,5 +336,18 @@ mod tests {
         );
         assert!(!refresh_due(&provider, &settings, 2_030, &attempts));
         assert!(refresh_due(&provider, &settings, 2_060, &attempts));
+    }
+
+    #[test]
+    fn credential_rejection_recognizes_upgraded_newapi_messages_without_matching_privileges() {
+        assert!(looks_like_credential_rejection("访问令牌无效"));
+        assert!(looks_like_credential_rejection(
+            "Unauthorized, invalid access token"
+        ));
+        assert!(looks_like_credential_rejection("not logged in"));
+        assert!(looks_like_credential_rejection("no access token provided"));
+        assert!(!looks_like_credential_rejection(
+            "Unauthorized, insufficient privileges"
+        ));
     }
 }

@@ -36,10 +36,7 @@ pub async fn login_password_provider(
     authenticate_password_provider_inner(client, provider, true).await
 }
 
-pub fn extract_login_cookie(
-    headers: &reqwest::header::HeaderMap,
-    base_url: &str,
-) -> Option<String> {
+pub fn extract_login_cookie(headers: &reqwest::header::HeaderMap) -> Option<String> {
     let pairs = headers
         .get_all(SET_COOKIE)
         .iter()
@@ -52,12 +49,6 @@ pub fn extract_login_cookie(
             (!name.is_empty() && !value.is_empty()).then(|| (name.to_string(), value.to_string()))
         })
         .collect::<Vec<_>>();
-    if is_anyrouter_base_url(base_url) {
-        return pairs
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("session"))
-            .map(|(name, value)| format!("{name}={value}"));
-    }
     if !pairs
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("session"))
@@ -127,8 +118,7 @@ pub fn authenticated_from_login_response(
     response: &crate::adapters::transport::TransportResponse,
 ) -> Result<Provider, String> {
     let status = response.status;
-    let base_url = normalize_base_url(&provider.identity.base_url);
-    let session_cookie = extract_login_cookie(&response.headers, &base_url);
+    let session_cookie = extract_login_cookie(&response.headers);
     let body = &response.body;
     let payload = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
     let success = payload
@@ -214,7 +204,7 @@ pub fn build_user_request(
             request = request.bearer_auth(access_token.trim());
         }
         UserCredential::Session(session_cookie) => {
-            let session_cookie = provider_cookie_header_for_base(&session_cookie, base_url);
+            let session_cookie = provider_cookie_header(&session_cookie);
             cookie_header =
                 merge_cookie_headers(&[cookie_header.as_str(), session_cookie.as_str()]);
         }
@@ -288,10 +278,6 @@ pub fn access_token_fallback_provider(provider: &Provider) -> Option<Provider> {
         return None;
     }
 
-    if is_anyrouter_base_url(&normalize_base_url(&provider.identity.base_url)) {
-        return None;
-    }
-
     if provider.auth.access_token.trim().is_empty() || provider.auth.api_user.trim().is_empty() {
         return None;
     }
@@ -307,9 +293,15 @@ pub fn should_retry_with_access_token(message: &str) -> bool {
         || normalized.contains("http 403")
         || message.contains("API 密钥不支持用户签到")
         || message.contains("Cookie 签到需要")
+        || message.contains("登录已过期")
         || message.contains("未登录")
+        || message.contains("请先登录")
+        || message.contains("认证无效")
         || normalized.contains("unauthorized")
         || normalized.contains("not logged in")
+        || normalized.contains("invalid access token")
+        || normalized.contains("access token has expired")
+        || message.contains("访问令牌无效")
         || normalized.contains("no access token")
 }
 
@@ -408,23 +400,14 @@ pub fn apply_session_cookie(
 
     request.header(
         COOKIE,
-        provider_cookie_header_for_base(&provider.auth.session_cookie, &provider.identity.base_url),
+        provider_cookie_header(&provider.auth.session_cookie),
     )
 }
 
-pub(super) fn provider_cookie_header_for_base(raw: &str, base_url: &str) -> String {
+pub(super) fn provider_cookie_header(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
-    }
-
-    if is_anyrouter_base_url(base_url) {
-        let session = super::check_in::normalize_session_cookie(trimmed);
-        return if session.is_empty() {
-            String::new()
-        } else {
-            format!("session={session}")
-        };
     }
 
     // Cookie input may be copied from a browser as `name=value; ...`. Keep all
@@ -461,11 +444,6 @@ pub fn build_url(base_url: &str, path: &str) -> Result<Url, String> {
 
 pub fn normalize_base_url(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
-}
-
-pub fn is_anyrouter_base_url(base_url: &str) -> bool {
-    crate::models::provider_domain::check_in::preset_for_url(base_url)
-        == Some(crate::models::ProviderCheckInMethod::SessionSignIn)
 }
 
 #[cfg(test)]
@@ -539,6 +517,17 @@ mod tests {
     }
 
     #[test]
+    fn session_mode_can_fall_back_to_a_saved_access_token_on_upgraded_sites() {
+        let mut provider =
+            provider_with_user_credentials("access-token", "session=session-cookie", "1001");
+        provider.identity.base_url = "https://anyrouter.top".into();
+
+        let fallback = access_token_fallback_provider(&provider).expect("token fallback");
+        assert_eq!(fallback.auth.mode, AuthMode::AccessToken);
+        assert_eq!(fallback.auth.access_token, "access-token");
+    }
+
+    #[test]
     fn shield_failures_never_enter_the_access_token_fallback() {
         assert!(!should_retry_with_access_token(
             "命中阿里云 WAF 验证，自动过盾后仍未通过。"
@@ -548,24 +537,19 @@ mod tests {
         ));
         assert!(should_retry_with_access_token("HTTP 403: 未登录"));
         assert!(should_retry_with_access_token("HTTP 401: session expired"));
+        assert!(should_retry_with_access_token(
+            "Unauthorized, invalid access token"
+        ));
+        assert!(should_retry_with_access_token("访问令牌无效"));
+        assert!(should_retry_with_access_token("access token has expired"));
+        assert!(should_retry_with_access_token("登录已过期，请先登录"));
     }
 
     #[test]
     fn ordinary_newapi_cookie_keeps_all_cookie_pairs() {
         assert_eq!(
-            provider_cookie_header_for_base("session=abc; csrf=def; Path=/; HttpOnly", ""),
+            provider_cookie_header("session=abc; csrf=def; Path=/; HttpOnly"),
             "session=abc; csrf=def"
-        );
-    }
-
-    #[test]
-    fn anyrouter_cookie_is_reduced_to_session_only() {
-        assert_eq!(
-            provider_cookie_header_for_base(
-                "session=abc; csrf=def; Path=/",
-                "https://anyrouter.top"
-            ),
-            "session=abc"
         );
     }
 
@@ -575,8 +559,7 @@ mod tests {
         headers.append(SET_COOKIE, "session=abc; Path=/".parse().expect("header"));
         headers.append(SET_COOKIE, "csrf=def; Path=/".parse().expect("header"));
 
-        let cookie = extract_login_cookie(&headers, "https://relay.example.com")
-            .expect("session cookie should be present");
+        let cookie = extract_login_cookie(&headers).expect("session cookie should be present");
         assert_eq!(cookie, "session=abc; csrf=def");
     }
 }

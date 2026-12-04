@@ -64,14 +64,41 @@ pub async fn change_user_password(
     let (base_url, api_user, credential) = provider_user_management_context(provider)?;
     let url = build_url(&base_url, "/api/user/self")?;
     let request = build_user_request(client, Method::PUT, url, &base_url, &api_user, credential)
-        .json(&json!({
-            "original_password": original_password,
-            "password": password,
-        }));
+        .json(&password_payload(original_password, password));
 
     let (status, body) = send_text(client, request, "修改用户密码").await?;
-    parse_success_data(&status, body, "修改用户密码")?;
+    parse_success_data(&status, body, "修改用户密码").map_err(password_change_failure)?;
     Ok("密码已更新".to_string())
+}
+
+fn password_payload(original_password: &str, password: &str) -> serde_json::Value {
+    let original_password = original_password.trim();
+    // 新API 的账号可能来自 OAuth，本来就没有原密码；首次设置密码时发送空
+    // 字符串会让部分版本把它当成一次“修改”，这里直接省略原密码字段。
+    let mut payload = json!({ "password": password });
+    if !original_password.is_empty() {
+        payload["original_password"] = json!(original_password);
+    }
+    payload
+}
+
+/// 新版 NewAPI 的密码修改强制要求安全验证（`X-Security-Proof`）。访问令牌
+/// 无法取得验证证明，站点会直接拒绝；把原始英文错误换成可执行的下一步，
+/// 否则用户只会看到一句与当前操作无关的认证提示。
+fn password_change_failure(message: String) -> String {
+    let lower = message.to_ascii_lowercase();
+    let requires_proof = lower.contains("security verification")
+        || lower.contains("security proof")
+        || lower.contains("x-security-proof")
+        || lower.contains("verification required")
+        || message.contains("安全验证");
+    if requires_proof {
+        format!(
+            "{message}；站点要求先完成安全验证，访问令牌无法完成这一步。请登录站点修改密码，或使用“登录并导入”后再试"
+        )
+    } else {
+        message
+    }
 }
 
 #[cfg(test)]
@@ -110,6 +137,36 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("用户名不能为空"));
+    }
+
+    #[test]
+    fn password_change_omits_an_empty_original_password() {
+        let payload = password_payload("  ", "new-password");
+        assert_eq!(
+            payload.get("password").and_then(|value| value.as_str()),
+            Some("new-password")
+        );
+        assert!(payload.get("original_password").is_none());
+        let payload = password_payload("old-password", "new-password");
+        assert_eq!(
+            payload
+                .get("original_password")
+                .and_then(|value| value.as_str()),
+            Some("old-password")
+        );
+    }
+
+    #[test]
+    fn password_change_explains_the_security_verification_requirement() {
+        let message = password_change_failure(
+            "The current sign-in method does not support security verification".to_string(),
+        );
+        assert!(message.contains("安全验证"), "{message}");
+        assert!(message.contains("登录并导入"), "{message}");
+        assert!(
+            !password_change_failure("原密码错误".to_string()).contains("安全验证"),
+            "普通密码错误不应被改写成安全验证提示"
+        );
     }
 
     #[tokio::test]

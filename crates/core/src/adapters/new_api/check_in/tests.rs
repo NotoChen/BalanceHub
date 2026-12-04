@@ -191,6 +191,32 @@ async fn standard_check_in_submits_once_and_reads_back_today() {
 }
 
 #[tokio::test]
+async fn upgraded_site_retries_standard_check_in_with_the_saved_access_token() {
+    // 新版 AnyRouter 只认访问令牌/登录 JWT；旧 Cookie 会话返回 401 时，
+    // 标准签到应自动改用卡片里保存的访问令牌，而不是让用户手工改认证方式。
+    let (mut provider, requests, server) = serve(vec![
+        json(r#"{"success":false,"message":"Unauthorized, invalid access token"}"#),
+        json(NOT_CHECKED),
+        json(SUCCESS),
+        json(CHECKED),
+    ]);
+    provider.auth.access_token = "fixture-access-token".into();
+    let settings = AppSettings::default();
+    let (_, result) = super::super::NewApiAdapter
+        .check_in(&settings, &provider)
+        .await
+        .unwrap();
+    server.join().unwrap();
+    let requests = requests.try_iter().collect::<Vec<_>>();
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(requests.len(), 4);
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer fixture-access-token"));
+    assert!(!requests[1].to_ascii_lowercase().contains("\r\ncookie:"));
+}
+
+#[tokio::test]
 async fn endpoint_overrides_move_status_and_submit_to_a_site_specific_route() {
     // 部分 NewAPI 分支把签到场换成了每日奖励：GET/POST 同一路径，状态仍在
     // data.stats.checked_in_today。卡片可不改代码，只覆盖两个接口路径。
@@ -366,4 +392,56 @@ async fn password_check_in_handoff_retains_login_stage_despite_cached_session() 
         .unwrap()
         .get("verificationRequiresLogin")
         .is_none());
+}
+
+#[test]
+fn standard_check_in_auth_rejection_detects_status_and_submit_401s_only() {
+    let status_err = Err(CheckInError::Failed(
+        "读取签到状态失败：HTTP 401: Unauthorized, invalid access token".into(),
+    ));
+    assert!(standard_check_in_auth_rejection(&status_err).is_some());
+
+    let submit_rejected = Ok(ProviderCheckInResult {
+        ok: false,
+        message: "Unauthorized, invalid access token".into(),
+        verification_required: None,
+        verification_requires_login: false,
+        unconfirmed: false,
+        last_checked_in_at: None,
+        last_check_in_user: None,
+        quota_delta: None,
+    });
+    assert!(standard_check_in_auth_rejection(&submit_rejected).is_some());
+
+    let unconfirmed = Err(CheckInError::Unconfirmed("HTTP 401".into()));
+    assert!(standard_check_in_auth_rejection(&unconfirmed).is_none());
+
+    let verification = Ok(ProviderCheckInResult {
+        ok: false,
+        message: "HTTP 401".into(),
+        verification_required: Some(ProviderCheckInVerification::Cloudflare),
+        verification_requires_login: false,
+        unconfirmed: false,
+        last_checked_in_at: None,
+        last_check_in_user: None,
+        quota_delta: None,
+    });
+    assert!(standard_check_in_auth_rejection(&verification).is_none());
+}
+
+#[tokio::test]
+async fn check_in_capability_probe_does_not_mark_json_auth_rejection_as_supported() {
+    let (mut provider, _requests, server) = serve(vec![
+        json(NOT_CHECKED),
+        json(r#"{"success":false,"message":"Unauthorized, invalid access token"}"#),
+    ]);
+    provider.auth.access_token = "pat-token".into();
+    let client = crate::adapters::transport::build_client(&AppSettings::default(), &provider)
+        .await
+        .unwrap();
+    let modes = probe_check_in_capability(&client, &provider, &provider.identity.base_url)
+        .await
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(modes, vec![AuthMode::AccessToken]);
 }

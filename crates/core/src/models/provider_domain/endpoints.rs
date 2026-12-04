@@ -594,7 +594,7 @@ const NEW_API_ENDPOINTS: &[ProviderEndpointSpec] = &[
         id: "session_sign_in",
         group: ProviderEndpointGroup::CheckIn,
         label: "会话签到",
-        description: "只使用 session Cookie 签到的站点，例如 AnyRouter。",
+        description: "只使用 session Cookie 签到的旧站点；AnyRouter 新版已改用标准签到。",
         method: Some("POST"),
         path: "/api/user/sign_in",
         default_query: "",

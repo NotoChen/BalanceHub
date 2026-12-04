@@ -97,6 +97,19 @@ pub async fn check_in_provider(
     Ok((effective, result))
 }
 
+pub(super) fn standard_check_in_auth_rejection(
+    result: &Result<ProviderCheckInResult, CheckInError>,
+) -> Option<&str> {
+    let message = match result {
+        Ok(value) if !value.ok && !value.unconfirmed && value.verification_required.is_none() => {
+            value.message.as_str()
+        }
+        Err(CheckInError::Failed(message)) => message.as_str(),
+        _ => return None,
+    };
+    super::http::should_retry_with_access_token(message).then_some(message)
+}
+
 pub async fn check_in_with_browser(
     session: &mut BrowserSession,
     provider: &Provider,
@@ -108,7 +121,34 @@ pub async fn check_in_with_browser(
         session,
         ensure_current,
     };
-    let result = finish_result(execute(&mut executor, &mut effective, Some(verification)).await)?;
+    let first = execute(&mut executor, &mut effective, Some(verification)).await;
+    // 浏览器过盾后如果旧 Cookie 会话被新版站点返回 401，而卡片里已经保存了
+    // 访问令牌，直接在当前已过盾的浏览器会话内切换访问令牌重试一次标准签到，
+    // 避免用户重复过盾或明明有令牌却直接失败。
+    let final_result = if policy::effective_method(&effective) == ProviderCheckInMethod::Standard {
+        if let Some(rejection) = standard_check_in_auth_rejection(&first).map(str::to_string) {
+            if let Some(mut fallback) = super::http::access_token_fallback_provider(&effective) {
+                let retry_verification = CheckInVerificationRequest {
+                    kind: verification.kind,
+                    requires_login: false,
+                };
+                match execute(&mut executor, &mut fallback, Some(retry_verification)).await {
+                    Ok(result) => Ok(result),
+                    Err(CheckInError::Failed(error)) => Err(CheckInError::Failed(format!(
+                        "{rejection}；改用访问令牌仍失败: {error}"
+                    ))),
+                    Err(other) => Err(other),
+                }
+            } else {
+                first
+            }
+        } else {
+            first
+        }
+    } else {
+        first
+    };
+    let result = finish_result(final_result)?;
     Ok(ProviderOperationOutcome::authenticated(
         provider, effective, result,
     ))
@@ -204,10 +244,7 @@ pub fn browser_cookie_header(provider: &Provider) -> String {
         };
     }
     if matches!(provider.auth.mode, AuthMode::Session | AuthMode::Password) {
-        super::http::provider_cookie_header_for_base(
-            &provider.auth.session_cookie,
-            &provider.identity.base_url,
-        )
+        super::http::provider_cookie_header(&provider.auth.session_cookie)
     } else {
         String::new()
     }
@@ -302,9 +339,25 @@ async fn check_in_status_probe(
     if !status.is_success() {
         return Err(format!("HTTP {}: {}", status.as_u16(), trim_message(&body)));
     }
-    serde_json::from_str::<Value>(&body)
+    let decoded = serde_json::from_str::<Value>(&body)
         .map_err(|err| format!("解析签到状态失败: {err}: {}", trim_message(&body)))?;
-    Ok(!check_in_message_indicates_disabled(&trim_message(&body)))
+    let trimmed = trim_message(&body);
+    if check_in_message_indicates_disabled(&trimmed) {
+        return Ok(false);
+    }
+    if decoded.get("success").and_then(Value::as_bool) == Some(false) {
+        let message = decoded
+            .get("message")
+            .or_else(|| decoded.get("msg"))
+            .and_then(Value::as_str)
+            .map(trim_message)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(trimmed);
+        if super::http::should_retry_with_access_token(&message) {
+            return Err(message);
+        }
+    }
+    Ok(true)
 }
 
 fn already_checked_in() -> ProviderCheckInResult {

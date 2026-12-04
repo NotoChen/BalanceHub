@@ -54,7 +54,22 @@ pub fn parse_checked_in(status: StatusCode, body: &str) -> Result<bool, String> 
         return Err("站点请求过于频繁，请稍后再签到".to_string());
     }
     if !status.is_success() {
-        return Err(format!("读取签到状态失败：HTTP {}", status.as_u16()));
+        let detail = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("message")
+                    .or_else(|| value.get("msg"))
+                    .and_then(Value::as_str)
+                    .map(super::super::response::trim_message)
+            })
+            .filter(|message| !message.is_empty())
+            .unwrap_or_else(|| super::super::response::trim_message(body));
+        return Err(if detail.is_empty() {
+            format!("读取签到状态失败：HTTP {}", status.as_u16())
+        } else {
+            format!("读取签到状态失败：HTTP {}: {detail}", status.as_u16())
+        });
     }
     let value: Value = serde_json::from_str(body)
         .map_err(|_| "站点没有返回有效的签到状态，已停止提交".to_string())?;
@@ -116,6 +131,16 @@ mod tests {
     fn unknown_or_rejected_status_does_not_authorize_submission() {
         assert!(parse_checked_in(StatusCode::OK, "{}").is_err());
         assert!(parse_checked_in(StatusCode::FORBIDDEN, "{}").is_err());
+        let unauthorized = parse_checked_in(
+            StatusCode::UNAUTHORIZED,
+            r#"{"success":false,"message":"Unauthorized, invalid access token"}"#,
+        )
+        .unwrap_err();
+        assert!(unauthorized.contains("HTTP 401"), "{unauthorized}");
+        assert!(
+            unauthorized.contains("invalid access token"),
+            "{unauthorized}"
+        );
         assert_eq!(
             parse_checked_in(
                 StatusCode::OK,
