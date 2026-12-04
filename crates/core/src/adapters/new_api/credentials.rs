@@ -444,10 +444,13 @@ async fn generate_access_token(
     api_user: &str,
     credential: UserCredential,
 ) -> Result<String, String> {
+    let using_access_token = matches!(credential, UserCredential::AccessToken(_));
     let url = build_url(base_url, "/api/user/token")?;
     let request = build_user_request(client, Method::GET, url, base_url, api_user, credential);
     let (status, body) = send_text(client, request, "创建访问令牌").await?;
-    let data = parse_success_data(&status, body, "创建访问令牌")?;
+    let data = parse_success_data(&status, body, "创建访问令牌").map_err(|message| {
+        legacy_access_token_generation_failure(status, message, using_access_token)
+    })?;
 
     data.as_str()
         .map(str::trim)
@@ -455,6 +458,27 @@ async fn generate_access_token(
         .map(ToString::to_string)
         .or_else(|| extract_string_field(&data, &["access_token", "accessToken", "token"]))
         .ok_or_else(|| "接口没有返回访问令牌".to_string())
+}
+
+/// 新版 NewAPI（v1.0+）已移除旧版 `GET /api/user/token`，改为在安全设置里按需
+/// 勾选权限范围与有效期创建 `nap_` 访问令牌，且禁止用已有访问令牌生成新令牌。
+fn legacy_access_token_generation_failure(
+    status: reqwest::StatusCode,
+    message: String,
+    using_access_token: bool,
+) -> String {
+    let lower = message.to_ascii_lowercase();
+    let retired_or_missing = matches!(status.as_u16(), 404 | 405)
+        || message.contains("旧版访问令牌已退役")
+        || lower.contains("not found")
+        || (using_access_token && status.as_u16() == 401);
+    if retired_or_missing {
+        format!(
+            "{message}；该站点可能已停用旧版一键生成接口（新版 NewAPI 需在站点选择权限与有效期）。请登录站点前往“安全设置”创建新版访问令牌（nap_ 开头），或直接使用“登录并导入”"
+        )
+    } else {
+        message
+    }
 }
 
 fn fill_api_user_from_self(input: &mut ProviderInput, data: &Value) -> bool {

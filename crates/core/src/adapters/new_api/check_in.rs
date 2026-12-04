@@ -40,7 +40,7 @@ use super::http::{
     apply_auth_headers, apply_session_cookie, build_url, normalize_base_url, ProviderTransport,
     USER_AGENT_VALUE,
 };
-use super::response::{parse_success_data, send_text, trim_message};
+use super::response::{format_http_error, parse_success_data, send_text, trim_message};
 use super::site::{apply_site_metadata, fetch_site_metadata_or, site_metadata_from_provider};
 
 #[derive(Debug, Deserialize)]
@@ -282,7 +282,7 @@ async fn fetch_check_in_records_once(
     let (status, body) = send_text(client, request, "读取签到记录").await?;
 
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), trim_message(&body)));
+        return Err(format_http_error(status, &body));
     }
     if check_in_message_indicates_disabled(&trim_message(&body)) {
         return Err("当前站点未开启签到".to_string());
@@ -337,7 +337,7 @@ async fn check_in_status_probe(
         return Ok(false);
     }
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), trim_message(&body)));
+        return Err(format_http_error(status, &body));
     }
     let decoded = serde_json::from_str::<Value>(&body)
         .map_err(|err| format!("解析签到状态失败: {err}: {}", trim_message(&body)))?;
@@ -400,7 +400,7 @@ fn parse_check_in_response(status: StatusCode, body: &str) -> ProviderCheckInRes
             verification_required: None,
             verification_requires_login: false,
             unconfirmed: false,
-            message: format!("HTTP {}: {}", status.as_u16(), trim_message(body)),
+            message: format_http_error(status, body),
             last_checked_in_at: None,
             last_check_in_user: None,
             quota_delta: None,

@@ -65,7 +65,7 @@ const ACCESS_TOKEN_FIELDS: &[ProviderAuthFieldSchema] = &[
     auth_field(
         "accessToken",
         "访问令牌",
-        "粘贴访问令牌",
+        "粘贴个人访问令牌（新版以 nap_ 开头）",
         true,
         false,
         false,
@@ -122,7 +122,7 @@ pub(super) const DEFINITION: ProviderProtocolDefinition = ProviderProtocolDefini
             AuthMode::AccessToken,
             "访问令牌",
             "账号接口令牌",
-            "",
+            "支持新版安全设置创建的访问令牌（nap_ 开头）与旧版令牌；需改密码或自动续期会话请用“登录并导入”。",
             &["accessToken", "apiUser"],
             &["apiKey"],
             ACCESS_TOKEN_FIELDS,

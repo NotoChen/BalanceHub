@@ -71,3 +71,22 @@ fn login_username_completion_preserves_manual_value() {
     assert!(!fill_login_username_from_self(&mut input, &data));
     assert_eq!(input.auth.login_username, "manual-account");
 }
+
+#[test]
+fn retired_token_generation_endpoint_returns_actionable_guidance() {
+    let not_found = legacy_access_token_generation_failure(
+        reqwest::StatusCode::NOT_FOUND,
+        "HTTP 404: 404 page not found".to_string(),
+        false,
+    );
+    assert!(not_found.contains("安全设置"), "{not_found}");
+    assert!(not_found.contains("nap_"), "{not_found}");
+    assert!(not_found.contains("登录并导入"), "{not_found}");
+
+    let server_err = legacy_access_token_generation_failure(
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        "HTTP 500: internal error".to_string(),
+        false,
+    );
+    assert_eq!(server_err, "HTTP 500: internal error");
+}

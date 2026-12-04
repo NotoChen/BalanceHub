@@ -19,10 +19,19 @@ use super::automation;
 
 /// NewAPI 把认证失败放在文案里，而不是结构化错误。这里集中判断哪些文案
 /// 明确表示「这些凭据被拒绝」：刷新据此进入凭据冷却，签到据此决定是否
-/// 先重新登录再重试。网络故障、限流和站点维护都不在这个集合里。
+/// 先重新登录再重试。网络故障、限流、站点维护和单接口权限不足都不在这个集合里。
 pub fn looks_like_credential_rejection(message: &str) -> bool {
     let message = message.trim();
     let lower = message.to_ascii_lowercase();
+    // 新版 NewAPI 作用域令牌缺少单个接口权限时返回 403；令牌本身仍然有效，
+    // 不能把整张卡片判为凭据失效打入长冷却，也不能误触发重新登录。
+    if lower.contains("access_token_scope_denied")
+        || lower.contains("access_token_route_undeclared")
+        || message.contains("缺少该操作权限")
+        || message.contains("不支持访问令牌调用")
+    {
+        return false;
+    }
     message.contains("登录会话已过期或已撤销")
         || message.contains("账号密码登录失败")
         || message.contains("登录响应的账号与当前中转站不一致")
@@ -30,6 +39,8 @@ pub fn looks_like_credential_rejection(message: &str) -> bool {
         || message.contains("未登录")
         || message.contains("请先登录")
         || message.contains("认证无效")
+        || message.contains("旧版访问令牌已退役")
+        || message.contains("访问令牌已过期")
         || message.contains("HTTP 401")
         || message.contains("HTTP 403")
         // 新版 NewAPI 的会话接口用英文返回令牌失效；这不是普通业务失败，
@@ -37,6 +48,7 @@ pub fn looks_like_credential_rejection(message: &str) -> bool {
         || message.contains("访问令牌无效")
         || lower.contains("invalid access token")
         || lower.contains("access token has expired")
+        || lower.contains("access_token_expired")
         || lower.contains("legacy access tokens have been retired")
         || lower.contains("access_token_legacy_retired")
         || lower.contains("not logged in")
@@ -349,10 +361,22 @@ mod tests {
         assert!(looks_like_credential_rejection(
             "Legacy access tokens have been retired. Create a new access token in security settings"
         ));
+        assert!(looks_like_credential_rejection(
+            "旧版访问令牌已退役，请到站点安全设置创建新版访问令牌，或使用“登录并导入”（HTTP 401）"
+        ));
+        assert!(looks_like_credential_rejection(
+            "访问令牌已过期，请到站点安全设置重新创建，或使用“登录并导入”（HTTP 401）"
+        ));
         assert!(looks_like_credential_rejection("not logged in"));
         assert!(looks_like_credential_rejection("no access token provided"));
         assert!(!looks_like_credential_rejection(
             "Unauthorized, insufficient privileges"
+        ));
+        assert!(!looks_like_credential_rejection(
+            "当前访问令牌缺少该操作权限，请在站点安全设置补充对应权限，或改用“登录并导入”（HTTP 403）"
+        ));
+        assert!(!looks_like_credential_rejection(
+            "HTTP 403: ACCESS_TOKEN_SCOPE_DENIED"
         ));
     }
 }

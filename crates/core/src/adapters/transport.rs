@@ -35,6 +35,10 @@ pub const USER_AGENT_VALUE: &str =
 pub const USER_AGENT_VALUE: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MAX_SHIELD_ROUNDS: usize = 2;
+/// 单次操作（一个 ProviderTransport）内，如果站点 WAF 在不同接口之间轮换了
+/// 挑战 Cookie，允许有界地重新求解的次数上限。单次请求重放仍失败会立即熔断，
+/// 不受此上限放宽。
+const MAX_TRANSPORT_SHIELD_SOLVES: usize = 3;
 /// 主地址失败后保持备用的时长。到期后新的操作重新从主地址开始，避免主地址
 /// 恢复后因为一张过期的失败记录永远停留在备用地址上。
 const PRIMARY_RETRY_SECS: u64 = 10 * 60;
@@ -59,7 +63,7 @@ pub struct ProviderTransport {
 
 #[derive(Debug, Default)]
 struct ShieldAttemptState {
-    attempted: HashSet<ShieldAttemptKey>,
+    solves: HashMap<ShieldAttemptKey, usize>,
     blocked: HashMap<ShieldAttemptKey, String>,
 }
 
@@ -525,7 +529,8 @@ impl ProviderTransport {
 
             // Only invalidate a credential that this response actually proved
             // stale. This lets concurrent first-time requests share a solver.
-            if let Some(credential) = applied_credentials.get(&kind) {
+            let failed_credential = applied_credentials.get(&kind).cloned();
+            if let Some(credential) = failed_credential.as_ref() {
                 shield::invalidate_if_matches(
                     &self.shield_context,
                     &response.url,
@@ -550,7 +555,8 @@ impl ProviderTransport {
                 return Err(error);
             };
 
-            self.solve_shield_once(&hit).await?;
+            self.solve_shield_once(&hit, failed_credential.as_ref())
+                .await?;
 
             let mut retry = template
                 .try_clone()
@@ -561,26 +567,34 @@ impl ProviderTransport {
         }
     }
 
-    async fn solve_shield_once(&self, hit: &shield::ShieldHit) -> Result<(), String> {
+    async fn solve_shield_once(
+        &self,
+        hit: &shield::ShieldHit,
+        failed_credential: Option<&shield::ShieldCredential>,
+    ) -> Result<(), String> {
         let key = ShieldAttemptKey::new(&hit.url, hit.kind);
         // Hold this guard while the deterministic solver runs. Other requests
-        // for this provider reuse its cached result and never duplicate work.
+        // for this provider reuse its fresh cached result and never duplicate work.
         let mut state = self.shield_state.lock().await;
         if let Some(error) = state.blocked.get(&key) {
             return Err(error.clone());
         }
-        if state.attempted.contains(&key) {
-            if shield::cached_credentials(&self.shield_context, &hit.url)
-                .into_iter()
-                .any(|(cached_kind, _)| cached_kind == hit.kind)
-            {
-                return Ok(());
-            }
+        let has_fresh_cached = shield::cached_credentials(&self.shield_context, &hit.url)
+            .into_iter()
+            .any(|(cached_kind, cached)| {
+                cached_kind == hit.kind
+                    && failed_credential.is_none_or(|failed| cached.cookies != failed.cookies)
+            });
+        if has_fresh_cached {
+            return Ok(());
+        }
+        let attempts = state.solves.entry(key.clone()).or_insert(0);
+        if *attempts >= MAX_TRANSPORT_SHIELD_SOLVES {
             let error = shield_blocked_message(hit.kind);
             state.blocked.insert(key, error.clone());
             return Err(error);
         }
-        state.attempted.insert(key.clone());
+        *attempts += 1;
 
         match shield::solve(&self.shield_context, hit).await {
             Ok(_) => Ok(()),
@@ -946,6 +960,55 @@ mod tests {
         assert!(retry_request.contains("acw_tc=mock"));
         assert!(retry_request.contains("acw_sc__v2="));
         assert!(requests.try_recv().is_err());
+        server.join().expect("mock server should finish");
+    }
+
+    #[tokio::test]
+    async fn rotated_shield_challenge_on_subsequent_request_is_re_solved() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock server");
+        listener
+            .set_nonblocking(true)
+            .expect("configure mock server");
+        let address = listener.local_addr().expect("read mock address");
+        let (sender, requests) = mpsc::channel();
+        let server = thread::spawn(move || {
+            // 1) 首请求命中挑战 A -> 2) 重放通过
+            // 3) 第二个请求命中轮换后的挑战 B -> 4) 重放通过
+            let replies = [
+                (true, "0123456789abcdef0123456789abcdef01234567", "mock-a"),
+                (false, "", ""),
+                (true, "fedcba9876543210fedcba9876543210fedcba98", "mock-b"),
+                (false, "", ""),
+            ];
+            for (is_shield, arg1, tc) in replies {
+                let mut stream = accept_with_timeout(&listener);
+                let request = read_request(&mut stream);
+                sender.send(request).expect("capture request");
+                if is_shield {
+                    let body = format!("<script>var arg1='{arg1}';</script>");
+                    let response = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nSet-Cookie: acw_tc={tc}; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).unwrap();
+                } else {
+                    write_response(stream, false);
+                }
+            }
+        });
+        let url = Url::parse(&format!("http://{address}/api")).unwrap();
+        let transport = test_transport("rotated-shield-provider");
+
+        let first = transport.send(transport.get(url.clone()), "首次请求").await;
+        assert!(first.is_ok(), "{first:?}");
+        let second = transport.send(transport.get(url), "轮换后请求").await;
+        assert!(second.is_ok(), "{second:?}");
+
+        let captured = (0..4)
+            .map(|_| requests.recv_timeout(Duration::from_secs(2)).unwrap())
+            .collect::<Vec<_>>();
+        assert!(captured[1].contains("acw_tc=mock-a"), "{}", captured[1]);
+        assert!(captured[3].contains("acw_tc=mock-b"), "{}", captured[3]);
         server.join().expect("mock server should finish");
     }
 

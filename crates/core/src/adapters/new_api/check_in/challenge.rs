@@ -54,32 +54,23 @@ pub fn parse_checked_in(status: StatusCode, body: &str) -> Result<bool, String> 
         return Err("站点请求过于频繁，请稍后再签到".to_string());
     }
     if !status.is_success() {
-        let detail = serde_json::from_str::<Value>(body)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("message")
-                    .or_else(|| value.get("msg"))
-                    .and_then(Value::as_str)
-                    .map(super::super::response::trim_message)
-            })
-            .filter(|message| !message.is_empty())
-            .unwrap_or_else(|| super::super::response::trim_message(body));
-        return Err(if detail.is_empty() {
-            format!("读取签到状态失败：HTTP {}", status.as_u16())
-        } else {
-            format!("读取签到状态失败：HTTP {}: {detail}", status.as_u16())
-        });
+        return Err(format!(
+            "读取签到状态失败：{}",
+            super::super::response::format_http_error(status, body)
+        ));
     }
     let value: Value = serde_json::from_str(body)
         .map_err(|_| "站点没有返回有效的签到状态，已停止提交".to_string())?;
     if value.get("success").and_then(Value::as_bool) == Some(false) {
+        let code = value.get("code").and_then(Value::as_str);
         let message = value
             .get("message")
             .or_else(|| value.get("msg"))
             .and_then(Value::as_str)
             .unwrap_or("签到状态读取失败");
-        return Err(super::super::response::trim_message(message));
+        return Err(super::super::response::explain_api_error(
+            code, message, None,
+        ));
     }
     value
         .pointer("/data/stats/checked_in_today")

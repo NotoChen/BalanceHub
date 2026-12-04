@@ -13,7 +13,8 @@ use super::http::{
     should_retry_with_access_token, ProviderTransport, USER_AGENT_VALUE,
 };
 use super::response::{
-    extract_bool_field, extract_i64_field, extract_string_field, parse_success_data, trim_message,
+    explain_api_error, extract_bool_field, extract_i64_field, extract_string_field,
+    format_http_error, parse_success_data, trim_message,
 };
 use super::site::{
     apply_site_metadata, convert_quota_value, fetch_site_metadata_or, site_metadata_from_provider,
@@ -250,15 +251,17 @@ async fn fetch_quota(
     let body = response.body;
 
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), trim_message(&body)));
+        return Err(format_http_error(status, &body));
     }
 
     let decoded = serde_json::from_str::<NewApiResponse>(&body)
         .map_err(|err| format!("解析余额响应失败: {err}: {}", trim_message(&body)))?;
     if !decoded.success {
-        return Err(decoded
-            .message
-            .unwrap_or_else(|| "接口返回失败".to_string()));
+        return Err(explain_api_error(
+            None,
+            decoded.message.as_deref().unwrap_or("接口返回失败"),
+            None,
+        ));
     }
 
     let data = decoded

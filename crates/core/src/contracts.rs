@@ -822,7 +822,7 @@ mod tests {
 
         assert_eq!(access_token.required_fields, ["accessToken", "apiUser"]);
         assert!(access_token.required_any_fields.is_empty());
-        assert!(access_token.note.is_empty());
+        assert!(access_token.note.contains("nap_"));
         assert_eq!(
             access_token
                 .fields

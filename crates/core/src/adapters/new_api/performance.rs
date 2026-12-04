@@ -24,7 +24,7 @@ use super::http::{
     access_token_fallback_provider, build_url, build_user_request, normalize_base_url,
     provider_user_management_context, USER_AGENT_VALUE,
 };
-use super::response::{send_text, trim_message};
+use super::response::{format_http_error, send_text};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const WINDOW_HOURS: u32 = 24;
@@ -125,11 +125,7 @@ async fn fetch_performance(
         )));
     }
     if !status.is_success() {
-        return Err(PerformanceFailure::Failed(format!(
-            "HTTP {}: {}",
-            status.as_u16(),
-            trim_message(&body)
-        )));
+        return Err(PerformanceFailure::Failed(format_http_error(status, &body)));
     }
     parse_performance_body(&body)
 }

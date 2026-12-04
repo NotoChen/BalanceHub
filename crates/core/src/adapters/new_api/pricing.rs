@@ -21,7 +21,7 @@ use super::http::{
     access_token_fallback_provider, apply_auth_headers, apply_session_cookie, build_url,
     normalize_base_url, USER_AGENT_VALUE,
 };
-use super::response::{extract_f64_field, extract_string_field, send_text, trim_message};
+use super::response::{extract_f64_field, extract_string_field, format_http_error, send_text};
 use super::site::{fetch_site_metadata_or, site_metadata_from_provider};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -163,11 +163,7 @@ async fn fetch_pricing(
         }
     }
     if !status.is_success() {
-        return Err(PricingFailure::Failed(format!(
-            "HTTP {}: {}",
-            status.as_u16(),
-            trim_message(&body)
-        )));
+        return Err(PricingFailure::Failed(format_http_error(status, &body)));
     }
     let decoded =
         decoded.map_err(|error| PricingFailure::Failed(format!("解析站点价目失败: {error}")))?;

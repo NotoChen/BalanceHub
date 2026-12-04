@@ -289,6 +289,13 @@ pub fn access_token_fallback_provider(provider: &Provider) -> Option<Provider> {
 
 pub fn should_retry_with_access_token(message: &str) -> bool {
     let normalized = message.to_ascii_lowercase();
+    if normalized.contains("access_token_scope_denied")
+        || normalized.contains("access_token_route_undeclared")
+        || message.contains("缺少该操作权限")
+        || message.contains("不支持访问令牌调用")
+    {
+        return false;
+    }
     normalized.contains("http 401")
         || normalized.contains("http 403")
         || message.contains("API 密钥不支持用户签到")
@@ -297,10 +304,13 @@ pub fn should_retry_with_access_token(message: &str) -> bool {
         || message.contains("未登录")
         || message.contains("请先登录")
         || message.contains("认证无效")
+        || message.contains("旧版访问令牌已退役")
+        || message.contains("访问令牌已过期")
         || normalized.contains("unauthorized")
         || normalized.contains("not logged in")
         || normalized.contains("invalid access token")
         || normalized.contains("access token has expired")
+        || normalized.contains("access_token_expired")
         || message.contains("访问令牌无效")
         || normalized.contains("no access token")
 }
@@ -543,6 +553,9 @@ mod tests {
         assert!(should_retry_with_access_token("访问令牌无效"));
         assert!(should_retry_with_access_token("access token has expired"));
         assert!(should_retry_with_access_token("登录已过期，请先登录"));
+        assert!(!should_retry_with_access_token(
+            "当前访问令牌缺少该操作权限，请在站点安全设置补充对应权限，或改用“登录并导入”（HTTP 403）"
+        ));
     }
 
     #[test]
