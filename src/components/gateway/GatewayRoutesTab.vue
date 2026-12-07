@@ -37,11 +37,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   save: [];
   recommendGroups: [];
-  previewRoute: [model: string, protocol: "anthropicMessages" | "openaiChat"];
+  previewRoute: [model: string, protocol: "anthropicMessages" | "openaiChat" | "openaiResponses"];
 }>();
 
 const previewModel = ref("claude-sonnet-4-5");
-const previewProtocol = ref<"anthropicMessages" | "openaiChat">("anthropicMessages");
+const previewProtocol = ref<"anthropicMessages" | "openaiChat" | "openaiResponses">("anthropicMessages");
 
 const enabledProviders = computed(() =>
   props.providers.filter((provider) => provider.runtime.enabled),
@@ -325,9 +325,10 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
           placeholder="输入待测模型名，如 claude-sonnet-4-5"
           @press-enter="emit('previewRoute', previewModel, previewProtocol)"
         />
-        <a-select v-model="previewProtocol" size="small" style="max-width: 155px">
+        <a-select v-model="previewProtocol" size="small" style="max-width: 190px">
           <a-option value="anthropicMessages">Anthropic 入口</a-option>
           <a-option value="openaiChat">OpenAI Chat 入口</a-option>
+          <a-option value="openaiResponses">OpenAI Responses (Codex)</a-option>
         </a-select>
       </div>
       <div v-if="routePreview" class="gateway-preview-result">

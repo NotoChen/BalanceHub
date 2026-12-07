@@ -10,6 +10,7 @@ pub mod router;
 pub mod server;
 pub mod telemetry;
 pub mod translate;
+pub mod translate_responses;
 pub mod upstream;
 pub mod usage;
 
@@ -268,6 +269,7 @@ impl GatewayManager {
                 let will_translate = matches!(
                     (proto_str, candidate.upstream_protocol),
                     ("anthropicMessages", GatewayUpstreamProtocol::OpenAiChat)
+                        | ("openaiResponses", GatewayUpstreamProtocol::OpenAiChat)
                         | ("openaiChat", GatewayUpstreamProtocol::AnthropicMessages)
                 );
                 GatewayRoutePreviewCandidate {

@@ -263,7 +263,10 @@ async function runHealthProbe() {
   }
 }
 
-async function runRoutePreview(model: string, protocol: "anthropicMessages" | "openaiChat") {
+async function runRoutePreview(
+  model: string,
+  protocol: "anthropicMessages" | "openaiChat" | "openaiResponses",
+) {
   if (previewLoading.value) return;
   const trimmed = model.trim();
   if (!trimmed) {

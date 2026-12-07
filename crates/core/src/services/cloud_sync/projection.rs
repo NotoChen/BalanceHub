@@ -30,6 +30,38 @@ const SETTINGS: &[(&str, &str)] = &[
     ("livenessNumberMax", "提示词数值上限"),
 ];
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PortableGatewayConfig {
+    default_group_id: Option<String>,
+    routing_groups: Vec<GatewayRoutingGroup>,
+    model_aliases: Vec<GatewayModelAlias>,
+    failover: GatewayFailoverPolicy,
+}
+
+impl Default for PortableGatewayConfig {
+    fn default() -> Self {
+        let base = GatewayConfig::default();
+        Self {
+            default_group_id: base.default_group_id,
+            routing_groups: base.routing_groups,
+            model_aliases: base.model_aliases,
+            failover: base.failover,
+        }
+    }
+}
+
+impl From<&GatewayConfig> for PortableGatewayConfig {
+    fn from(config: &GatewayConfig) -> Self {
+        Self {
+            default_group_id: config.default_group_id.clone(),
+            routing_groups: config.routing_groups.clone(),
+            model_aliases: config.model_aliases.clone(),
+            failover: config.failover.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PortableProvider {
@@ -165,6 +197,18 @@ pub fn app_documents(data: &AppData) -> Result<SyncDocuments, String> {
                 },
             );
         }
+    }
+    let portable_gateway = PortableGatewayConfig::from(&data.settings.gateway);
+    if portable_gateway != PortableGatewayConfig::default() {
+        documents.insert(
+            "gateway/routing".to_owned(),
+            SyncDocument {
+                title: "本地路由网关规则".to_owned(),
+                category: "偏好".to_owned(),
+                value: serde_json::to_value(portable_gateway)
+                    .map_err(|_| "网关路由同步数据无效")?,
+            },
+        );
     }
     Ok(documents)
 }
@@ -386,6 +430,15 @@ pub(super) fn apply_app_documents(
         }
     }
     next.settings = serde_json::from_value(settings).map_err(|_| "云端偏好格式无效")?;
+    if let Some(doc) = documents.get("gateway/routing") {
+        let portable: PortableGatewayConfig = serde_json::from_value(doc.value.clone())
+            .map_err(|_| "云端本地路由网关规则格式无效")?;
+        // 仅同步可移植的路由组、别名与容灾预算策略，保留本机独立的启停状态、监听端口与网关密钥。
+        next.settings.gateway.default_group_id = portable.default_group_id;
+        next.settings.gateway.routing_groups = portable.routing_groups;
+        next.settings.gateway.model_aliases = portable.model_aliases;
+        next.settings.gateway.failover = portable.failover;
+    }
     crate::limits::validate_app_data_limits(&next)?;
     crate::limits::normalize_app_data(&mut next);
     Ok(next)

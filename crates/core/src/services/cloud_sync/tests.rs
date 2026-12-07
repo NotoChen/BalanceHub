@@ -809,3 +809,59 @@ fn a_restart_never_reuses_the_previous_processs_sync_status_revision() {
     assert!(status.phase == CloudSyncPhase::Cancelled);
     assert!(status.message.contains("中断"));
 }
+
+#[test]
+fn gateway_routing_syncs_portably_without_overwriting_device_listener() {
+    let mut source = AppData::default();
+    source.settings.gateway.enabled = true;
+    source.settings.gateway.bind_host = "0.0.0.0".to_owned();
+    source.settings.gateway.port = 19999;
+    source.settings.gateway.api_key = "bh-gw-device-a-secret".to_owned();
+    source.settings.gateway.default_group_id = Some("g-claude".to_owned());
+    source.settings.gateway.routing_groups = vec![GatewayRoutingGroup {
+        id: "g-claude".to_owned(),
+        name: "Claude 同步池".to_owned(),
+        enabled: true,
+        strategy: GatewayRoutingStrategy::HealthFirst,
+        model_patterns: vec!["claude-*".to_owned()],
+        members: vec![GatewayMember {
+            provider_id: "p1".to_owned(),
+            weight: 3,
+            max_concurrency: 5,
+            enabled: true,
+            ..GatewayMember::default()
+        }],
+    }];
+    source.settings.gateway.model_aliases = vec![GatewayModelAlias {
+        from: "sonnet".to_owned(),
+        to: "claude-sonnet-4-5".to_owned(),
+    }];
+    source.settings.gateway.failover.daily_budget_usd = Some(15.0);
+
+    let docs = projection::app_documents(&source).unwrap();
+    assert!(docs.contains_key("gateway/routing"));
+
+    let mut target = AppData::default();
+    target.settings.gateway.enabled = false;
+    target.settings.gateway.bind_host = "127.0.0.1".to_owned();
+    target.settings.gateway.port = 18765;
+    target.settings.gateway.api_key = "bh-gw-device-b-local".to_owned();
+
+    let applied = projection::apply_app_documents(&target, &docs).unwrap();
+    // 路由规则、别名与预算已同步
+    assert_eq!(applied.settings.gateway.routing_groups.len(), 1);
+    assert_eq!(
+        applied.settings.gateway.routing_groups[0].name,
+        "Claude 同步池"
+    );
+    assert_eq!(applied.settings.gateway.model_aliases.len(), 1);
+    assert_eq!(
+        applied.settings.gateway.failover.daily_budget_usd,
+        Some(15.0)
+    );
+    // 目标设备的监听配置与本地密钥保持独立不被覆盖
+    assert!(!applied.settings.gateway.enabled);
+    assert_eq!(applied.settings.gateway.bind_host, "127.0.0.1");
+    assert_eq!(applied.settings.gateway.port, 18765);
+    assert_eq!(applied.settings.gateway.api_key, "bh-gw-device-b-local");
+}

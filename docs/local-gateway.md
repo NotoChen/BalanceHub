@@ -26,7 +26,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 | `GET /health` | 探活脚本 | 返回网关运行状态与版本号 |
 | `GET /v1/models` | 全部 OpenAI / Anthropic 客户端 | 汇总全部已启用中转站可用模型及模型别名 |
 | `POST /v1/chat/completions` | OpenCode / OpenAI SDK | 支持流式 SSE、工具调用，以及转译为上游 Anthropic Messages |
-| `POST /v1/responses` | Codex CLI | 原生透传与流式 Token 统计 |
+| `POST /v1/responses` | Codex CLI | 原生透传与流式 Token 统计；节点设为「转 OpenAI」时支持自动跨协议转译为 `/v1/chat/completions`（含工具调用与流式 SSE），让 Codex 也能跑在仅支持 Chat Completions 的中转站上 |
 | `POST /v1/messages` | Claude Code / Anthropic SDK | 支持流式 SSE、思考块、工具调用，以及转译为上游 OpenAI Chat |
 | `POST /v1/messages/count_tokens` | Claude Code | 优先透传原生 Anthropic 上游，跨协议或上游不支持时自动回退至确定性本地估算 |
 
@@ -49,6 +49,8 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 - **路由链路预演（Dry-Run）**：无需发出真实请求，即可查看模型别名解析、命中组、候选链路、跨协议标记、权重与实时并发状态。
 - **持久化统计报表**：请求记录以 JSONL 滚动落盘至数据目录（`gateway-requests.jsonl`，重启自动恢复），支持按 `24 小时 / 7 天 / 全部` 查看缓存命中率、粘性命中率、平均/P95 延迟、时序柱状图及按模型/中转站/路由组排行，并支持一键导出 CSV。
 - **主看板联动**：中转站卡片右上角展示「网关 / 冷却倒计时」微标，卡片右键菜单支持一键加入路由组，主看板提供「网关节点」快捷筛选。
+
+- **多端云同步**：通过 WebDAV / S3 / GitHub 加密同步时，会自动同步路由组、模型别名与容灾/预算策略，同时保持各设备本机的启停状态、监听端口与网关密钥相互独立。
 
 ## 无界面服务端部署
 

@@ -1093,3 +1093,164 @@ async fn gateway_weighted_rr_concurrency_limit_and_recommendations() {
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_translates_openai_responses_to_openai_chat_streaming_and_non_streaming() {
+    let chat_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["model"], "deepseek-chat");
+            assert_eq!(body["messages"][0]["role"], "system");
+            assert_eq!(body["messages"][0]["content"], "You are Codex");
+            if body["stream"].as_bool().unwrap_or(false) {
+                let sse = concat!(
+                    "data: {\"id\":\"cmpl_s\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done \"}}]}\n\n",
+                    "data: {\"id\":\"cmpl_s\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_42\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{\\\"cmd\\\":\\\"pwd\\\"}\"}}]}}]}\n\n",
+                    "data: {\"id\":\"cmpl_s\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":220,\"completion_tokens\":35}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "cmpl_ns",
+                            "model": "deepseek-chat",
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "codex reply",
+                                    "tool_calls": [{
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {"name": "read", "arguments": "{\"path\":\"lib.rs\"}"}
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }],
+                            "usage": {"prompt_tokens": 110, "completion_tokens": 25}
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    ))
+    .await;
+
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let data = AppData {
+        providers: vec![make_provider(
+            "p-chat",
+            "仅Chat站",
+            &chat_upstream,
+            "sk-c",
+            20.0,
+        )],
+        settings: balancehub_core::models::AppSettings {
+            gateway: GatewayConfig {
+                enabled: true,
+                bind_host: "127.0.0.1".to_string(),
+                port: gw_port,
+                api_key: "bh-gw-resp".to_string(),
+                default_group_id: Some("codex".to_string()),
+                routing_groups: vec![GatewayRoutingGroup {
+                    id: "codex".to_string(),
+                    name: "Codex 转 Chat 池".to_string(),
+                    enabled: true,
+                    strategy: GatewayRoutingStrategy::Priority,
+                    model_patterns: vec!["gpt-*".to_string()],
+                    members: vec![GatewayMember {
+                        provider_id: "p-chat".to_string(),
+                        model_override: Some("deepseek-chat".to_string()),
+                        upstream_protocol: GatewayUpstreamProtocol::OpenAiChat,
+                        enabled: true,
+                        ..GatewayMember::default()
+                    }],
+                }],
+                model_aliases: Vec::new(),
+                failover: GatewayFailoverPolicy {
+                    notify_on_failover: false,
+                    ..GatewayFailoverPolicy::default()
+                },
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 路由预演标记 openaiResponses -> OpenAiChat 为跨协议互转
+    let preview = manager.preview_route("gpt-5-codex", Some("openaiResponses"));
+    assert_eq!(preview.candidates.len(), 1);
+    assert!(preview.candidates[0].will_translate);
+
+    // 2. 非流式 Responses -> Chat -> Responses JSON
+    let ns_resp = client
+        .post(format!("{}/v1/responses", status.base_url))
+        .header("authorization", "Bearer bh-gw-resp")
+        .json(&json!({
+            "model": "gpt-5-codex",
+            "instructions": "You are Codex",
+            "input": "check lib.rs"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ns_resp.status(), StatusCode::OK);
+    assert_eq!(
+        ns_resp
+            .headers()
+            .get("x-balancehub-translated")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let ns_json: Value = ns_resp.json().await.unwrap();
+    assert_eq!(ns_json["object"], "response");
+    assert_eq!(ns_json["output_text"], "codex reply");
+    assert_eq!(ns_json["output"][1]["type"], "function_call");
+    assert_eq!(ns_json["output"][1]["name"], "read");
+    assert_eq!(ns_json["usage"]["input_tokens"], 110);
+
+    // 3. 流式 Responses -> Chat SSE -> Responses SSE
+    let s_resp = client
+        .post(format!("{}/v1/responses", status.base_url))
+        .header("authorization", "Bearer bh-gw-resp")
+        .json(&json!({
+            "model": "gpt-5-codex",
+            "instructions": "You are Codex",
+            "stream": true,
+            "input": "run pwd"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(s_resp.status(), StatusCode::OK);
+    let sse = s_resp.text().await.unwrap();
+    assert!(sse.contains("event: response.created"));
+    assert!(sse.contains("event: response.output_text.delta"));
+    assert!(sse.contains("event: response.function_call_arguments.delta"));
+    assert!(sse.contains("event: response.completed"));
+
+    let logs = manager.recent_logs(5);
+    assert_eq!(logs.len(), 2);
+    assert!(logs[0].translated);
+    assert_eq!(logs[0].input_tokens, Some(220));
+    assert_eq!(logs[0].output_tokens, Some(35));
+
+    manager.stop().await;
+}
