@@ -18,22 +18,16 @@ import { storeToRefs } from "pinia";
 import { Message } from "@arco-design/web-vue";
 import {
   AlertTriangle,
-  Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
-  EyeOff,
-  Folder,
-  FolderOpen,
   GalleryHorizontalEnd,
   LayoutGrid,
   List,
-  MessageSquare,
-  Play,
   RefreshCw,
   SearchX,
   X,
 } from "@lucide/vue";
+import AgentProjectContextMenu from "./AgentProjectContextMenu.vue";
 import { useAgentWorkspaceStore } from "../../stores/agent-workspace";
 import { useAgentSessionResumeStore } from "../../stores/agent-session-resume";
 import { useAgentSessions } from "../../composables/useAgentSessions";
@@ -48,7 +42,6 @@ import {
   queryAgentSessions,
 } from "../../api/agent-sessions";
 import {
-  agentProjectColorHex,
   filterProjects,
   latestResumableSession,
   projectAgentCounts,
@@ -527,38 +520,6 @@ function openStageProject(project: AgentProject) {
   else stagePath.value = project.path;
 }
 
-let contextBound = false;
-
-function onContextPointerDown(event: PointerEvent) {
-  const target = event.target as HTMLElement | null;
-  if (target?.closest(".agent-project-context")) return;
-  closeContextMenu();
-}
-
-function onContextKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") closeContextMenu();
-}
-
-function onContextBlur() {
-  closeContextMenu();
-}
-
-function bindContextDismiss() {
-  if (contextBound) return;
-  contextBound = true;
-  globalThis.addEventListener("pointerdown", onContextPointerDown, true);
-  globalThis.addEventListener("keydown", onContextKeydown, true);
-  globalThis.addEventListener("blur", onContextBlur);
-}
-
-function unbindContextDismiss() {
-  if (!contextBound) return;
-  contextBound = false;
-  globalThis.removeEventListener("pointerdown", onContextPointerDown, true);
-  globalThis.removeEventListener("keydown", onContextKeydown, true);
-  globalThis.removeEventListener("blur", onContextBlur);
-}
-
 function openContextMenu(event: MouseEvent, project: AgentProject) {
   const width = 224;
   const height = 330;
@@ -567,59 +528,10 @@ function openContextMenu(event: MouseEvent, project: AgentProject) {
     x: Math.max(8, Math.min(event.clientX, globalThis.innerWidth - width - 8)),
     y: Math.max(8, Math.min(event.clientY, globalThis.innerHeight - height - 8)),
   };
-  bindContextDismiss();
 }
 
 function closeContextMenu() {
   contextMenu.value = null;
-  unbindContextDismiss();
-}
-
-function copyContextPath() {
-  const project = contextProject.value;
-  if (!project) return;
-  const clipboard = navigator.clipboard;
-  if (!clipboard) {
-    Message.error("当前环境不支持复制路径");
-    return;
-  }
-  void clipboard
-    .writeText(project.path)
-    .then(() => Message.success("已复制项目路径"))
-    .catch((error) =>
-      Message.error(error instanceof Error ? error.message : String(error)),
-    );
-  closeContextMenu();
-}
-
-function contextHide() {
-  const project = contextProject.value;
-  closeContextMenu();
-  if (project) void toggleHidden(project, !preferenceFor(project.path).hidden);
-}
-
-function contextColor(color: AgentProjectColor) {
-  const project = contextProject.value;
-  closeContextMenu();
-  if (project) void setColor(project, color);
-}
-
-function contextDetails() {
-  const project = contextProject.value;
-  closeContextMenu();
-  if (project) openProject(project);
-}
-
-function contextResume() {
-  const project = contextProject.value;
-  closeContextMenu();
-  if (project) void quickResume(project);
-}
-
-function contextSessions() {
-  const project = contextProject.value;
-  closeContextMenu();
-  if (project) openProjectSessions(project);
 }
 
 function openProject(project: AgentProject) {
@@ -1148,54 +1060,17 @@ onBeforeUnmount(() => {
       </div>
     </a-modal>
 
-    <div
-      v-if="contextMenu && contextProject"
-      class="agent-project-context"
-      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
-      role="menu"
-      aria-label="项目操作"
-      @contextmenu.prevent
-    >
-      <div class="agent-project-context-head">
-        <span class="agent-project-context-kind" aria-hidden="true">
-          <Folder :size="13" fill="currentColor" :stroke-width="0.9" />
-        </span>
-        <strong>{{ projectName(contextProject.path) }}</strong>
-      </div>
-      <button type="button" role="menuitem" @click="contextResume">
-        <Play :size="14" />继续最近会话
-      </button>
-      <button type="button" role="menuitem" @click="contextDetails">
-        <FolderOpen :size="14" />打开项目详情
-      </button>
-      <button type="button" role="menuitem" @click="contextSessions">
-        <MessageSquare :size="14" />在会话页查看
-      </button>
-      <button type="button" role="menuitem" @click="copyContextPath">
-        <Copy :size="14" />复制项目路径
-      </button>
-      <div class="agent-project-context-colors">
-        <span>颜色</span>
-        <div class="agent-project-context-swatches">
-          <button
-            v-for="color in agentProjectColors"
-            :key="color.value"
-            type="button"
-            class="agent-project-context-swatch"
-            :class="{ 'is-active': preferenceFor(contextProject.path).color === color.value }"
-            :style="{ '--swatch-color': agentProjectColorHex[color.value] }"
-            :aria-label="`${color.label}色`"
-            :title="`${color.label}色`"
-            @click="contextColor(color.value)"
-          >
-            <Check v-if="preferenceFor(contextProject.path).color === color.value" :size="9" />
-          </button>
-        </div>
-      </div>
-      <span class="agent-project-context-sep" aria-hidden="true" />
-      <button type="button" role="menuitem" @click="contextHide">
-        <EyeOff :size="14" />{{ preferenceFor(contextProject.path).hidden ? "取消隐藏" : "隐藏项目" }}
-      </button>
-    </div>
+    <AgentProjectContextMenu
+      :menu="contextMenu"
+      :project="contextProject"
+      :color="contextProject ? preferenceFor(contextProject.path).color : null"
+      :hidden="Boolean(contextProject && preferenceFor(contextProject.path).hidden)"
+      @close="closeContextMenu"
+      @resume="(project) => void quickResume(project)"
+      @details="openProject"
+      @sessions="openProjectSessions"
+      @set-color="(project, color) => void setColor(project, color)"
+      @toggle-hidden="(project, hidden) => void toggleHidden(project, hidden)"
+    />
   </section>
 </template>

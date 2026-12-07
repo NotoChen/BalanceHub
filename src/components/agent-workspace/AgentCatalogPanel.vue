@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { agentCatalogSortOptions, useAgentCatalogView } from "../../composables/useAgentCatalogView";
-import { Info, Plus, SlidersHorizontal, X } from "@lucide/vue";
+import { Info, LayoutGrid, List as ListIcon, Plus, SlidersHorizontal, X } from "@lucide/vue";
 import AgentCatalogRow from "./AgentCatalogRow.vue";
 import AgentCatalogList from "./AgentCatalogList.vue";
+import AgentCatalogMatrix from "./AgentCatalogMatrix.vue";
 import AgentWorkspaceIcon from "./AgentWorkspaceIcon.vue";
 import AgentBatchModal from "./AgentBatchModal.vue";
 import type { AgentAssetCatalog, AgentCatalogAction, AgentCatalogAgentPanel } from "../../stores/agent-catalog-types";
@@ -31,6 +32,7 @@ const { state, source, provision, installation, scope, sort, timeField, hasAsset
   library, libraryCategory, libraryAssets, libraryCategories, libraryCounts,
   labels, heading, createCategory, sourceOptions, rows, discoveryNotes, isFocused } = useAgentCatalogView(props);
 const moreFiltersVisible = ref(false);
+const viewMode = ref<"list" | "matrix">("list");
 const batchMode = ref(false);
 const batchIds = ref<string[]>([]);
 const batchAction = ref<AgentCatalogAction>('applyDefinition');
@@ -87,7 +89,17 @@ defineExpose({ clearFilters, revealAsset: (id: string) => list.value?.scrollToAs
       <span v-if="!library || query.trim() || agentFilter" class="agent-catalog-count"><strong>{{ catalog ? rows.length : '—' }}</strong>{{ page === 'hook' ? '条规则' : '项' }}<template v-if="page === 'hook' && hookSourceCount"> · {{ hookSourceCount }} 个来源</template></span>
       </div>
       <div class="agent-catalog-list-actions">
-        <a-button v-if="rows.length" type="text" size="small" @click="batchMode = !batchMode; batchIds = []">{{ batchMode ? '退出多选' : '批量管理' }}</a-button>
+        <a-button
+          v-if="rows.length && catalog && page !== 'hook'"
+          type="text"
+          size="small"
+          :aria-pressed="viewMode === 'matrix'"
+          @click="viewMode = viewMode === 'matrix' ? 'list' : 'matrix'"
+        >
+          <template #icon><ListIcon v-if="viewMode === 'matrix'" :size="14" /><LayoutGrid v-else :size="14" /></template>
+          {{ viewMode === 'matrix' ? '列表视图' : '对齐矩阵' }}
+        </a-button>
+        <a-button v-if="rows.length && viewMode === 'list'" type="text" size="small" @click="batchMode = !batchMode; batchIds = []">{{ batchMode ? '退出多选' : '批量管理' }}</a-button>
         <a-tooltip v-if="timeField" :content="timeDescription" :trigger="['hover', 'focus']"><span class="agent-catalog-sort-help" tabindex="0" role="img" :aria-label="timeDescription"><Info :size="15" aria-hidden="true" /></span></a-tooltip>
         <a-select v-model="sort" size="small" class="agent-catalog-sort" aria-label="资源排序"><a-option v-for="option in agentCatalogSortOptions" :key="option.value" :value="option.value">{{ option.label }}</a-option></a-select>
         <a-button v-if="createCategory" type="primary" size="small" @click="emit('create', createCategory)"><template #icon><Plus :size="14" /></template>新建 {{ agentAssetCategoryLabels[createCategory] }}</a-button>
@@ -117,6 +129,18 @@ defineExpose({ clearFilters, revealAsset: (id: string) => list.value?.scrollToAs
       <p v-else-if="library">可新建共享资产，或在已有资产的“配置来源与管理”中选择“保存到共享库”。</p>
       <a-button v-if="hasAssetFilters" size="small" @click="clearFilters">清除列表筛选</a-button>
     </div>
+    <AgentCatalogMatrix
+      v-else-if="viewMode === 'matrix' && catalog"
+      :assets="rows"
+      :catalog="catalog"
+      :agents="agents"
+      :labels="labels"
+      :busy="busy"
+      :agent-filter="agentFilter"
+      @detail="(id, feature) => emit('detail', id, feature)"
+      @action="(id, action, targets) => emit('action', id, action, targets)"
+      @manage="(id, kind) => emit('manage', id, kind)"
+    />
     <AgentCatalogList v-else ref="list" :assets="rows" :revision="`${page}:${catalog?.revision ?? ''}`" :reset-key="listResetKey" :focused-id="focusedAssetId" :estimated-size="(page === 'hook' ? 118 : 80) + (timeField ? 20 : 0)" @scroll="closeAgentPanel">
       <template #default="{ asset, index }">
         <AgentCatalogRow :key="asset.id" :selectable="batchMode" :selected="batchIds.includes(asset.id)" :selection-disabled="batchIds.length >= 128 && !batchIds.includes(asset.id)" @select="selectBatch" :aria-posinset="index + 1" :aria-setsize="rows.length" :asset="asset" :library="library" :labels="labels" :agent-filter="agentFilter" :busy="busy(asset.id)" :error="rowError?.(asset.id)" :focused="isFocused(asset)" :time-field="timeField" :agent-selection="agentSelection" :agent-panel="agentPanel" :agent-loading="agentLoading" :agent-error="agentError" @edit="emit('edit', $event)" @detail="(id, feature) => emit('detail', id, feature)" @action="(id, action, targets) => emit('action', id, action, targets)" @manage="(id, kind) => emit('manage', id, kind)" @retry="emit('retry')" @native="emit('native', $event)" />

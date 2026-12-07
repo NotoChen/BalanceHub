@@ -97,6 +97,21 @@ impl DiagnosticCollector {
         DiagnosticEmission::Accepted
     }
 
+    #[cfg(not(test))]
+    pub(super) fn merge(&mut self, other: Self) {
+        for (owner, diagnostic) in other.entries {
+            self.emit(owner, diagnostic);
+        }
+        if let Some(other_overflow) = other.overflow_observed_at_least {
+            self.overflow_observed_at_least = Some(
+                self.overflow_observed_at_least
+                    .map_or(other_overflow, |current| {
+                        current.saturating_add(other_overflow)
+                    }),
+            );
+        }
+    }
+
     pub(super) fn take_owner(&mut self, owner: &DiagnosticOwner) -> Vec<AgentAssetDiagnostic> {
         let mut owned = Vec::new();
         let mut remaining = Vec::with_capacity(self.entries.len());

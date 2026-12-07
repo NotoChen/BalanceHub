@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AgentHookChangeKind, AgentHookMutation, AgentHookPlan } from "../../../stores/provider-types";
 import ContentChange from "../../ContentChange.vue";
+import AgentPlanModalShell from "../../agent-workspace/AgentPlanModalShell.vue";
 
 defineProps<{
   visible: boolean;
@@ -19,20 +20,18 @@ const changeKindLabels: Record<AgentHookChangeKind, string> = { add: "新增", r
 </script>
 
 <template>
-  <a-modal
+  <AgentPlanModalShell
     :visible="visible"
-    width="min(960px, calc(100vw - 32px))"
+    :title="plan ? `${mutationLabels[plan.mutation]} Hook` : 'Hook 变更计划'"
     modal-class="surface-modal agent-hook-plan-modal"
-    title-align="start"
-    closable
-    mask-closable
-    esc-to-close
-    unmount-on-close
-    :footer="false"
-    @update:visible="(value: boolean) => !value && emit('close')"
+    body-class="agent-hook-plan"
+    confirm-label="确认应用"
+    :confirm-disabled="!canApply"
+    :danger="plan?.mutation === 'remove'"
+    @close="emit('close')"
+    @confirm="emit('confirm')"
   >
-    <template #title>{{ plan ? `${mutationLabels[plan.mutation]} Hook` : "Hook 变更计划" }}</template>
-    <div v-if="plan" class="agent-hook-plan">
+    <template v-if="plan">
       <p>{{ plan.summary }}</p>
       <code :title="plan.configPath">{{ plan.configPath }}</code>
       <ContentChange v-for="(change, index) in plan.contentChanges" :key="index" v-bind="change" />
@@ -44,10 +43,6 @@ const changeKindLabels: Record<AgentHookChangeKind, string> = { add: "新增", r
       </div></details>
       <a-alert v-if="plan.conflict" type="warning" show-icon>当前配置存在冲突，BalanceHub 不会覆盖文件。</a-alert>
       <a-alert v-else-if="!plan.supported" type="info" show-icon>当前 Agent 不满足此操作条件，配置不会被修改。</a-alert>
-      <div class="agent-hook-plan-actions">
-        <a-button @click="emit('close')">取消</a-button>
-        <a-button type="primary" :disabled="!canApply" @click="emit('confirm')">确认应用</a-button>
-      </div>
-    </div>
-  </a-modal>
+    </template>
+  </AgentPlanModalShell>
 </template>

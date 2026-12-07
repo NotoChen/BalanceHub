@@ -263,6 +263,33 @@ impl AgentInventoryRun {
         self.canceled = canceled;
     }
 
+    #[cfg(not(test))]
+    pub(super) fn fork_child(&self) -> Self {
+        Self {
+            clock: Arc::clone(&self.clock),
+            limits: self.limits.clone(),
+            started_at: self.started_at,
+            deadline: self.deadline,
+            canceled: self.canceled.clone(),
+            bytes_read: 0,
+            reads_closed: self.reads_closed,
+            bytes_reported: false,
+            deadline_closed: self.deadline_closed,
+            deadline_reported: false,
+            diagnostics: DiagnosticCollector::new(self.limits.diagnostics),
+        }
+    }
+
+    #[cfg(not(test))]
+    pub(super) fn merge_child(&mut self, child: Self) {
+        self.bytes_read = self.bytes_read.saturating_add(child.bytes_read);
+        self.reads_closed |= child.reads_closed;
+        self.bytes_reported |= child.bytes_reported;
+        self.deadline_closed |= child.deadline_closed;
+        self.deadline_reported |= child.deadline_reported;
+        self.diagnostics.merge(child.diagnostics);
+    }
+
     pub(in crate::services::agent_cli) fn limits(&self) -> &AgentAssetLimits {
         &self.limits
     }

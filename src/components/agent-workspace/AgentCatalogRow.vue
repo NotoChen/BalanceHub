@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { CircleAlert, LoaderCircle, Plus } from "@lucide/vue";
+import { Activity, CircleAlert, LoaderCircle, Plus } from "@lucide/vue";
 import AgentCliIcon from "../AgentCliIcon.vue";
 import WorkspaceCard from "../workspace-card/WorkspaceCard.vue";
 import AgentWorkspaceIcon from "./AgentWorkspaceIcon.vue";
@@ -65,6 +65,12 @@ function showPanel(kind: AgentCliKind, visible: boolean) { if (visible || expand
           <div class="agent-catalog-title">
             <span v-if="library" class="agent-library-category-label">{{ agentAssetCategoryLabels[asset.category] }}</span>
             <button type="button" class="agent-catalog-name" :title="asset.name" :aria-label="`打开 ${asset.name} 详情`" @click="emit('detail', asset.id)">{{ asset.name }}</button>
+            <a-tooltip v-if="asset.category === 'mcp'" content="打开 MCP 连接检查与工具列表" :trigger="['hover', 'focus']">
+              <button type="button" class="agent-catalog-mcp-probe" :aria-label="`检查 ${asset.name} MCP 连通性`" @click.stop="emit('detail', asset.id)">
+                <Activity :size="13" aria-hidden="true" />
+                <span>测活</span>
+              </button>
+            </a-tooltip>
             <a-tooltip v-if="error" :content="error" :trigger="['hover', 'focus']"><span class="agent-catalog-badge is-error" role="alert" tabindex="0" :aria-label="error"><CircleAlert :size="14" aria-hidden="true" /></span></a-tooltip>
           </div>
           <AgentCatalogFeatures :asset="asset" @select="emit('detail', asset.id, $event)" />

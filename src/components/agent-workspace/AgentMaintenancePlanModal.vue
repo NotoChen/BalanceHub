@@ -6,6 +6,7 @@ import { agentEnvironmentErrorMessage } from "../../stores/agent-environment";
 import { withTimeout } from "../../utils/promise-timeout";
 import type { AgentAssetPlanChange } from "../../stores/provider-types";
 import ContentDiff from "../ContentDiff.vue";
+import AgentPlanModalShell from "./AgentPlanModalShell.vue";
 const maintenance = useAgentMaintenanceStore();
 const index = ref(0);
 const query = ref("");
@@ -66,17 +67,15 @@ onScopeDispose(() => {
 });
 </script>
 <template>
-  <a-modal
+  <AgentPlanModalShell
     :visible="Boolean(maintenance.preview)"
-    :title="maintenance.preview?.title"
+    :title="maintenance.preview?.title || '维护计划'"
     width="min(1320px, calc(100vw - 40px))"
-    class="agent-maintenance-modal"
-    closable
-    mask-closable
-    esc-to-close
-    :footer="false"
-    unmount-on-close
-    @cancel="maintenance.closePreview"
+    modal-class="surface-modal agent-maintenance-modal"
+    confirm-label="确认并开始"
+    :confirm-disabled="loading || Boolean(error)"
+    @close="maintenance.closePreview"
+    @confirm="maintenance.submit"
   >
     <template v-if="maintenance.preview">
       <p class="maintenance-summary">
@@ -140,17 +139,8 @@ onScopeDispose(() => {
       <div class="maintenance-notes">
         <p v-for="note in maintenance.preview.notes" :key="note">{{ note }}</p>
       </div>
-      <footer class="maintenance-footer">
-        <a-button @click="maintenance.closePreview">取消</a-button
-        ><a-button
-          type="primary"
-          :disabled="loading || Boolean(error)"
-          @click="maintenance.submit"
-          >确认并开始</a-button
-        >
-      </footer>
     </template>
-  </a-modal>
+  </AgentPlanModalShell>
 </template>
 <style scoped>
 .maintenance-summary {

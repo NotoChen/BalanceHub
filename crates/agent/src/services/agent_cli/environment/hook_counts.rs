@@ -22,6 +22,22 @@ pub(super) struct HookRuleCounts {
 }
 
 impl HookRuleCounts {
+    pub(super) fn merge(&mut self, other: Self) {
+        for (key, value) in other.sources {
+            match self.sources.get_mut(&key) {
+                Some(existing) => {
+                    if *existing != value {
+                        *existing = None;
+                    }
+                }
+                None => {
+                    self.sources.insert(key, value);
+                }
+            }
+        }
+        self.policy_source_ids.extend(other.policy_source_ids);
+    }
+
     pub(super) fn observe(
         &mut self,
         context: &AgentConfigurationContext,
