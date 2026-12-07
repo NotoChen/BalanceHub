@@ -97,12 +97,15 @@ const agentRefreshing = ref(false);
 const AgentDashboard = defineAsyncComponent(() => import("./agent-workspace/AgentDashboard.vue"));
 const AppCommandPalette = defineAsyncComponent(() => import("./AppCommandPalette.vue"));
 const AppActionInboxDrawer = defineAsyncComponent(() => import("./AppActionInboxDrawer.vue"));
+const AppShortcutsModal = defineAsyncComponent(() => import("./AppShortcutsModal.vue"));
 const LocalGatewayDrawer = defineAsyncComponent(() => import("./LocalGatewayDrawer.vue"));
 const lifecycleStore = useAgentLifecycleStore();
 const commandPaletteVisible = ref(false);
 const commandPaletteOpened = useFirstOpenLatch(() => commandPaletteVisible.value);
 const actionInboxVisible = ref(false);
 const actionInboxOpened = useFirstOpenLatch(() => actionInboxVisible.value);
+const shortcutsVisible = ref(false);
+const shortcutsOpened = useFirstOpenLatch(() => shortcutsVisible.value);
 const gatewayVisible = computed({
   get: () => gatewayStore.drawerVisible,
   set: (value: boolean) => {
@@ -206,6 +209,9 @@ function executeCommandPaletteAction(action: import("./AppCommandPalette.vue").C
       break;
     case "openGateway":
       gatewayVisible.value = true;
+      break;
+    case "openShortcuts":
+      shortcutsVisible.value = true;
       break;
     case "launchGatewayCli":
       void launchCliThroughGateway(action.kind);
@@ -366,6 +372,7 @@ const emit = defineEmits<{
     @open-command-palette="commandPaletteVisible = !commandPaletteVisible"
     @open-action-inbox="actionInboxVisible = true"
     @open-gateway="gatewayVisible = true"
+    @open-shortcuts="shortcutsVisible = true"
     @settings="emit('settings')"
   />
 
@@ -478,5 +485,10 @@ const emit = defineEmits<{
     @close="gatewayVisible = false"
     @status-change="gatewayStatus = $event"
     @launch-cli="(cliKind, status) => void launchCliThroughGateway(cliKind, status)"
+  />
+  <AppShortcutsModal
+    v-if="shortcutsOpened"
+    :visible="shortcutsVisible"
+    @close="shortcutsVisible = false"
   />
 </template>

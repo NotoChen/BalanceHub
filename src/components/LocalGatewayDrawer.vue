@@ -380,7 +380,7 @@ onBeforeUnmount(() => {
 <template>
   <a-drawer
     :visible="visible"
-    :width="680"
+    width="min(680px, 100vw)"
     :footer="false"
     class="gateway-drawer"
     @cancel="emit('close')"

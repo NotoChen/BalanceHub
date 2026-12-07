@@ -16,7 +16,8 @@ Agent 工作台相关条目描述当前仓库源码，操作步骤见 [Agent 工
 | 功能 | 定义 | 实现位置 | 说明 |
 | --- | --- | --- | --- |
 | 云端配置同步 | 通过 WebDAV、S3 兼容存储或 GitHub 仓库加密同步中转站、可移植偏好与共享 Skill、MCP、Hook。 | `crates/core/src/services/cloud_sync/`、`src/components/settings/SettingsCloudSyncSection.vue` | 按条目与文件增量同步，首次差异和冲突使用 diff 确认；[连接与恢复说明](webdav-sync.html)。 |
-| 无界面后端 | 把同一套界面部署为可用浏览器访问的服务端，不依赖桌面窗口。 | `crates/server/`、`src/api/transport.ts` | 通过 `POST /rpc` 与 `GET /events` 执行与桌面相同的命令，启动时注册 Agent 命令并按设置运行自动刷新、签到、测活与云端同步；数据目录由环境变量指定。[部署方式](server-deployment.html)。 |
+| 无界面后端 | 把同一套界面部署为可用浏览器访问的服务端，不依赖桌面窗口。 | `crates/server/`、`src/api/transport.ts` | 通过 `POST /rpc` 与 `GET /events` 执行与桌面相同的命令，启动时注册 Agent 与本地网关命令并按设置运行自动刷新、签到、测活与云端同步；数据目录由环境变量指定。[部署方式](server-deployment.html)。 |
+| 内置本地路由网关 | 本地多协议聚合路由、429/5xx 自动故障转移、双向流式协议互转与日预算护栏。 | `crates/gateway/`、`src/components/LocalGatewayDrawer.vue`、`src/components/gateway/` | 支持 OpenAI Chat / Responses、Anthropic Messages 与 `count_tokens`，提供粘性会话、加权轮询、单节点并发限流、JSONL 持久化报表、一键网关临时 CLI 启动及桌面/服务端同源管控；[使用说明](local-gateway.html)。 |
 | 中转站账号管理 | 把 NewAPI、Sub2API 和通用 OpenAI 兼容 API 集中到一个桌面面板中管理。 | `src/components/ProviderBoard.vue`、`src/components/ProviderCard.vue`、`src/components/ProviderEditorDrawer.vue`、`crates/core/src/services/provider_service/` | 卡片按账号或 API Key 口径显示余额：Key 卡展示该 Key 的可用额度、无限额度与同步时间，剩余额度与 OAuth 额度窗口共用 70% / 90% 告警分级；账号卡在站点报告订阅进度时，用每个窗口一条进度条（已用比例）替代钱包比例条。AnyRouter 按 NewAPI 方言兼容处理，不作为独立类型展示。 |
 | OAuth 账号 | 在独立卡片查看 Codex、Claude、Gemini CLI、Grok 的套餐、额度和动态模型。 | `crates/core/src/adapters/oauth/`、`crates/core/src/services/oauth_accounts/`、`crates/core/src/api/oauth.rs`、`src/components/oauth/` | 浏览器授权、单账号续期、文件预览与互通；桌面把授权页交给系统浏览器，浏览器版在同一浏览器的新标签页打开，服务端回环不到用户浏览器时把完整回调地址粘回来即可。浏览器版导入上传文件文本、导出直接下载授权 JSON，服务端不接收客户端文件路径。OAuth 授权续期在服务端以服务端自己的设备标识执行。[支持范围与使用方式](oauth-accounts.html)。 |
 | 认证方式管理 | 按协议保存账号密码、Cookie、访问令牌、Refresh Token、API Key 等认证信息。 | `src/stores/provider-types.ts`、`crates/core/src/models/`、`crates/core/src/adapters/` | NewAPI / Sub2API 默认账号密码；通用 API 只使用 API Key。 |
@@ -118,6 +119,7 @@ Vue 3 UI
 │   ├── index.html                    # 项目主页
 │   ├── getting-started.md            # 快速开始
 │   ├── provider-config.md            # 中转站配置说明
+│   ├── local-gateway.md              # 内置本地路由网关与跨协议互转说明
 │   ├── agent-workbench.md            # Agent 工作台与共享资产说明
 │   ├── liveness.md                   # Agent CLI 测活说明
 │   ├── release.md                    # 发布包和自动更新说明
@@ -137,6 +139,7 @@ Vue 3 UI
 │   ├── api/                          # Tauri invoke 封装
 │   ├── components/                   # 页面、抽屉、弹窗、卡片和设置组件
 │   │   ├── provider-card/            # 中转站卡片头部、主体、操作区和弹出菜单
+│   │   ├── gateway/                  # 本地路由网关总览、路由策略、统计报表与实时日志面板
 │   │   └── agent-workspace/          # Agent 卡片、全局资产、版本、路径与诊断入口
 │   ├── composables/                  # 前端状态编排和业务动作
 │   ├── stores/                       # Pinia store、类型和默认值
@@ -158,6 +161,13 @@ Vue 3 UI
 │   │       ├── host.rs               # 文件打开扩展点与桌面会话探测
 │   │       ├── state.rs              # 进程级服务注册表与访问身份
 │   │       └── services/             # agent_cli、agent_runtime、cli_sessions、temporary_cli、wsl、liveness
+│   ├── gateway/                      # balancehub-gateway：内置本地多协议路由、跨协议互转与自动故障转移网关
+│   │   └── src/
+│   │       ├── api.rs                # 桌面与服务端共享的网关命令真源
+│   │       ├── router.rs             # 路由组匹配、粘性会话、加权并发调度与智能推荐
+│   │       ├── server.rs             # Axum 代理服务、故障转移与日预算护栏
+│   │       ├── translate.rs          # OpenAI Chat ↔ Anthropic Messages 双向流式互转
+│   │       └── telemetry.rs          # 冷却表、粘性表、并发追踪与 JSONL 持久化报表
 │   └── server/                       # balancehub-server：无界面后端（axum，/rpc + /events）
 └── src-tauri/                        # Tauri / Rust 后端
     ├── tauri.conf.json               # 开发配置、窗口、安全策略和插件配置

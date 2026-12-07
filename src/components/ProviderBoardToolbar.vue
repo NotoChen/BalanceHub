@@ -42,9 +42,15 @@ const emit = defineEmits<{
 const filtersRef = ref<HTMLElement | null>(null);
 const filtered = computed(() => props.filter !== "all" || props.hasSearch);
 const visibleFilters = computed(() =>
-  providerFilters.filter((option) =>
-    option.value !== "pinned" || props.counts.pinned > 0 || props.filter === "pinned",
-  ),
+  providerFilters.filter((option) => {
+    if (option.value === "pinned") {
+      return props.counts.pinned > 0 || props.filter === "pinned";
+    }
+    if (option.value === "gateway") {
+      return props.counts.gateway > 0 || props.filter === "gateway";
+    }
+    return true;
+  }),
 );
 
 function reset() {

@@ -12,7 +12,7 @@ BalanceHub 有两种运行形态：
 - **桌面版**：安装包启动，带 Tauri 窗口，管理本机 Agent CLI、终端和浏览器登录。
 - **无界面后端**：`balancehub-server` 常驻运行，托管前端页面，用浏览器访问。额度刷新、签到、云端同步、OAuth / CPA 管理、站点浏览器登录以及 Agent 工作台都在服务端执行，后者只需要服务器上装了对应 CLI。
 
-两种形态共用 `balancehub-core` 与 `balancehub-agent` 的实现和同一份配置格式；差别只在需要桌面窗口的入口，由运行环境决定是否展示。
+两种形态共用 `balancehub-core`、`balancehub-agent` 与 `balancehub-gateway` 的实现和同一份配置格式（包括[内置本地路由网关](local-gateway.html)的启停、路由策略与实时报表）；差别只在需要桌面窗口的入口，由运行环境决定是否展示。
 
 ## 从发布包运行
 

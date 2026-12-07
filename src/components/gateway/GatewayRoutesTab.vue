@@ -535,6 +535,7 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
 
 .gateway-member-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
@@ -733,5 +734,16 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
 .gateway-save-bar {
   display: flex;
   justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+  .gateway-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .gateway-alias-row,
+  .gateway-preview-controls {
+    flex-wrap: wrap;
+  }
 }
 </style>

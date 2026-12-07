@@ -148,6 +148,7 @@ BalanceHub、[All API Hub](https://github.com/qixing-jk/all-api-hub) 和 [CC Swi
 BalanceHub 的定位更进一步:**面向真正在用 Agent CLI 打中转站的人,把"这个账号到底能不能用"和"立刻切进去用"连成一条线。** 它的差异化集中在:
 
 - **验证"能不能用",而非"通不通"** — 用本机 Codex CLI / Claude Code / Gemini CLI / Grok Build 发真实请求,测活时间线区分余额正常但 CLI 不可用、模型不可用与网络异常。
+- **内置本地路由网关** — 把所有中转站聚合为一个本机多协议入口（OpenAI / Responses / Anthropic），支持 429/5xx 自动故障转移、双向跨协议流式互转、Prompt-Cache 粘性会话、加权并发限流与 24h 日预算护栏，详见[内置本地路由网关](docs/local-gateway.md)。
 - **直接切进 CLI 干活** — 卡片内用当前 Key / Base URL / 模型 / 代理拉起终端;启动前预览完整命令,可读取并恢复该 Agent 的历史会话。
 - **Key 库 × Agent 独立绑定** — 多把 Key 集中管理、本地备注、当前调用 Key 切换;每个 Agent 默认配置可独立绑定不同的 Key。
 - **Agent 会话与项目** — 在主目录和已登记目录中检索对话与工具记录,按需读取原生正文定位命中、阅读长会话和查看文件 Diff;项目页按工作目录汇总跨 Agent 会话,用文件夹墙、紧凑列表或舞台浏览,并按颜色、备注和活动时间整理。

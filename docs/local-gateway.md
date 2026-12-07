@@ -1,0 +1,55 @@
+---
+layout: default
+title: 内置本地路由网关
+description: 使用 BalanceHub 内置的多协议本地路由网关实现自动故障转移、双向流式协议互转、Prompt-Cache 粘性会话与日消费预算护栏。
+page_class: document-page
+---
+
+# 内置本地路由网关
+
+BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub-gateway`），与桌面端和无界面服务端（`balancehub-server`）共用同一套配置与控制面。
+
+核心目标：**让 Claude Code、Codex CLI、OpenCode 等工具只需指向一个稳定的本地地址，即可自动享用所有已托管中转站的容灾切换、双向协议互转、Prompt Cache 粘性保持与实时成本监控。**
+
+## 快速启用与接入
+
+1. 点击顶栏「本地网关」状态药丸、按下快捷键 `Cmd/Ctrl + G`，或从系统托盘菜单选择「本地路由网关」。
+2. 点击右上角「启动网关」，默认监听 `http://127.0.0.1:18765` 并自动生成随机访问密钥（`bh-gw-...`）。
+3. 选择以下任一接入方式：
+   - **一键启动临时 CLI（推荐）**：在网关抽屉「总览与接入」页直接点击 `Claude Code`、`Codex CLI` 或 `OpenCode`（或在 `Cmd/Ctrl + K` 命令面板中搜索「以本地网关启动」）。BalanceHub 会自动注入临时环境变量与 `NoProxy` 规则并拉起终端，不改写本机原生配置文件。
+   - **环境变量手动接入**：复制「总览与接入」页提供的 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` 代码片段即可。
+
+## 支持的协议端点
+
+| 端点 | 兼容客户端 | 说明 |
+| --- | --- | --- |
+| `GET /health` | 探活脚本 | 返回网关运行状态与版本号 |
+| `GET /v1/models` | 全部 OpenAI / Anthropic 客户端 | 汇总全部已启用中转站可用模型及模型别名 |
+| `POST /v1/chat/completions` | OpenCode / OpenAI SDK | 支持流式 SSE、工具调用，以及转译为上游 Anthropic Messages |
+| `POST /v1/responses` | Codex CLI | 原生透传与流式 Token 统计 |
+| `POST /v1/messages` | Claude Code / Anthropic SDK | 支持流式 SSE、思考块、工具调用，以及转译为上游 OpenAI Chat |
+| `POST /v1/messages/count_tokens` | Claude Code | 优先透传原生 Anthropic 上游，跨协议或上游不支持时自动回退至确定性本地估算 |
+
+## 路由策略与高级能力
+
+- **路由组与模型匹配**：支持 `*`、`claude-*`、`*-mini` 与精确模型名匹配；支持「智能推荐路由组」按当前站点健康度与余额一键生成 `Claude 主力池`、`OpenAI / Codex 池` 与 `全模型性价比兜底池`。
+- **四种调度策略**：
+  - `优先级顺序`：严格按成员顺序优先，异常时顺延切换。
+  - `健康度优先`：综合测活状态、延迟与余额择优。
+  - `低成本优先`：依据已采集价目表优先低价健康节点。
+  - `轮询分摊`：支持单节点权重（`1–100`）实现平滑加权轮询。
+- **单站点多 API Key 精准绑定**：同一中转站拥有多把令牌时，可在路由组成员内独立指定具体 API Key。
+- **双向跨协议流式互转**：每个节点可独立选择 `同协议透传`、`转 OpenAI` 或 `转 Anthropic`，完整转换 `system/developer` 提示词、`tool_use ↔ tool_calls`、`thinking_delta ↔ reasoning_content` 与流式用量。
+- **Prompt-Cache 粘性会话**：自动识别请求头（`x-session-id` 等）、`prompt_cache_key`、`metadata.user_id` 或首轮会话指纹，在 TTL 窗口内将同一对话锁在同一健康节点以保住缓存命中率；节点一旦限流或异常立即解除粘性并无缝切换。
+- **单节点并发限流与指数退避冷却**：为每个节点设置最大在途并发数（流式连接全程占用，结束或断开自动释放），超限时自动溢出至下一健康节点；遇到 `429` / `5xx` / 网络超时自动冷却并按设置推送节流告警至已配置的通知渠道。
+- **24 小时滚动日消费预算护栏**：可设置 24 小时消费上限（USD），超限时支持 `仅告警提醒`（附带 `x-balancehub-budget-warning: 1` 响应头）或 `熔断拦截`（返回 `HTTP 429` 防止 Agent 死循环烧费）。
+
+## 观测、预演与持久化报表
+
+- **路由链路预演（Dry-Run）**：无需发出真实请求，即可查看模型别名解析、命中组、候选链路、跨协议标记、权重与实时并发状态。
+- **持久化统计报表**：请求记录以 JSONL 滚动落盘至数据目录（`gateway-requests.jsonl`，重启自动恢复），支持按 `24 小时 / 7 天 / 全部` 查看缓存命中率、粘性命中率、平均/P95 延迟、时序柱状图及按模型/中转站/路由组排行，并支持一键导出 CSV。
+- **主看板联动**：中转站卡片右上角展示「网关 / 冷却倒计时」微标，卡片右键菜单支持一键加入路由组，主看板提供「网关节点」快捷筛选。
+
+## 无界面服务端部署
+
+`balancehub-server` 启动时若配置中 `gateway.enabled = true`，会自动拉起同一网关服务；在浏览器打开服务端控制台即可使用全部启停、路由编辑、预演、实时日志流与统计报表能力。

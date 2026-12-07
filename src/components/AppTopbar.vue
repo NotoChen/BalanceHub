@@ -79,6 +79,7 @@ const emit = defineEmits<{
   openCommandPalette: [];
   openActionInbox: [];
   openGateway: [];
+  openShortcuts: [];
   startDrag: [event: MouseEvent];
   setSearchQuery: [value: string];
   setWorkspaceView: [value: AppWorkspaceView];
@@ -133,6 +134,15 @@ function handleGlobalShortcuts(event: KeyboardEvent) {
     ) {
       event.preventDefault();
       emit("setSearchQuery", "");
+    } else if (
+      event.key === "?" &&
+      !event.altKey &&
+      !isEditableElement(active) &&
+      !active?.closest(".arco-modal-wrapper, .arco-drawer-wrapper") &&
+      !hasOpenOverlay()
+    ) {
+      event.preventDefault();
+      emit("openShortcuts");
     }
     return;
   }

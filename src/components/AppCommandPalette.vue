@@ -44,6 +44,7 @@ export type CommandPaletteAction =
   | { type: "openAnnouncements" }
   | { type: "openActionInbox" }
   | { type: "openGateway" }
+  | { type: "openShortcuts" }
   | { type: "launchGatewayCli"; kind: AgentCliKind }
   | { type: "checkForUpdate" }
   | { type: "settings" };
@@ -188,6 +189,15 @@ const allEntries = computed<PaletteEntry[]>(() => {
       keywords: "settings preference 设置 偏好 代理 浏览器 终端",
       icon: "settings",
       action: { type: "settings" },
+    },
+    {
+      id: "action:shortcuts",
+      group: "快捷动作",
+      label: "查看全局快捷键速查",
+      subtitle: "按 ? 随时呼出全部键盘快捷键说明",
+      keywords: "shortcut hotkey keybinding help 快捷键 帮助 ?",
+      icon: "action",
+      action: { type: "openShortcuts" },
     },
     {
       id: "action:update",
