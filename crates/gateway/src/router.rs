@@ -138,7 +138,15 @@ fn provider_model_price_rank(provider: &Provider, model: &str) -> f64 {
 fn match_routing_group<'a>(
     config: &'a GatewayConfig,
     resolved_model: &str,
+    forced_group_id: Option<&str>,
 ) -> Option<&'a GatewayRoutingGroup> {
+    // 0. 若请求来自 `/g/{group_id}/v1/...` 分组专属端点，严格锁定该路由组。
+    if let Some(forced_id) = forced_group_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return config
+            .routing_groups
+            .iter()
+            .find(|g| g.enabled && g.id == forced_id && !g.members.is_empty());
+    }
     // 1. 优先匹配显式声明了模型规则的启用路由组（更具体的模式优先于通配 `*`）。
     let mut wildcard_match: Option<&GatewayRoutingGroup> = None;
     for group in &config.routing_groups {
@@ -202,6 +210,7 @@ pub fn preview_candidates(
         concurrency,
         &dummy_rr,
         None,
+        None,
     )
 }
 
@@ -213,10 +222,11 @@ pub fn select_candidates(
     concurrency: Option<&ConcurrencyTracker>,
     rr_counter: &AtomicU64,
     sticky_provider_id: Option<&str>,
+    forced_group_id: Option<&str>,
 ) -> RoutingPlan {
     let config = &data.settings.gateway;
     let resolved_model = resolve_model_alias(config, requested_model);
-    let matched_group = match_routing_group(config, &resolved_model);
+    let matched_group = match_routing_group(config, &resolved_model, forced_group_id);
 
     let pool = if let Some(group) = matched_group {
         let members = group

@@ -1254,3 +1254,190 @@ async fn gateway_translates_openai_responses_to_openai_chat_streaming_and_non_st
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_group_scoped_endpoint_embeddings_responses_auto_fallback_and_single_unblock() {
+    // 节点 A 仅实现 /v1/chat/completions 与 /v1/embeddings，不实现 /v1/responses（自动返回 404）
+    let chat_only_node = spawn_mock_upstream(
+        Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    Json(json!({
+                        "id": "cmpl_fb",
+                        "model": "gpt-4o",
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "auto-fallback-ok"},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 12}
+                    }))
+                }),
+            )
+            .route(
+                "/v1/embeddings",
+                post(|| async {
+                    Json(json!({
+                        "object": "list",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
+                        "model": "text-embedding-3-small",
+                        "usage": {"prompt_tokens": 8, "total_tokens": 8}
+                    }))
+                }),
+            ),
+    )
+    .await;
+
+    let special_node = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "id": "cmpl_special",
+                "model": "gpt-4o",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "from-special-group"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+            }))
+        }),
+    ))
+    .await;
+
+    let flakey_node = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async { (StatusCode::TOO_MANY_REQUESTS, "rate limited") }),
+    ))
+    .await;
+
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let data = AppData {
+        providers: vec![
+            make_provider("node-chat", "仅Chat站", &chat_only_node, "sk-1", 10.0),
+            make_provider("node-special", "专属组站", &special_node, "sk-2", 10.0),
+            make_provider("node-429", "限流站", &flakey_node, "sk-3", 10.0),
+        ],
+        settings: balancehub_core::models::AppSettings {
+            gateway: GatewayConfig {
+                enabled: true,
+                bind_host: "127.0.0.1".to_string(),
+                port: gw_port,
+                api_key: "bh-gw-stagea".to_string(),
+                default_group_id: Some("grp-default".to_string()),
+                routing_groups: vec![
+                    GatewayRoutingGroup {
+                        id: "grp-default".to_string(),
+                        name: "默认组".to_string(),
+                        enabled: true,
+                        strategy: GatewayRoutingStrategy::Priority,
+                        model_patterns: vec!["*".to_string()],
+                        members: vec![GatewayMember {
+                            provider_id: "node-chat".to_string(),
+                            upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+                            enabled: true,
+                            ..GatewayMember::default()
+                        }],
+                    },
+                    GatewayRoutingGroup {
+                        id: "grp-special".to_string(),
+                        name: "项目专属组".to_string(),
+                        enabled: true,
+                        strategy: GatewayRoutingStrategy::Priority,
+                        model_patterns: vec!["never-match-*".to_string()],
+                        members: vec![
+                            GatewayMember {
+                                provider_id: "node-429".to_string(),
+                                enabled: true,
+                                ..GatewayMember::default()
+                            },
+                            GatewayMember {
+                                provider_id: "node-special".to_string(),
+                                enabled: true,
+                                ..GatewayMember::default()
+                            },
+                        ],
+                    },
+                ],
+                model_aliases: Vec::new(),
+                failover: GatewayFailoverPolicy {
+                    notify_on_failover: false,
+                    ..GatewayFailoverPolicy::default()
+                },
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Passthrough 模式下 /v1/responses 遇到 404 自动降级转译至 /v1/chat/completions
+    let fb_resp = client
+        .post(format!("{}/v1/responses", status.base_url))
+        .header("authorization", "Bearer bh-gw-stagea")
+        .json(&json!({ "model": "gpt-4o", "input": "hello" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fb_resp.status(), StatusCode::OK);
+    assert_eq!(
+        fb_resp
+            .headers()
+            .get("x-balancehub-fallback-chat")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let fb_json: Value = fb_resp.json().await.unwrap();
+    assert_eq!(fb_json["output_text"], "auto-fallback-ok");
+
+    // 2. /v1/embeddings 透传与用量采集
+    let emb_resp = client
+        .post(format!("{}/v1/embeddings", status.base_url))
+        .header("authorization", "Bearer bh-gw-stagea")
+        .json(&json!({ "model": "text-embedding-3-small", "input": "balancehub" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(emb_resp.status(), StatusCode::OK);
+    let emb_json: Value = emb_resp.json().await.unwrap();
+    assert_eq!(emb_json["data"][0]["embedding"][0], 0.1);
+
+    // 3. /g/{group_id}/v1/chat/completions 严格锁定 grp-special（先触发 node-429 冷却再切到 node-special）
+    let grp_resp = client
+        .post(format!(
+            "{}/g/grp-special/v1/chat/completions",
+            status.base_url
+        ))
+        .header("authorization", "Bearer bh-gw-stagea")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(grp_resp.status(), StatusCode::OK);
+    assert_eq!(
+        grp_resp
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-special")
+    );
+
+    // 4. 验证单节点解封 clear_provider_cooldown
+    assert_eq!(manager.status().active_cooldowns.len(), 1);
+    assert_eq!(manager.status().active_cooldowns[0].provider_id, "node-429");
+    manager.clear_provider_cooldown("node-429");
+    assert!(manager.status().active_cooldowns.is_empty());
+
+    manager.stop().await;
+}

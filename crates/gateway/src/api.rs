@@ -23,6 +23,7 @@ pub const COMMANDS: &[&str] = &[
     "clear_gateway_logs",
     "get_gateway_analytics",
     "clear_gateway_cooldowns",
+    "clear_gateway_provider_cooldown",
     "preview_gateway_route",
     "probe_gateway_health",
     "recommend_gateway_groups",
@@ -151,6 +152,14 @@ pub fn clear_cooldowns(manager: &GatewayManager) -> Result<GatewayStatus, String
     Ok(manager.status())
 }
 
+pub fn clear_provider_cooldown(
+    manager: &GatewayManager,
+    provider_id: &str,
+) -> Result<GatewayStatus, String> {
+    manager.clear_provider_cooldown(provider_id);
+    Ok(manager.status())
+}
+
 pub fn preview_route(
     manager: &GatewayManager,
     model: &str,
@@ -190,6 +199,10 @@ pub async fn dispatch(command: &str, args: Value) -> Result<Value, String> {
             to_value(get_analytics(mgr, window_hours)?).map_err(|e| e.to_string())
         }
         "clear_gateway_cooldowns" => to_value(clear_cooldowns(mgr)?).map_err(|e| e.to_string()),
+        "clear_gateway_provider_cooldown" => {
+            let provider_id: String = arg(&args, "providerId")?;
+            to_value(clear_provider_cooldown(mgr, &provider_id)?).map_err(|e| e.to_string())
+        }
         "preview_gateway_route" => {
             let model: String = arg(&args, "model")?;
             let protocol: Option<String> = opt_arg(&args, "protocol")?;

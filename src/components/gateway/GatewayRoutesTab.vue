@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Compass,
+  Copy,
   Plus,
   Sparkles,
   Trash2,
@@ -28,6 +29,7 @@ import {
 const props = defineProps<{
   draft: GatewayConfig;
   providers: Provider[];
+  endpointBase: string;
   saving: boolean;
   recommending: boolean;
   previewLoading: boolean;
@@ -37,6 +39,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   save: [];
   recommendGroups: [];
+  copy: [text: string, label: string];
   previewRoute: [model: string, protocol: "anthropicMessages" | "openaiChat" | "openaiResponses"];
 }>();
 
@@ -167,6 +170,15 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
               {{ opt.label }}
             </a-option>
           </a-select>
+          <a-button
+            size="mini"
+            type="text"
+            :title="`复制分组专属入口地址：${endpointBase}/g/${group.id}`"
+            @click="emit('copy', `${endpointBase}/g/${group.id}`, `路由组「${group.name || group.id}」专属地址`)"
+          >
+            <template #icon><Copy :size="12" /></template>
+            专属地址
+          </a-button>
           <a-button size="mini" type="text" status="danger" @click="removeRoutingGroup(groupIdx)">
             <template #icon><Trash2 :size="13" /></template>
           </a-button>

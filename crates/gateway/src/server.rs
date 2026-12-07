@@ -1,6 +1,6 @@
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -64,10 +64,33 @@ pub fn build_router(state: GatewayAppState) -> Router {
         .route("/v1/models", get(list_models))
         .route("/v1/chat/completions", post(handle_openai_chat))
         .route("/v1/responses", post(handle_openai_responses))
+        .route("/v1/embeddings", post(handle_openai_embeddings))
         .route("/v1/messages", post(handle_anthropic_messages))
         .route(
             "/v1/messages/count_tokens",
             post(handle_anthropic_count_tokens),
+        )
+        // 分组专属虚拟入口：允许不同项目或 CLI 直接锁定某个路由组，无需改写模型名。
+        .route("/g/{group_id}/v1/models", get(list_models))
+        .route(
+            "/g/{group_id}/v1/chat/completions",
+            post(handle_group_openai_chat),
+        )
+        .route(
+            "/g/{group_id}/v1/responses",
+            post(handle_group_openai_responses),
+        )
+        .route(
+            "/g/{group_id}/v1/embeddings",
+            post(handle_group_openai_embeddings),
+        )
+        .route(
+            "/g/{group_id}/v1/messages",
+            post(handle_group_anthropic_messages),
+        )
+        .route(
+            "/g/{group_id}/v1/messages/count_tokens",
+            post(handle_group_anthropic_count_tokens),
         )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
@@ -161,7 +184,23 @@ async fn handle_openai_chat(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    forward_inference(state, headers, body, GatewayProtocol::OpenAiChat).await
+    forward_inference(state, headers, body, GatewayProtocol::OpenAiChat, None).await
+}
+
+async fn handle_group_openai_chat(
+    State(state): State<GatewayAppState>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(
+        state,
+        headers,
+        body,
+        GatewayProtocol::OpenAiChat,
+        Some(group_id),
+    )
+    .await
 }
 
 async fn handle_openai_responses(
@@ -169,7 +208,54 @@ async fn handle_openai_responses(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    forward_inference(state, headers, body, GatewayProtocol::OpenAiResponses).await
+    forward_inference(state, headers, body, GatewayProtocol::OpenAiResponses, None).await
+}
+
+async fn handle_group_openai_responses(
+    State(state): State<GatewayAppState>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(
+        state,
+        headers,
+        body,
+        GatewayProtocol::OpenAiResponses,
+        Some(group_id),
+    )
+    .await
+}
+
+async fn handle_openai_embeddings(
+    State(state): State<GatewayAppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(
+        state,
+        headers,
+        body,
+        GatewayProtocol::OpenAiEmbeddings,
+        None,
+    )
+    .await
+}
+
+async fn handle_group_openai_embeddings(
+    State(state): State<GatewayAppState>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(
+        state,
+        headers,
+        body,
+        GatewayProtocol::OpenAiEmbeddings,
+        Some(group_id),
+    )
+    .await
 }
 
 async fn handle_anthropic_messages(
@@ -177,7 +263,30 @@ async fn handle_anthropic_messages(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    forward_inference(state, headers, body, GatewayProtocol::AnthropicMessages).await
+    forward_inference(
+        state,
+        headers,
+        body,
+        GatewayProtocol::AnthropicMessages,
+        None,
+    )
+    .await
+}
+
+async fn handle_group_anthropic_messages(
+    State(state): State<GatewayAppState>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(
+        state,
+        headers,
+        body,
+        GatewayProtocol::AnthropicMessages,
+        Some(group_id),
+    )
+    .await
 }
 
 /// 兼容 Claude Code 的 `/v1/messages/count_tokens`：优先透传至原生 Anthropic 节点，
@@ -186,6 +295,24 @@ async fn handle_anthropic_count_tokens(
     State(state): State<GatewayAppState>,
     incoming_headers: HeaderMap,
     body: Bytes,
+) -> Response {
+    forward_anthropic_count_tokens(state, incoming_headers, body, None).await
+}
+
+async fn handle_group_anthropic_count_tokens(
+    State(state): State<GatewayAppState>,
+    Path(group_id): Path<String>,
+    incoming_headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_anthropic_count_tokens(state, incoming_headers, body, Some(group_id)).await
+}
+
+async fn forward_anthropic_count_tokens(
+    state: GatewayAppState,
+    incoming_headers: HeaderMap,
+    body: Bytes,
+    forced_group_id: Option<String>,
 ) -> Response {
     let data = state
         .core
@@ -213,6 +340,7 @@ async fn handle_anthropic_count_tokens(
         Some(&state.concurrency),
         &state.rr_counter,
         None,
+        forced_group_id.as_deref(),
     );
 
     for candidate in plan.candidates.iter().take(2) {
@@ -442,6 +570,7 @@ async fn forward_inference(
     incoming_headers: HeaderMap,
     body: Bytes,
     protocol: GatewayProtocol,
+    forced_group_id: Option<String>,
 ) -> Response {
     let started = Instant::now();
     let timestamp_ms = unix_millis() as i64;
@@ -570,6 +699,7 @@ async fn forward_inference(
         Some(&state.concurrency),
         &state.rr_counter,
         sticky_provider_id.as_deref(),
+        forced_group_id.as_deref(),
     );
 
     if plan.candidates.is_empty() {
@@ -654,7 +784,7 @@ async fn forward_inference(
             }
         };
 
-        let translation = match (protocol, candidate.upstream_protocol) {
+        let mut translation = match (protocol, candidate.upstream_protocol) {
             (GatewayProtocol::AnthropicMessages, GatewayUpstreamProtocol::OpenAiChat) => {
                 TranslationDirection::AnthropicToOpenAi
             }
@@ -666,8 +796,8 @@ async fn forward_inference(
             }
             _ => TranslationDirection::None,
         };
-        let is_translated = translation != TranslationDirection::None;
-        let effective_protocol = match translation {
+        let mut is_translated = translation != TranslationDirection::None;
+        let mut effective_protocol = match translation {
             TranslationDirection::AnthropicToOpenAi
             | TranslationDirection::ResponsesToOpenAiChat => GatewayProtocol::OpenAiChat,
             TranslationDirection::OpenAiToAnthropic => GatewayProtocol::AnthropicMessages,
@@ -716,7 +846,7 @@ async fn forward_inference(
             }
         };
 
-        let response = match client
+        let mut response = match client
             .post(&url)
             .headers(upstream_headers)
             .body(payload)
@@ -740,7 +870,42 @@ async fn forward_inference(
             }
         };
 
-        let status_u16 = response.status().as_u16();
+        let mut status_u16 = response.status().as_u16();
+        let mut auto_fallback_chat = false;
+
+        // 当 Codex / OpenAI Responses 透传请求遇到上游未实现（404/405/501）时，
+        // 自动在同一节点降级转译至 /v1/chat/completions，实现真正零配置兼容。
+        if protocol == GatewayProtocol::OpenAiResponses
+            && translation == TranslationDirection::None
+            && matches!(status_u16, 404 | 405 | 501)
+        {
+            if let Ok(fallback_payload) =
+                translate_responses_to_chat_request(&body, &candidate.target_model)
+            {
+                let fallback_url =
+                    resolve_upstream_url(&provider.identity.base_url, GatewayProtocol::OpenAiChat);
+                let fallback_headers = build_upstream_headers(
+                    &incoming_headers,
+                    GatewayProtocol::OpenAiChat,
+                    &api_key,
+                );
+                if let Ok(fb_resp) = client
+                    .post(&fallback_url)
+                    .headers(fallback_headers)
+                    .body(fallback_payload)
+                    .send()
+                    .await
+                {
+                    response = fb_resp;
+                    status_u16 = response.status().as_u16();
+                    translation = TranslationDirection::ResponsesToOpenAiChat;
+                    is_translated = true;
+                    effective_protocol = GatewayProtocol::OpenAiChat;
+                    auto_fallback_chat = true;
+                }
+            }
+        }
+
         let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY);
         let content_type = response
             .headers()
@@ -817,6 +982,10 @@ async fn forward_inference(
                 },
             );
             builder = builder.header("x-balancehub-translated", HeaderValue::from_static("1"));
+            if auto_fallback_chat {
+                builder =
+                    builder.header("x-balancehub-fallback-chat", HeaderValue::from_static("1"));
+            }
         } else if let Some(ct) = content_type {
             builder = builder.header("content-type", ct);
         }

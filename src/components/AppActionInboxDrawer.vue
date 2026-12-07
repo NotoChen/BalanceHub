@@ -14,6 +14,8 @@ import {
 import type { AgentCliDescriptor, AgentCliKind, GatewayCooldownInfo, Provider } from "../stores/providers";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
 import { useAgentLifecycleStore } from "../stores/agent-lifecycle";
+import { useGatewayStore } from "../stores/gateway";
+import { useSettingsStore } from "../stores/settings";
 import {
   providerCardErrorLabel,
   providerCardStatusTone,
@@ -47,6 +49,19 @@ const emit = defineEmits<{
 
 const cliStore = useCliRuntimeStore();
 const lifecycleStore = useAgentLifecycleStore();
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
+
+const gatewayBudgetAlert = computed(() => {
+  const st = gatewayStore.status;
+  const limit = settingsStore.settings.gateway?.failover?.dailyBudgetUsd;
+  if (!st?.budgetExceeded || !limit || limit <= 0) return null;
+  return {
+    spent: st.todayCostUsd ?? 0,
+    limit,
+    blocking: settingsStore.settings.gateway?.failover?.budgetAction === "block",
+  };
+});
 
 function boundAgentsForProvider(providerId: string): AgentCliKind[] {
   const kinds = new Set<AgentCliKind>();
@@ -122,7 +137,8 @@ const totalCount = computed(
     + pendingCheckInProviders.value.length
     + exhaustedProviders.value.length
     + updatableAgents.value.length
-    + (props.gatewayCooldowns?.length ?? 0),
+    + (props.gatewayCooldowns?.length ?? 0)
+    + (gatewayBudgetAlert.value ? 1 : 0),
 );
 
 function runAndMaybeClose(fn: () => void, shouldClose = false) {
@@ -304,24 +320,60 @@ function runAndMaybeClose(fn: () => void, shouldClose = false) {
             </li>
           </ul>
         </section>
-        <!-- 5. 本地网关冷却中的节点 -->
+        <!-- 5. 本地网关日预算超限 -->
+        <section v-if="gatewayBudgetAlert" class="action-inbox-section">
+          <header class="action-inbox-section-head">
+            <span class="action-inbox-section-title is-error">
+              <Radio :size="15" aria-hidden="true" />
+              本地网关日预算已超限
+            </span>
+            <a-button
+              size="mini"
+              type="outline"
+              status="danger"
+              @click="runAndMaybeClose(() => gatewayStore.openDrawer('routing'), true)"
+            >调整预算</a-button>
+          </header>
+          <ul class="action-inbox-list">
+            <li class="action-inbox-item is-compact">
+              <div class="action-inbox-item-main">
+                <strong>24h 消费 ${{ gatewayBudgetAlert.spent.toFixed(4) }} / 上限 ${{ gatewayBudgetAlert.limit.toFixed(2) }}</strong>
+                <p class="action-inbox-item-sub is-error">
+                  {{ gatewayBudgetAlert.blocking ? "当前处于 429 熔断拦截状态，新请求将被拒绝" : "当前为仅告警模式，请求仍继续放行" }}
+                </p>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <!-- 6. 本地网关冷却中的节点 -->
         <section v-if="gatewayCooldowns?.length" class="action-inbox-section">
           <header class="action-inbox-section-head">
             <span class="action-inbox-section-title is-warn">
               <Radio :size="15" aria-hidden="true" />
               本地网关冷却节点
             </span>
-            <a-button
-              size="mini"
-              type="outline"
-              @click="runAndMaybeClose(() => emit('openGateway'), true)"
-            >打开网关</a-button>
+            <div class="action-inbox-section-extra">
+              <a-button size="mini" type="text" @click="void gatewayStore.clearAllCooldowns()">
+                全部解封
+              </a-button>
+              <a-button
+                size="mini"
+                type="outline"
+                @click="runAndMaybeClose(() => emit('openGateway'), true)"
+              >打开网关</a-button>
+            </div>
           </header>
           <ul class="action-inbox-list">
             <li v-for="item in gatewayCooldowns" :key="item.providerId" class="action-inbox-item is-compact">
               <div class="action-inbox-item-main">
                 <strong>{{ item.providerName }}</strong>
                 <p class="action-inbox-item-sub">{{ item.reason }} · 剩余冷却 {{ item.remainingSecs }}s</p>
+              </div>
+              <div class="action-inbox-item-actions">
+                <a-button size="mini" type="text" @click="void gatewayStore.clearProviderCooldown(item.providerId)">
+                  解封
+                </a-button>
               </div>
             </li>
           </ul>

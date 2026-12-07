@@ -40,6 +40,7 @@ const emit = defineEmits<{
   resetKey: [];
   probeHealth: [];
   clearCooldowns: [];
+  clearProviderCooldown: [providerId: string];
   launchCli: [cliKind: AgentCliKind];
 }>();
 
@@ -229,7 +230,12 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
             <strong>{{ item.providerName }}</strong>
             <span>{{ item.reason }}</span>
           </div>
-          <span class="gateway-cooldown-ttl">剩余 {{ item.remainingSecs }}s</span>
+          <div class="gateway-cooldown-actions">
+            <span class="gateway-cooldown-ttl">剩余 {{ item.remainingSecs }}s</span>
+            <a-button size="mini" type="text" @click="emit('clearProviderCooldown', item.providerId)">
+              解封
+            </a-button>
+          </div>
         </div>
       </div>
     </div>
@@ -555,6 +561,12 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
   font-weight: 600;
   color: #d97706 !important;
   font-variant-numeric: tabular-nums;
+}
+
+.gateway-cooldown-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .gateway-snippet-block {

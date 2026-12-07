@@ -10,6 +10,7 @@ use serde_json::Value;
 pub enum GatewayProtocol {
     OpenAiChat,
     OpenAiResponses,
+    OpenAiEmbeddings,
     AnthropicMessages,
 }
 
@@ -18,6 +19,7 @@ impl GatewayProtocol {
         match self {
             Self::OpenAiChat => "openaiChat",
             Self::OpenAiResponses => "openaiResponses",
+            Self::OpenAiEmbeddings => "openaiEmbeddings",
             Self::AnthropicMessages => "anthropicMessages",
         }
     }
@@ -26,6 +28,7 @@ impl GatewayProtocol {
         match self {
             Self::OpenAiChat => "/v1/chat/completions",
             Self::OpenAiResponses => "/v1/responses",
+            Self::OpenAiEmbeddings => "/v1/embeddings",
             Self::AnthropicMessages => "/v1/messages",
         }
     }
@@ -121,7 +124,9 @@ pub fn build_upstream_headers(
                 }
             }
         }
-        GatewayProtocol::OpenAiChat | GatewayProtocol::OpenAiResponses => {
+        GatewayProtocol::OpenAiChat
+        | GatewayProtocol::OpenAiResponses
+        | GatewayProtocol::OpenAiEmbeddings => {
             if let Ok(value) = HeaderValue::from_str(&format!("Bearer {api_key}")) {
                 headers.insert(AUTHORIZATION, value);
             }

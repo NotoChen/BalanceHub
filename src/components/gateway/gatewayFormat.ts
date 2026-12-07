@@ -67,7 +67,8 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
 
 export function protocolLabel(protocol: string): string {
   if (protocol === "anthropic_messages" || protocol === "anthropicMessages") return "Anthropic";
-  if (protocol === "openai_responses") return "Responses";
+  if (protocol === "openai_responses" || protocol === "openaiResponses") return "Responses";
+  if (protocol === "openai_embeddings" || protocol === "openaiEmbeddings") return "Embeddings";
   return "OpenAI";
 }
 

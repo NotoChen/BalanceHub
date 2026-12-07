@@ -52,6 +52,10 @@ export function clearGatewayCooldowns(): Promise<GatewayStatus> {
   return invoke<GatewayStatus>("clear_gateway_cooldowns");
 }
 
+export function clearGatewayProviderCooldown(providerId: string): Promise<GatewayStatus> {
+  return invoke<GatewayStatus>("clear_gateway_provider_cooldown", { providerId });
+}
+
 export function previewGatewayRoute(
   model: string,
   protocol = "anthropicMessages",

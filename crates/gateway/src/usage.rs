@@ -31,7 +31,9 @@ impl ExtractedUsage {
 /// 从非流式 JSON 响应体或单条 SSE JSON 事件中提取 Token 用量。
 pub fn extract_usage_from_value(protocol: GatewayProtocol, value: &Value) -> ExtractedUsage {
     match protocol {
-        GatewayProtocol::OpenAiChat => extract_openai_chat_usage(value),
+        GatewayProtocol::OpenAiChat | GatewayProtocol::OpenAiEmbeddings => {
+            extract_openai_chat_usage(value)
+        }
         GatewayProtocol::OpenAiResponses => extract_openai_responses_usage(value),
         GatewayProtocol::AnthropicMessages => extract_anthropic_usage(value),
     }

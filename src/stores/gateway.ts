@@ -7,7 +7,13 @@ import type {
   Provider,
 } from "./provider-types";
 import { useSettingsStore } from "./settings";
-import { getGatewayStatus, isGatewayAvailable, saveGatewayConfig } from "../api/gateway";
+import {
+  clearGatewayCooldowns,
+  clearGatewayProviderCooldown,
+  getGatewayStatus,
+  isGatewayAvailable,
+  saveGatewayConfig,
+} from "../api/gateway";
 import { cloneGatewayConfig } from "../components/gateway/gatewayFormat";
 import { providerCardTitle } from "../utils/provider-display";
 
@@ -110,6 +116,26 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
   }
 
+  async function clearAllCooldowns(): Promise<void> {
+    try {
+      const next = await clearGatewayCooldowns();
+      status.value = next;
+      Message.success("已清除全部冷却节点与粘性绑定");
+    } catch (err) {
+      Message.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function clearProviderCooldown(providerId: string): Promise<void> {
+    try {
+      const next = await clearGatewayProviderCooldown(providerId);
+      status.value = next;
+      Message.success("已立即解除该节点冷却");
+    } catch (err) {
+      Message.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   return {
     status,
     drawerVisible,
@@ -121,5 +147,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     providerGroupNames,
     providerCooldown,
     addProviderToDefaultGroup,
+    clearAllCooldowns,
+    clearProviderCooldown,
   };
 });

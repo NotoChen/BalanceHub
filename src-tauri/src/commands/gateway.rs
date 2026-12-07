@@ -81,6 +81,14 @@ pub(crate) async fn clear_gateway_cooldowns(
 }
 
 #[tauri::command]
+pub(crate) async fn clear_gateway_provider_cooldown(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<GatewayStatus, String> {
+    balancehub_gateway::api::clear_provider_cooldown(&state.gateway, &provider_id)
+}
+
+#[tauri::command]
 pub(crate) async fn preview_gateway_route(
     state: State<'_, AppState>,
     model: String,

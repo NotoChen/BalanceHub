@@ -22,6 +22,7 @@ import { useSettingsStore } from "../stores/settings";
 import {
   clearGatewayCooldowns,
   clearGatewayLogs,
+  clearGatewayProviderCooldown,
   getGatewayAnalytics,
   getGatewayStatus,
   isGatewayAvailable,
@@ -222,6 +223,21 @@ async function clearCooldowns() {
     status.value = next;
     emit("statusChange", next);
     Message.success("已清除全部冷却节点与粘性绑定");
+  } catch (err) {
+    Message.error(err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function clearSingleCooldown(providerId: string) {
+  try {
+    const next = await withTimeout(
+      clearGatewayProviderCooldown(providerId),
+      8_000,
+      "解除节点冷却超时",
+    );
+    status.value = next;
+    emit("statusChange", next);
+    Message.success("已立即解除该节点冷却");
   } catch (err) {
     Message.error(err instanceof Error ? err.message : String(err));
   }
@@ -469,6 +485,7 @@ onBeforeUnmount(() => {
         @reset-key="resetKey"
         @probe-health="runHealthProbe"
         @clear-cooldowns="clearCooldowns"
+        @clear-provider-cooldown="clearSingleCooldown"
         @launch-cli="handleLaunchCli"
       />
 
@@ -476,12 +493,14 @@ onBeforeUnmount(() => {
         v-else-if="activeTab === 'routing'"
         :draft="draft"
         :providers="providers"
+        :endpoint-base="endpointBase"
         :saving="saving"
         :recommending="recommending"
         :preview-loading="previewLoading"
         :route-preview="routePreview"
         @save="saveConfig"
         @recommend-groups="runRecommendGroups"
+        @copy="copy"
         @preview-route="runRoutePreview"
       />
 

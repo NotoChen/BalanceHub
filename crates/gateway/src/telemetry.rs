@@ -73,6 +73,11 @@ impl CooldownStore {
         guard.clear();
     }
 
+    pub fn clear_provider(&self, provider_id: &str) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(provider_id);
+    }
+
     pub fn snapshot(&self, provider_names: &HashMap<String, String>) -> Vec<GatewayCooldownInfo> {
         let now = unix_millis() as i64;
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());

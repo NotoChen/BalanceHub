@@ -247,6 +247,10 @@ impl GatewayManager {
         self.sticky_sessions.clear_all();
     }
 
+    pub fn clear_provider_cooldown(&self, provider_id: &str) {
+        self.cooldowns.clear_provider(provider_id);
+    }
+
     pub fn core(&self) -> &Arc<CoreState> {
         &self.core
     }

@@ -88,6 +88,7 @@ pub(crate) fn run() {
             clear_gateway_logs,
             get_gateway_analytics,
             clear_gateway_cooldowns,
+            clear_gateway_provider_cooldown,
             preview_gateway_route,
             probe_gateway_health,
             recommend_gateway_groups,

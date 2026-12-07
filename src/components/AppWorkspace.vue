@@ -166,6 +166,9 @@ const inboxAttentionCount = computed(() => {
   if (gatewayStatus.value?.activeCooldowns?.length) {
     total += gatewayStatus.value.activeCooldowns.length;
   }
+  if (gatewayStatus.value?.budgetExceeded) {
+    total += 1;
+  }
   return total;
 });
 const dashboard = ref<{ refresh: () => unknown } | null>(null);
