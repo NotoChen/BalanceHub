@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
 import { Message } from "@arco-design/web-vue";
+import { Radio } from "@lucide/vue";
 import {
   IconCalendar,
   IconCloud,
@@ -13,6 +14,7 @@ import AccountQuotaBar from "./oauth/AccountQuotaBar.vue";
 import AgentCliIcon from "./AgentCliIcon.vue";
 import { PROVIDER_CREDENTIALS_CONTEXT } from "../composables/useProviderCredentials";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
+import { useGatewayStore } from "../stores/gateway";
 import type {
   AgentCliKind,
   AppSettings,
@@ -392,6 +394,29 @@ function run(action: (provider: Provider) => void) {
   if (props.provider) action(props.provider);
 }
 
+const gatewayStore = useGatewayStore();
+const gatewayGroups = computed(() =>
+  props.provider ? gatewayStore.providerGroupNames(props.provider.identity.id) : [],
+);
+const gatewayCooldown = computed(() =>
+  props.provider ? gatewayStore.providerCooldown(props.provider.identity.id) : null,
+);
+
+function openGatewayRouting() {
+  emit("update:visible", false);
+  gatewayStore.openDrawer("routing");
+}
+
+async function addCurrentToGateway() {
+  if (!props.provider) return;
+  await gatewayStore.addProviderToDefaultGroup(props.provider);
+}
+
+async function clearCurrentGatewayCooldown() {
+  if (!props.provider) return;
+  await gatewayStore.clearProviderCooldown(props.provider.identity.id);
+}
+
 function runWithModel(
   action: (provider: Provider, kind: AgentCliKind, model: string) => void,
   kind: AgentCliKind,
@@ -429,6 +454,14 @@ function runWithModel(
           <span class="provider-detail-protocol">{{ provider.protocolLabel }}</span>
           <span class="provider-detail-protocol">{{ providerAuthModeDescription(provider) }}</span>
           <span v-if="accountLabel" class="provider-detail-account">{{ accountLabel }}</span>
+          <span
+            v-if="gatewayGroups.length > 0"
+            class="provider-detail-gateway-pill"
+            :title="`已纳入本地网关路由组：${gatewayGroups.join('、')}`"
+          >
+            <Radio :size="11" aria-hidden="true" />
+            本地网关 · {{ gatewayGroups.join(" / ") }}
+          </span>
         </div>
         <p class="provider-detail-endpoint" :title="provider.identity.baseUrl">
           {{ provider.identity.baseUrl }}
@@ -467,6 +500,22 @@ function runWithModel(
             size="small"
             @click="run((item) => emit('launchTemporaryCli', item))"
           >启动临时 CLI</a-button>
+          <a-button
+            v-if="provider.runtime.enabled && gatewayGroups.length === 0"
+            size="small"
+            @click="void addCurrentToGateway()"
+          >
+            <template #icon><Radio :size="13" /></template>
+            加入本地网关
+          </a-button>
+          <a-button
+            v-else-if="gatewayGroups.length > 0"
+            size="small"
+            @click="openGatewayRouting"
+          >
+            <template #icon><Radio :size="13" /></template>
+            管理网关路由
+          </a-button>
         </div>
       </header>
 
@@ -474,12 +523,20 @@ function runWithModel(
         <header class="provider-detail-section-head">
           <h3>当前状态</h3>
         </header>
-        <div v-if="statusTitle || cooldownNote.text" class="provider-detail-notices">
+        <div v-if="statusTitle || cooldownNote.text || gatewayCooldown" class="provider-detail-notices">
           <div v-if="statusTitle" class="provider-detail-callout is-error provider-detail-callout-row">
             <span>{{ statusTitle }}</span>
             <a-button size="mini" type="text" class="provider-detail-copy-diag" @click="copyDiagnostics">
               <template #icon><IconCopy /></template>
               复制诊断
+            </a-button>
+          </div>
+          <div v-if="gatewayCooldown" class="provider-detail-callout is-warning provider-detail-callout-row">
+            <span>
+              <strong>本地网关限流冷却中</strong>（剩余 {{ gatewayCooldown.remainingSecs }}s · {{ gatewayCooldown.reason }}）
+            </span>
+            <a-button size="mini" type="text" @click="void clearCurrentGatewayCooldown()">
+              立即解封
             </a-button>
           </div>
           <p v-if="cooldownNote.text" class="provider-detail-callout is-warning" :title="cooldownNote.title">

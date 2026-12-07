@@ -15,6 +15,7 @@ const SettingsTerminalSection = defineAsyncComponent(() => import("./settings/Se
 import type { SettingsSaveState } from "../composables/useSettingsController";
 import { supportsCommand } from "../composables/useHostCapabilities";
 import { isWebHost } from "../api/transport.ts";
+import { useGatewayStore } from "../stores/gateway";
 import type { AppSettings } from "../stores/providers";
 import type { NotificationSendResult } from "../api/app";
 import "../styles/modules/surfaces/nav-rail.css";
@@ -74,8 +75,8 @@ const sections = [
   {
     id: "network",
     title: "网络与代理",
-    description: "代理策略、直连地址与请求超时。",
-    keywords: "网络代理 代理策略 代理地址 proxy HTTP HTTPS SOCKS5 自定义 直连 不走代理 白名单 bypass 跟随系统 请求超时 timeout",
+    description: "代理策略、直连地址、超时与本地路由网关。",
+    keywords: "网络代理 代理策略 代理地址 proxy HTTP HTTPS SOCKS5 自定义 直连 不走代理 白名单 bypass 跟随系统 请求超时 timeout 本地网关 路由网关 gateway 故障转移 RPM 端口 预算",
   },
   {
     id: "accounts",
@@ -135,6 +136,12 @@ const visibleSections = computed(() =>
     ? matchedSections.value
     : availableSections.value.filter((section) => section.id === activeSection.value),
 );
+
+const gatewayStore = useGatewayStore();
+function openGatewayFromSettings() {
+  emit("update:visible", false);
+  gatewayStore.openDrawer("overview");
+}
 
 function activate(sectionId: (typeof sections)[number]["id"]) {
   activeSection.value = sectionId;
@@ -270,7 +277,11 @@ function saveStateLabel(state: SettingsSaveState) {
                   @test-notification="emit('test-notification')"
                 />
                 <SettingsTerminalSection v-else-if="section.id === 'terminal' && sectionLoaded('terminal')" :settings="settings" />
-                <SettingsNetworkSection v-else-if="section.id === 'network' && sectionLoaded('network')" :settings="settings" />
+                <SettingsNetworkSection
+                  v-else-if="section.id === 'network' && sectionLoaded('network')"
+                  :settings="settings"
+                  @open-gateway="openGatewayFromSettings"
+                />
                 <SettingsAccountsSection v-else-if="section.id === 'accounts' && sectionLoaded('accounts')" />
                 <SettingsDataSection
                   v-else-if="section.id === 'data' && sectionLoaded('data')"

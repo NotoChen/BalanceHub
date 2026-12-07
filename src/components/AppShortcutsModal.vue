@@ -31,7 +31,7 @@ const sections = [
       { keys: [mod, "1"], label: "切换到中转站主看板" },
       { keys: [mod, "2"], label: "切换到 Agent 工作台" },
       { keys: [mod, "F"], label: "聚焦顶部搜索框" },
-      { keys: ["Esc"], label: "清空当前搜索或关闭弹出面板" },
+      { keys: ["Esc"], label: "清空搜索、退出多选模式或关闭弹出面板" },
     ],
   },
   {

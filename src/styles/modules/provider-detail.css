@@ -35,6 +35,19 @@
   color: var(--surface-ink);
 }
 
+.provider-detail-gateway-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #10b981 32%, var(--surface-line));
+  background: color-mix(in srgb, #10b981 10%, transparent);
+  color: #10b981;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .provider-detail-endpoint {
   margin: 0;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);

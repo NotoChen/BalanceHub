@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 import { storeToRefs } from "pinia";
-import { CheckSquare, Pin, Radio, RefreshCw, SearchX, ServerPlus, X } from "@lucide/vue";
+import { CalendarCheck, CheckSquare, Pin, Power, Radio, RefreshCw, SearchX, ServerPlus, X } from "@lucide/vue";
+import { providerCheckedInToday, supportsCheckIn } from "../utils/provider-actions";
 import ProviderCard from "./ProviderCard.vue";
 import ProviderCardContextMenu from "./ProviderCardContextMenu.vue";
 import ProviderBoardToolbar from "./ProviderBoardToolbar.vue";
@@ -247,6 +248,24 @@ const selectedBatchRefreshableIds = computed(() =>
     .map((provider) => provider.identity.id),
 );
 
+const selectedBatchCheckInProviders = computed(() =>
+  selectedBatchProviders.value.filter(
+    (provider) =>
+      provider.runtime.enabled
+      && supportsCheckIn(provider)
+      && !providerCheckedInToday(provider)
+      && !props.checkingInProviderIds.includes(provider.identity.id),
+  ),
+);
+
+const selectedBatchDisabledProviders = computed(() =>
+  selectedBatchProviders.value.filter((provider) => !provider.runtime.enabled),
+);
+
+const selectedBatchEnabledProviders = computed(() =>
+  selectedBatchProviders.value.filter((provider) => provider.runtime.enabled),
+);
+
 function selectAllVisibleBatch() {
   const next = new Set(selectedBatchIds.value);
   for (const provider of visibleBoardProviders.value) {
@@ -279,6 +298,21 @@ async function batchAddToGateway() {
 function handleBatchRefresh() {
   if (selectedBatchRefreshableIds.value.length === 0) return;
   emit("refreshSelected", selectedBatchRefreshableIds.value);
+}
+
+function handleBatchCheckIn() {
+  for (const provider of selectedBatchCheckInProviders.value) {
+    emit("checkIn", provider);
+  }
+}
+
+function handleBatchToggleEnabled() {
+  const targets = selectedBatchDisabledProviders.value.length > 0
+    ? selectedBatchDisabledProviders.value
+    : selectedBatchEnabledProviders.value;
+  for (const provider of targets) {
+    emit("toggle", provider);
+  }
 }
 
 function clearFilters() {
@@ -602,6 +636,15 @@ function providerSwitchingCliKind(provider: Provider) {
           批量刷新 ({{ selectedBatchRefreshableIds.length }})
         </button>
         <button
+          v-if="selectedBatchCheckInProviders.length > 0"
+          type="button"
+          class="provider-batch-btn"
+          @click="handleBatchCheckIn"
+        >
+          <CalendarCheck :size="13" aria-hidden="true" />
+          批量签到 ({{ selectedBatchCheckInProviders.length }})
+        </button>
+        <button
           type="button"
           class="provider-batch-btn is-gateway"
           :disabled="selectedBatchRefreshableIds.length === 0"
@@ -618,6 +661,15 @@ function providerSwitchingCliKind(provider: Provider) {
         >
           <Pin :size="13" aria-hidden="true" />
           批量置顶
+        </button>
+        <button
+          type="button"
+          class="provider-batch-btn"
+          :disabled="selectedBatchProviders.length === 0"
+          @click="handleBatchToggleEnabled"
+        >
+          <Power :size="13" aria-hidden="true" />
+          {{ selectedBatchDisabledProviders.length > 0 ? `批量启用 (${selectedBatchDisabledProviders.length})` : `批量停用 (${selectedBatchEnabledProviders.length})` }}
         </button>
         <button type="button" class="provider-batch-close" title="退出批量模式 (Esc)" @click="toggleBatchMode">
           <X :size="14" aria-hidden="true" />
