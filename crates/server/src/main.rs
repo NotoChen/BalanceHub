@@ -87,7 +87,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist");
             repository.is_dir().then_some(repository)
         });
-    api::serve(addr, server_host.clone(), web_dir).await?;
+    let serve_result = api::serve(addr, server_host.clone(), web_dir).await;
+    gateway.stop().await;
+    serve_result?;
     Ok(())
 }
 

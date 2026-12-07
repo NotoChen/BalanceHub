@@ -1661,6 +1661,7 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
     let model_json: Value = model_ok.json().await.unwrap();
     assert_eq!(model_json["id"], "gpt-4o");
     assert_eq!(model_json["object"], "model");
+    assert!(model_json["created"].as_i64().unwrap_or(0) > 0);
 
     let model_missing = client
         .get(format!("{}/v1/models/unknown-model-xyz", status.base_url))
@@ -1669,6 +1670,31 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
         .await
         .unwrap();
     assert_eq!(model_missing.status(), StatusCode::NOT_FOUND);
+
+    // 5. OPTIONS CORS 预检无需鉴权即返回 204 及完整放行头，兼容浏览器端 AI 客户端
+    let cors_resp = client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{}/v1/chat/completions", status.base_url),
+        )
+        .header("origin", "http://localhost:3000")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cors_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        cors_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://localhost:3000")
+    );
+    assert!(cors_resp
+        .headers()
+        .get("access-control-expose-headers")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .contains("x-balancehub-provider-id"));
 
     manager.stop().await;
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { Radio } from "@lucide/vue";
 import {
   IconBarChart,
   IconFire,
@@ -13,6 +14,7 @@ import type {
   ProviderUsageOverview,
   ProviderUsageSummary,
 } from "../stores/providers";
+import { useGatewayStore } from "../stores/gateway";
 import { useUsageTrendChart } from "../composables/useUsageTrendChart";
 import { formatNumberCompact, formatQuotaValue, providerDisplayLabel, providerQuotaWindowRows } from "../utils/provider-display";
 import { quotaResetLabel } from "../utils/oauth-display";
@@ -72,6 +74,26 @@ const periodModel = computed({
   get: () => props.period,
   set: (value: UsagePeriod) => emit("update:period", value),
 });
+
+const gatewayStore = useGatewayStore();
+const gatewaySummary = computed(() => {
+  if (props.provider) return null;
+  const st = gatewayStore.status;
+  if (!st || (!st.running && st.totalRequests === 0)) return null;
+  return {
+    running: st.running,
+    totalRequests: st.totalRequests,
+    failoverRequests: st.failoverRequests,
+    todayCostUsd: st.todayCostUsd ?? 0,
+    totalCostUsd: st.totalCostUsd,
+    budgetExceeded: Boolean(st.budgetExceeded),
+  };
+});
+
+function openGatewayAnalytics() {
+  emit("update:visible", false);
+  gatewayStore.openDrawer("analytics");
+}
 
 /// 订阅制中转站的额度在周期窗口里，趋势面板说清最近一次额度重置，
 /// 读者才不会把“本月已用”当成钱包扣费。
@@ -198,6 +220,26 @@ function formatRate(value: number) {
       <div v-if="subscriptionNote" class="usage-subscription-note">
         <span>订阅额度 · {{ subscriptionNote.label }}</span>
         <span v-if="subscriptionNote.detail">{{ subscriptionNote.detail }}</span>
+      </div>
+      <div
+        v-if="gatewaySummary"
+        class="usage-gateway-strip"
+        :class="{ 'is-budget-alert': gatewaySummary.budgetExceeded }"
+      >
+        <div class="usage-gateway-strip-copy">
+          <Radio :size="13" aria-hidden="true" />
+          <strong>本地路由网关</strong>
+          <span>
+            累计 {{ formatNumberCompact(gatewaySummary.totalRequests, 0) }} 次转发
+            <template v-if="gatewaySummary.failoverRequests > 0">
+              · 自动容灾切换 {{ gatewaySummary.failoverRequests }} 次
+            </template>
+            · 近 24h 估算 ${{ gatewaySummary.todayCostUsd.toFixed(2) }}
+          </span>
+        </div>
+        <a-button size="mini" type="text" @click="openGatewayAnalytics">
+          查看网关统计
+        </a-button>
       </div>
       <a-alert v-if="error" type="error" show-icon>
         <div class="panel-load-error"><span>{{ error }}{{ summary || overview ? '；当前保留上次读取的结果' : '' }}</span><a-button size="small" @click="emit('refresh')">重试</a-button></div>

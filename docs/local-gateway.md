@@ -26,7 +26,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 | `GET /health` | 探活脚本 | 返回网关运行状态与版本号 |
 | `GET /v1/models` | 全部 OpenAI / Anthropic 客户端 | 汇总全部已启用中转站可用模型及模型别名 |
 | `GET /v1/models/{id}` | OpenAI SDK / 探活客户端 | 查询单个模型或别名是否存在于网关目录或路由组规则中 |
-| `POST /v1/chat/completions` | OpenCode / OpenAI SDK | 支持流式 SSE、工具调用，以及转译为上游 Anthropic Messages |
+| `POST /v1/chat/completions` | OpenCode / OpenAI SDK / 浏览器客户端 | 支持流式 SSE（自动补齐 `stream_options.include_usage` 采集用量）、CORS 预检、工具调用，以及转译为上游 Anthropic Messages |
 | `POST /v1/responses` | Codex CLI | 原生透传与流式 Token 统计；当上游未实现该接口（返回 `404/405/501`）或节点显式设为「转 OpenAI」时，自动跨协议转译为 `/v1/chat/completions`（含工具调用与流式 SSE），零配置开箱即用 |
 | `POST /v1/embeddings` | RAG / Cursor / OpenAI SDK | 透传向量生成请求、故障转移与 Token 统计 |
 | `POST /v1/messages` | Claude Code / Anthropic SDK | 支持流式 SSE、思考块、工具调用，以及转译为上游 OpenAI Chat |

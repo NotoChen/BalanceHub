@@ -145,21 +145,52 @@ pub fn build_upstream_headers(
     headers
 }
 
-/// 当路由别名或成员覆写了模型名时，无损替换请求体里的 `model` 字段。
-pub fn rewrite_request_model(body: &[u8], original_model: &str, target_model: &str) -> Vec<u8> {
-    if original_model == target_model || target_model.trim().is_empty() {
+/// 为同协议透传请求准备最终请求体：
+/// 1. 当路由别名或成员覆写了模型名时，无损替换 `model` 字段；
+/// 2. 当为流式 OpenAI Chat 请求且调用方未显式关闭 `stream_options.include_usage` 时，
+///    自动补齐 `include_usage: true`，确保用量统计与 24h 预算护栏能够采集流式 Token。
+pub fn prepare_passthrough_body(
+    body: &[u8],
+    protocol: GatewayProtocol,
+    original_model: &str,
+    target_model: &str,
+    is_stream: bool,
+) -> Vec<u8> {
+    let need_model_rewrite = original_model != target_model && !target_model.trim().is_empty();
+    let need_usage_opt = protocol == GatewayProtocol::OpenAiChat && is_stream;
+    if !need_model_rewrite && !need_usage_opt {
         return body.to_vec();
     }
     let Ok(mut json) = serde_json::from_slice::<Value>(body) else {
         return body.to_vec();
     };
-    if let Some(map) = json.as_object_mut() {
+    let Some(map) = json.as_object_mut() else {
+        return body.to_vec();
+    };
+    let mut mutated = false;
+    if need_model_rewrite {
         map.insert("model".to_string(), Value::String(target_model.to_string()));
-        if let Ok(encoded) = serde_json::to_vec(&json) {
-            return encoded;
+        mutated = true;
+    }
+    if need_usage_opt {
+        match map.get_mut("stream_options") {
+            Some(Value::Object(opts)) if !opts.contains_key("include_usage") => {
+                opts.insert("include_usage".to_string(), Value::Bool(true));
+                mutated = true;
+            }
+            None => {
+                let mut opts = serde_json::Map::new();
+                opts.insert("include_usage".to_string(), Value::Bool(true));
+                map.insert("stream_options".to_string(), Value::Object(opts));
+                mutated = true;
+            }
+            _ => {}
         }
     }
-    body.to_vec()
+    if !mutated {
+        return body.to_vec();
+    }
+    serde_json::to_vec(&json).unwrap_or_else(|_| body.to_vec())
 }
 
 pub fn should_failover_status(status: u16) -> bool {
@@ -190,5 +221,32 @@ mod tests {
             ),
             "https://relay.example.com/v1/responses"
         );
+    }
+
+    #[test]
+    fn passthrough_body_injects_stream_usage_and_rewrites_model_safely() {
+        let raw = br#"{"model":"alias-gpt","stream":true,"messages":[]}"#;
+        let out = prepare_passthrough_body(
+            raw,
+            GatewayProtocol::OpenAiChat,
+            "alias-gpt",
+            "gpt-4o",
+            true,
+        );
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["model"], "gpt-4o");
+        assert_eq!(parsed["stream_options"]["include_usage"], true);
+
+        let explicit_false =
+            br#"{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":false}}"#;
+        let kept = prepare_passthrough_body(
+            explicit_false,
+            GatewayProtocol::OpenAiChat,
+            "gpt-4o",
+            "gpt-4o",
+            true,
+        );
+        let kept_val: Value = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept_val["stream_options"]["include_usage"], false);
     }
 }

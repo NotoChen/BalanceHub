@@ -48,6 +48,36 @@
   font-weight: 600;
 }
 
+.usage-gateway-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-card);
+  font-size: 12px;
+}
+
+.usage-gateway-strip.is-budget-alert {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--glass-border));
+  background: color-mix(in srgb, #ef4444 8%, var(--glass-card));
+}
+
+.usage-gateway-strip-copy {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--surface-muted);
+}
+
+.usage-gateway-strip-copy strong {
+  color: var(--surface-ink);
+  font-weight: 600;
+}
+
 .usage-summary-cards {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

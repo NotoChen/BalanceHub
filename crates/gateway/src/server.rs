@@ -1,7 +1,8 @@
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -34,8 +35,8 @@ use crate::{
         ChatToResponsesSseTranslator,
     },
     upstream::{
-        build_upstream_client, build_upstream_headers, resolve_upstream_api_key,
-        resolve_upstream_url, rewrite_request_model, should_failover_status, GatewayProtocol,
+        build_upstream_client, build_upstream_headers, prepare_passthrough_body,
+        resolve_upstream_api_key, resolve_upstream_url, should_failover_status, GatewayProtocol,
     },
     usage::{estimate_cost_usd, extract_usage_from_value, SseUsageTracker},
 };
@@ -98,7 +99,51 @@ pub fn build_router(state: GatewayAppState) -> Router {
             post(handle_group_anthropic_count_tokens),
         )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .layer(middleware::from_fn(cors_middleware))
         .with_state(state)
+}
+
+const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
+const CORS_ALLOW_HEADERS: &str = "authorization, x-api-key, content-type, anthropic-version, anthropic-beta, x-session-id, openai-beta, x-stainless-os, x-stainless-lang, x-stainless-runtime, x-stainless-runtime-version, x-stainless-package-version, x-stainless-arch, x-stainless-retry-count, x-stainless-timeout";
+const CORS_EXPOSE_HEADERS: &str = "x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-failovers, x-balancehub-budget-warning";
+
+async fn cors_middleware(req: Request, next: Next) -> Response {
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.trim().is_empty())
+        .and_then(|v| HeaderValue::from_str(v).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("*"));
+
+    let mut resp = if req.method() == Method::OPTIONS {
+        Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::NO_CONTENT.into_response())
+    } else {
+        next.run(req).await
+    };
+
+    let headers = resp.headers_mut();
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static(CORS_ALLOW_METHODS),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(CORS_ALLOW_HEADERS),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static(CORS_EXPOSE_HEADERS),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("86400"),
+    );
+    resp
 }
 
 async fn health() -> impl IntoResponse {
@@ -207,6 +252,7 @@ async fn list_models_impl(
             json!({
                 "id": id,
                 "object": "model",
+                "created": 1700000000,
                 "owned_by": "balancehub-gateway",
             })
         })
@@ -273,6 +319,7 @@ async fn get_model_impl(
         Json(json!({
             "id": trimmed,
             "object": "model",
+            "created": 1700000000,
             "owned_by": "balancehub-gateway",
         }))
         .into_response()
@@ -488,7 +535,13 @@ async fn forward_anthropic_count_tokens(
             GatewayProtocol::AnthropicMessages,
             &api_key,
         );
-        let payload = rewrite_request_model(&body, &requested_model, &candidate.target_model);
+        let payload = prepare_passthrough_body(
+            &body,
+            GatewayProtocol::AnthropicMessages,
+            &requested_model,
+            &candidate.target_model,
+            false,
+        );
 
         if let Ok(resp) = client
             .post(&url)
@@ -975,9 +1028,13 @@ async fn forward_inference(
                     }
                 }
             }
-            TranslationDirection::None => {
-                rewrite_request_model(&body, &requested_model, &candidate.target_model)
-            }
+            TranslationDirection::None => prepare_passthrough_body(
+                &body,
+                protocol,
+                &requested_model,
+                &candidate.target_model,
+                is_stream,
+            ),
         };
 
         let mut response = match client
