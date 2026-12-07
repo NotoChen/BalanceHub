@@ -7,6 +7,7 @@ import type {
 } from "../stores/agent-configuration-types";
 import { agentConfigurationErrorDiagnostics, agentConfigurationErrorMessage } from "../utils/agent-configuration-display";
 import { withTimeout } from "../utils/promise-timeout";
+import { useNowClock } from "./useNowClock";
 
 import type { AgentMcpEditorDraft } from "./useAgentMcpEditor";
 import type { AgentSettingsEditorDraft } from "./useAgentSettingsEditor";
@@ -34,17 +35,16 @@ export function useAgentConfigurationEditor() {
   const context = shallowRef<AgentConfigurationTaskContext | null>(null);
   const pendingEdit = shallowRef<PendingEdit | null>(null);
   const currentLoader = shallowRef<EditLoader | null>(null);
-  const now = ref(Date.now());
   let requestId = 0;
   let draftRevision = 0;
   let planRequest = 0;
   let disposed = false;
   let draftKey = "";
-  let expiryTimer: ReturnType<typeof globalThis.setInterval> | null = null;
   let releaseSources: (() => void) | null = null;
   let loadController: AbortController | null = null;
   function releaseSourceHold() { releaseSources?.(); releaseSources = null; }
   const submitted = computed(() => Boolean(edit.value && tasks.ownsEdit(edit.value.editId)));
+  const now = useNowClock(() => visible.value && !submitted.value && Boolean(edit.value || plan.value));
   /// The accepted save follows the same edit, so its per-file progress can be
   /// shown in the panel that started it instead of only in the task center.
   const operation = computed(() =>
@@ -76,17 +76,6 @@ export function useAgentConfigurationEditor() {
   const canPrepare = computed(() => visible.value && hasDraft.value && Boolean(edit.value?.documents.some((document) => !document.readOnlyReason)) && !submitted.value && !pendingEdit.value && !loading.value && !preparing.value && !editExpired.value && !Object.values(settingsDrafts.value).some((draft) => draft.validation));
   const canConfirm = computed(() => visible.value && planVisible.value && Boolean(plan.value) && !submitted.value && !pendingEdit.value && !planExpired.value && !editExpired.value && !loading.value && !preparing.value);
 
-  function startClock() {
-    now.value = Date.now();
-    if (expiryTimer === null) {
-      expiryTimer = globalThis.setInterval(() => {
-        now.value = Date.now();
-        const done = (!edit.value || editExpired.value) && (!plan.value || planExpired.value);
-        if (done) stopClock();
-      }, 1000);
-    }
-  }
-  function stopClock() { if (expiryTimer !== null) globalThis.clearInterval(expiryTimer); expiryTimer = null; }
   function discard(editId: string) {
     if (!tasks.ownsEdit(editId)) void withTimeout(discardAgentConfigurationEdit(editId), 10_000, "关闭编辑超时").catch(() => {});
   }
@@ -123,7 +112,6 @@ export function useAgentConfigurationEditor() {
     applyVisible.value = false;
     plan.value = null;
     pendingEdit.value = null;
-    stopClock();
     releaseSourceHold();
     // Keep unconfirmed changes in memory, including failed or pending saves, with their original revision.
     if (!hasDraft.value) clearEdit();
@@ -165,7 +153,7 @@ export function useAgentConfigurationEditor() {
       settingsDrafts.value = {};
       textDrafts.value = Object.fromEntries(result.documents.map((document) => [document.sourceId, document.text]));
       draftRevision += 1;
-      startClock();
+      now.value = Date.now();
       if (previousEditId && previousEditId !== result.editId) discard(previousEditId);
       return true;
     } catch (failure) {
@@ -188,7 +176,7 @@ export function useAgentConfigurationEditor() {
     // A draft whose save was already handed to the store has nothing left to
     // edit; reopening it shows that save's progress again.
     applyVisible.value = submitted.value;
-    startClock();
+    now.value = Date.now();
   }
   function resumeDraft(key: string) {
     if (!hasDraft.value || draftKey !== key) return false;
@@ -294,7 +282,6 @@ export function useAgentConfigurationEditor() {
     planVisible.value = false;
     applyVisible.value = true;
     preparing.value = false;
-    stopClock();
     releaseSourceHold();
     void tasks.submit(current.editId);
   }

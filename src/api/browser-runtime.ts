@@ -23,6 +23,7 @@ export interface BrowserRuntimeStatus {
   installed: boolean;
   browser: BrowserInfo | null;
   systemBrowsers: BrowserInfo[];
+  remoteBrowsers?: BrowserInfo[];
   selection: BrowserSelection;
   runtimeReady: boolean;
   expectedVersion: string;

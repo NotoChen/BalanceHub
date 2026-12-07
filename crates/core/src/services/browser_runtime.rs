@@ -53,6 +53,9 @@ pub struct BrowserRuntimeStatus {
     pub installed: bool,
     pub browser: Option<BrowserInfo>,
     pub system_browsers: Vec<BrowserInfo>,
+    /// 本机自动探测到已开启 `--remote-debugging-port` 的运行中浏览器。
+    #[serde(default)]
+    pub remote_browsers: Vec<BrowserInfo>,
     pub selection: BrowserSelection,
     pub runtime_ready: bool,
     pub expected_version: String,
@@ -173,6 +176,21 @@ pub fn status(force: bool) -> Result<BrowserRuntimeStatus, String> {
         BrowserSelection::System { path } => detection::inspect(path).ok(),
         BrowserSelection::Remote { endpoint } => selection::remote_browser(endpoint).ok(),
     };
+    let remote_browsers = detection::remote_browsers(match &selection {
+        BrowserSelection::Remote { endpoint } => Some(endpoint.as_str()),
+        _ => None,
+    });
+    if let (Some(current), BrowserSelection::Remote { endpoint }) = (&mut browser, &selection) {
+        if let Some(live) = remote_browsers
+            .iter()
+            .find(|item| item.cdp_endpoint.as_deref() == Some(endpoint.as_str()))
+        {
+            current.name = live.name.clone();
+            if current.version.is_none() {
+                current.version = live.version.clone();
+            }
+        }
+    }
     if let Some(browser) = browser
         .as_ref()
         .filter(|browser| !browser.managed && browser.cdp_endpoint.is_none())
@@ -228,6 +246,7 @@ pub fn status(force: bool) -> Result<BrowserRuntimeStatus, String> {
         installed: installed.is_some(),
         browser,
         system_browsers,
+        remote_browsers,
         selection,
         runtime_ready,
         expected_version: manifest::manifest().version.clone(),
@@ -638,6 +657,7 @@ mod tests {
             installed: true,
             browser: None,
             system_browsers: Vec::new(),
+            remote_browsers: Vec::new(),
             selection: BrowserSelection::Managed,
             runtime_ready: true,
             expected_version: "test".to_string(),

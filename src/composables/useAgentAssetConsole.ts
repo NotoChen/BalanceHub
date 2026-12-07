@@ -18,6 +18,7 @@ import { agentAssetOperationPhaseLabels } from "../utils/agent-asset-labels";
 import { withTimeout } from "../utils/promise-timeout";
 import { cancelAgentCatalogRead } from "../api/agent-catalog";
 import { useAgentCatalogStore } from "../stores/agent-catalog";
+import { useNowClock } from "./useNowClock";
 
 export type AgentAssetDetailTarget = "asset" | "source";
 export type AgentAssetPreviewState = "idle" | "loading" | "ready" | "error";
@@ -54,7 +55,7 @@ export function useAgentAssetConsole(options: {
   const planningAssetId = ref<string | null>(null);
   const actionBusy = ref<Record<string, boolean>>({});
   const actionErrors = ref<Record<string, string | null>>({});
-  const now = ref(Date.now());
+  const now = useNowClock(() => Boolean(pendingPlan.value));
   let generation = 0;
   let detailGeneration = 0;
   let planRequestId = 0;
@@ -68,7 +69,6 @@ export function useAgentAssetConsole(options: {
   let planIntent: { id: string; action: AgentAssetActionKind } | null = null;
   const actionRequests = new Map<string, number>();
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-  let expirationTimer: ReturnType<typeof setInterval> | null = null;
   let disposed = false;
 
   const workspaceKey = computed(() => agentEnvironmentKey(options.workspace.value));
@@ -224,14 +224,6 @@ export function useAgentAssetConsole(options: {
       if (plan.assetId !== id || plan.action !== requestedAction) throw new Error("返回的计划与所选资源或操作不一致，请重新预览");
       pendingPlan.value = plan;
       now.value = Date.now();
-      if (expirationTimer !== null) globalThis.clearInterval(expirationTimer);
-      expirationTimer = globalThis.setInterval(() => {
-        now.value = Date.now();
-        if (planExpired.value && expirationTimer !== null) {
-          globalThis.clearInterval(expirationTimer);
-          expirationTimer = null;
-        }
-      }, 1000);
     } catch (error) {
       if (!disposed && request === planRequestId && workspace === options.workspace.value) {
         cancelPlanRead();
@@ -250,8 +242,6 @@ export function useAgentAssetConsole(options: {
     planError.value = "";
     planningAssetId.value = null;
     planIntent = null;
-    if (expirationTimer !== null) globalThis.clearInterval(expirationTimer);
-    expirationTimer = null;
   }
   function retryPlan() {
     const intent = planIntent;
@@ -328,8 +318,6 @@ export function useAgentAssetConsole(options: {
     if (planVisible.value && !planningAssetId.value) {
       pendingPlan.value = null;
       planError.value = "目录已更新，请重新预览当前操作";
-      if (expirationTimer !== null) globalThis.clearInterval(expirationTimer);
-      expirationTimer = null;
     }
     if (previewState.value === "ready") {
       previewState.value = "error";

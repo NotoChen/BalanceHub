@@ -5,6 +5,7 @@ import { useAgentCatalogStore } from "../stores/agent-catalog";
 import { agentEnvironmentErrorMessage } from "../stores/agent-environment";
 import { cancelAgentCatalogRead } from "../api/agent-catalog";
 import { agentAssetScopeLabels } from "../utils/agent-asset-labels";
+import { useNowClock } from "./useNowClock";
 
 export interface AgentCatalogTargetChoice {
   id: string; label: string; agentKind: AgentCliKind; detail: string; available: boolean; reason: string;
@@ -30,7 +31,7 @@ export function useAgentCatalogPlan(options: {
   const preparing = ref(false);
   const error = ref("");
   const revision = ref(0);
-  const now = ref(Date.now());
+  const now = useNowClock(() => Boolean(preview.value?.token));
   let catalogRevision = "";
   let planWorkspace: string | undefined;
   let request = 0;
@@ -40,7 +41,6 @@ export function useAgentCatalogPlan(options: {
     if (activeRead) void cancelAgentCatalogRead(activeRead).catch(() => {});
     activeRead = null;
   }
-  let timer: ReturnType<typeof globalThis.setInterval> | null = null;
   const expired = computed(() => Boolean(preview.value?.token && (!Number.isFinite(Date.parse(preview.value.expiresAt)) || Date.parse(preview.value.expiresAt) <= now.value)));
   const canConfirm = computed(() => Boolean(preview.value?.token && preview.value.planId && !preparing.value && !expired.value
     && selected.value.length && preview.value.targets.length === selected.value.length && preview.value.targets.every((target) => target.available && selected.value.includes(target.targetId))));
@@ -61,8 +61,6 @@ export function useAgentCatalogPlan(options: {
     preview.value = null;
     preparing.value = false;
     error.value = "";
-    if (timer !== null) globalThis.clearInterval(timer);
-    timer = null;
   }
   function close() {
     clearPreview(); visible.value = false; source.value = null;
@@ -126,16 +124,6 @@ export function useAgentCatalogPlan(options: {
         catalogRevision = catalog.revision;
       }
       now.value = Date.now();
-      if (timer !== null) globalThis.clearInterval(timer);
-      timer = result.token
-        ? globalThis.setInterval(() => {
-            now.value = Date.now();
-            if (expired.value && timer !== null) {
-              globalThis.clearInterval(timer);
-              timer = null;
-            }
-          }, 1_000)
-        : null;
       return result;
     } catch (failure) {
       if (!disposed && current === request) { cancelRead(); error.value = agentEnvironmentErrorMessage(failure); }

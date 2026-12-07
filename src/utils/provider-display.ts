@@ -102,6 +102,17 @@ export function providerCardScopeNoun(provider: Provider): string {
   return providerScopeNoun(provider.identity.protocol);
 }
 
+const AUTH_REPAIR_ERROR_PATTERN =
+  /401|403|unauthoriz|forbidden|cookie|session|token|jwt|auth|cloudflare|turnstile|cf_clearance|人机|验证|防护|登录|会话|凭据|令牌|密码|过期|失效|无权/i;
+
+/** 判断卡片当前异常是否属于认证/Cookie/令牌/防护问题，以便展示一键修复认证入口。 */
+export function providerNeedsAuthRepair(provider: Provider): boolean {
+  if (!provider.runtime.enabled || provider.actions.oauthAccount) return false;
+  if (provider.runtime.status !== "error" && provider.runtime.status !== "warning") return false;
+  const message = provider.runtime.errorMessage?.trim() ?? "";
+  return Boolean(message && AUTH_REPAIR_ERROR_PATTERN.test(message));
+}
+
 /** 卡片与筛选共用的状态；签到、探测等临时进度由卡片单独显示。 */
 export function providerCardStatusTone(provider: Provider): Exclude<ProviderCardTone, "syncing"> {
   if (!provider.runtime.enabled) return "disabled";

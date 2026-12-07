@@ -1,4 +1,7 @@
-use super::{browser_name, detect_engine_near_executable, registry_executable, DetectedEngine};
+use super::{
+    browser_name, detect_engine_near_executable, registry_executable,
+    resolve_windows_wrapper_executable, DetectedEngine,
+};
 use crate::platform::windows_registry::{RegistryKey, RegistryRoot};
 use std::path::PathBuf;
 use windows_sys::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
@@ -42,6 +45,7 @@ pub(super) fn candidates() -> Vec<(String, PathBuf)> {
                 else {
                     continue;
                 };
+                let path = resolve_windows_wrapper_executable(&path);
                 // launcher.exe / browser.exe 等通用文件名必须确认确实是 Chromium 内核再纳入。
                 let engine = detect_engine_near_executable(&path);
                 let known = browser_name(&path);
@@ -80,6 +84,7 @@ pub(super) fn candidates() -> Vec<(String, PathBuf)> {
                     else {
                         continue;
                     };
+                    let path = resolve_windows_wrapper_executable(&path);
                     let engine = detect_engine_near_executable(&path);
                     let known = browser_name(&path);
                     let is_chromium = matches!(

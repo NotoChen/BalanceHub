@@ -19,6 +19,35 @@ export const providerSortOptions = [
 export type ProviderSortMode = (typeof providerSortOptions)[number]["value"];
 
 const SORT_STORAGE_KEY = "balancehub.provider-sort-mode";
+const PINNED_STORAGE_KEY = "balancehub.pinned-providers";
+
+export function loadPinnedProviderIds(): string[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(PINNED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function savePinnedProviderIds(ids: Iterable<string>): void {
+  try {
+    const unique = Array.from(new Set(Array.from(ids).filter((id) => typeof id === "string" && id.trim().length > 0)));
+    globalThis.localStorage?.setItem(PINNED_STORAGE_KEY, JSON.stringify(unique));
+  } catch {
+    // 忽略存储受限环境
+  }
+}
+
+export function togglePinnedProviderId(ids: ReadonlySet<string>, providerId: string): Set<string> {
+  const next = new Set(ids);
+  if (next.has(providerId)) next.delete(providerId);
+  else next.add(providerId);
+  return next;
+}
 
 export function loadProviderSortMode(): ProviderSortMode {
   try {
@@ -67,15 +96,25 @@ function statusPriority(provider: Provider): number {
 
 /**
  * 按选定维度排序中转站列表。
- * `manual` 原样保留用户拖拽顺序；其他排序统一把停用站点沉底，并保持稳定次序。
+ * `pinnedIds` 中的置顶站点始终排在分组顶部；`manual` 原样保留用户拖拽顺序；
+ * 其他排序统一把停用站点沉底，并保持稳定次序。
  */
 export function sortProviders(
   providers: readonly Provider[],
   mode: ProviderSortMode,
+  pinnedIds?: ReadonlySet<string>,
 ): Provider[] {
-  if (mode === "manual") return [...providers];
+  const hasPins = Boolean(pinnedIds && pinnedIds.size > 0);
+  if (mode === "manual" && !hasPins) return [...providers];
   const indexed = providers.map((provider, index) => ({ provider, index }));
   indexed.sort((left, right) => {
+    if (hasPins) {
+      const leftPinned = pinnedIds!.has(left.provider.identity.id) ? 0 : 1;
+      const rightPinned = pinnedIds!.has(right.provider.identity.id) ? 0 : 1;
+      if (leftPinned !== rightPinned) return leftPinned - rightPinned;
+    }
+    if (mode === "manual") return left.index - right.index;
+
     const leftEnabled = left.provider.runtime.enabled ? 0 : 1;
     const rightEnabled = right.provider.runtime.enabled ? 0 : 1;
     if (leftEnabled !== rightEnabled) return leftEnabled - rightEnabled;

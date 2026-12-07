@@ -125,7 +125,9 @@ pub fn inspect(path: &Path) -> Result<BrowserInfo, String> {
     } else {
         path.to_path_buf()
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let path = resolve_windows_wrapper_executable(path);
+    #[cfg(not(any(target_os = "macos", windows)))]
     let path = path.to_path_buf();
     let path = crate::platform::paths::compatible_path(&path).into_owned();
     if !path.is_absolute() || !executable(&path) {
@@ -698,10 +700,14 @@ fn candidates() -> Vec<(String, PathBuf)> {
                 ("Chromium", "Chromium/Application/chrome.exe"),
                 ("Vivaldi", "Vivaldi/Application/vivaldi.exe"),
                 ("Opera", "Programs/Opera/opera.exe"),
+                ("Opera", "Programs/Opera/launcher.exe"),
                 ("Opera", "Opera/opera.exe"),
+                ("Opera", "Opera/launcher.exe"),
                 ("Opera GX", "Programs/Opera GX/opera.exe"),
+                ("Opera GX", "Programs/Opera GX/launcher.exe"),
                 ("Opera GX", "Opera GX/opera.exe"),
                 ("Opera Air", "Programs/Opera Air/opera.exe"),
+                ("Opera Air", "Programs/Opera Air/launcher.exe"),
                 (
                     "Yandex Browser",
                     "Yandex/YandexBrowser/Application/browser.exe",
@@ -721,7 +727,9 @@ fn candidates() -> Vec<(String, PathBuf)> {
                 ("Thorium", "Thorium/Application/thorium.exe"),
                 ("Supermium", "Supermium/Application/chrome.exe"),
             ] {
-                result.push((name.to_string(), PathBuf::from(&root).join(relative)));
+                let candidate =
+                    resolve_windows_wrapper_executable(&PathBuf::from(&root).join(relative));
+                result.push((name.to_string(), candidate));
             }
         }
     }
@@ -936,6 +944,159 @@ fn registry_executable(value: &str) -> Option<PathBuf> {
     }
     expanded.push_str(remaining);
     Some(PathBuf::from(expanded))
+}
+
+const DEFAULT_REMOTE_CDP_PORTS: [u16; 4] = [9222, 9223, 9333, 9224];
+
+/// 并行探测本机回环常见 CDP 调试端口（127.0.0.1），未监听端口在毫秒内返回拒绝，
+/// 不会经过系统代理，也不会影响本机未开启远程调试的浏览器。
+pub(super) fn remote_browsers(extra_endpoint: Option<&str>) -> Vec<BrowserInfo> {
+    let mut ports: Vec<u16> = DEFAULT_REMOTE_CDP_PORTS.to_vec();
+    if let Some(extra) = extra_endpoint
+        .and_then(|raw| reqwest::Url::parse(raw).ok())
+        .and_then(|url| url.port())
+        .filter(|port| *port > 0 && !ports.contains(port))
+    {
+        ports.push(extra);
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = ports
+            .into_iter()
+            .map(|port| scope.spawn(move || probe_local_cdp_port(port)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    })
+}
+
+fn probe_local_cdp_port(port: u16) -> Option<BrowserInfo> {
+    use std::{
+        io::{Read, Write},
+        net::{Ipv4Addr, SocketAddr, TcpStream},
+        time::Duration,
+    };
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(80)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
+    let request = format!(
+        "GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut buffer = [0u8; 16 * 1024];
+    let mut total = 0usize;
+    while total < buffer.len() {
+        match stream.read(&mut buffer[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => break,
+        }
+    }
+    parse_cdp_version_response(&buffer[..total], port)
+}
+
+fn parse_cdp_version_response(raw: &[u8], port: u16) -> Option<BrowserInfo> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let (headers, body) = text.split_once("\r\n\r\n")?;
+    let status_line = headers.lines().next()?;
+    if !status_line.contains(" 200") {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    let ws = json.get("webSocketDebuggerUrl").and_then(|v| v.as_str())?;
+    if !ws.starts_with("ws://") {
+        return None;
+    }
+    let product = json
+        .get("Browser")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Chromium");
+    let display = cdp_browser_display_name(product, port);
+    Some(BrowserInfo {
+        name: display,
+        path: PathBuf::new(),
+        managed: false,
+        version: Some(product.to_string()),
+        experimental: false,
+        cdp_endpoint: Some(format!("http://127.0.0.1:{port}")),
+    })
+}
+
+fn cdp_browser_display_name(product: &str, port: u16) -> String {
+    let family = product.split('/').next().unwrap_or(product).trim();
+    let lower = family.to_ascii_lowercase();
+    let label = if lower.contains("edg") {
+        "Microsoft Edge"
+    } else if lower.contains("headlesschrome") {
+        "Chromium 无头实例"
+    } else if lower.contains("chrome") {
+        "Chrome / Chromium"
+    } else if lower.contains("opera") {
+        "Opera"
+    } else if lower.contains("vivaldi") {
+        "Vivaldi"
+    } else if lower.contains("brave") {
+        "Brave"
+    } else if family.is_empty() {
+        "远程调试浏览器"
+    } else {
+        family
+    };
+    format!("{label}（远程调试 :{port}）")
+}
+
+/// Windows 上 Opera / Opera GX / Opera Air 根目录的 `launcher.exe` 是转发外壳，
+/// 启动子目录 `<version>\opera.exe` 后自身立即退出，容易导致 Playwright 调试管道
+/// 误判进程退出。若同级存在版本号子目录内的真实 `opera.exe`，直接解包返回真实程序。
+#[cfg(any(windows, test))]
+pub(super) fn resolve_windows_wrapper_executable(path: &Path) -> PathBuf {
+    let is_launcher = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("launcher.exe"));
+    if !is_launcher {
+        return path.to_path_buf();
+    }
+    let Some(parent) = path.parent() else {
+        return path.to_path_buf();
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return path.to_path_buf();
+    };
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let parts: Option<Vec<u64>> = name
+            .split('.')
+            .map(|segment| segment.parse::<u64>().ok())
+            .collect();
+        let Some(version_key) = parts.filter(|parts| parts.len() >= 2) else {
+            continue;
+        };
+        let real = ["opera.exe", "opera_gx.exe"]
+            .into_iter()
+            .map(|exe| dir.join(exe))
+            .find(|candidate| candidate.is_file());
+        if let Some(real_path) = real {
+            let replace = best
+                .as_ref()
+                .is_none_or(|(current, _)| version_key > *current);
+            if replace {
+                best = Some((version_key, real_path));
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -1267,5 +1428,57 @@ Categories=Development;IDE;
         let found = scan_macos_bundles(&[root.path().to_path_buf()]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "夸克浏览器");
+    }
+
+    #[test]
+    fn windows_opera_launcher_unwraps_to_highest_version_opera_exe() {
+        let root = tempfile::tempdir().unwrap();
+        let launcher = root.path().join("launcher.exe");
+        fs::write(&launcher, b"wrapper").unwrap();
+        let old_dir = root.path().join("115.0.5322.10");
+        let new_dir = root.path().join("117.0.5408.53");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        fs::write(old_dir.join("opera.exe"), b"old").unwrap();
+        fs::write(new_dir.join("opera.exe"), b"new").unwrap();
+        assert_eq!(
+            resolve_windows_wrapper_executable(&launcher),
+            new_dir.join("opera.exe")
+        );
+        let chrome = root.path().join("chrome.exe");
+        fs::write(&chrome, b"chrome").unwrap();
+        assert_eq!(resolve_windows_wrapper_executable(&chrome), chrome);
+    }
+
+    #[test]
+    fn local_cdp_port_probe_discovers_loopback_debugger_endpoint() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = stream.read(&mut req);
+                let body = format!(
+                    r#"{{"Browser":"Chrome/134.0.6998.165","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/test"}}"#
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let found = probe_local_cdp_port(port).expect("expected live local CDP browser");
+        server.join().unwrap();
+        assert_eq!(
+            found.cdp_endpoint.as_deref(),
+            Some(format!("http://127.0.0.1:{port}").as_str())
+        );
+        assert_eq!(found.version.as_deref(), Some("Chrome/134.0.6998.165"));
+        assert!(found.name.contains(&format!(":{port}")));
     }
 }

@@ -2,7 +2,7 @@
 import CardIconButton from "../workspace-card/CardIconButton.vue";
 import { computed, inject, toValue } from "vue";
 import { Message } from "@arco-design/web-vue";
-import { ExternalLink } from "@lucide/vue";
+import { ExternalLink, KeyRound, Pin } from "@lucide/vue";
 import { openProviderSite } from "../../api/provider-site";
 import { IconCopy } from "@arco-design/web-vue/es/icon";
 import ProviderApiKeySwitcher from "./ProviderApiKeySwitcher.vue";
@@ -18,6 +18,7 @@ import {
   providerIdentityId,
   providerIdentitySecondaryUsername,
   providerIdentityUsername,
+  providerNeedsAuthRepair,
   providerProtocolLabel,
   providerTransportProtocol,
   type ProviderCardTone,
@@ -36,12 +37,14 @@ const props = withDefaults(
     /// 正文不再单独占一行。
     list?: boolean;
     refreshQueued?: boolean;
+    pinned?: boolean;
   }>(),
   {
     interactive: true,
     activeCliCounts: () => ({}),
     list: false,
     refreshQueued: false,
+    pinned: false,
   },
 );
 
@@ -50,7 +53,11 @@ const emit = defineEmits<{
   copyApiKey: [provider: Provider];
   manageApiKeys: [provider: Provider];
   selectApiKey: [provider: Provider, option: ProviderApiKeyOption];
+  togglePin: [provider: Provider];
+  repairAuth: [provider: Provider];
 }>();
+
+const needsAuthRepair = computed(() => providerNeedsAuthRepair(props.provider));
 
 const isApiKeyAuth = computed(() => props.provider.auth.mode === "apiKey");
 const defaultApiKey = computed(() => providerDefaultApiKeyOption(props.provider));
@@ -149,6 +156,25 @@ async function openSite() {
       />
   </template>
   <template #title-actions>
+        <CardIconButton
+          v-if="interactive && needsAuthRepair"
+          tone="warning"
+          title="凭据或会话异常，点击快速修复认证（支持浏览器复用或 cURL 导入）"
+          aria-label="修复认证"
+          @click.stop="emit('repairAuth', provider)"
+          @pointerdown.stop
+          @keydown.enter.stop
+        ><KeyRound :size="14" :stroke-width="1.9" /></CardIconButton>
+        <CardIconButton
+          v-if="interactive"
+          :tone="pinned ? 'warning' : 'more'"
+          :title="pinned ? '取消置顶' : '置顶到分组顶部'"
+          :aria-label="pinned ? '取消置顶' : '置顶到分组顶部'"
+          :aria-pressed="pinned"
+          @click.stop="emit('togglePin', provider)"
+          @pointerdown.stop
+          @keydown.enter.stop
+        ><Pin :size="14" :stroke-width="1.9" :fill="pinned ? 'currentColor' : 'none'" /></CardIconButton>
         <CardIconButton
           v-if="interactive && provider.identity.baseUrl.trim()"
           tone="link"

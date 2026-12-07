@@ -27,10 +27,13 @@ import type { LivenessSettings } from "../utils/provider-liveness";
 import { activeAgentRuntimeSessions, isConfirmedAgentRuntimeSession } from "../utils/agent-runtime";
 import { countProviderFilters, providerMatchesFilter, providerFilters, type ProviderFilter } from "../utils/provider-filters";
 import {
+  loadPinnedProviderIds,
   loadProviderSortMode,
+  savePinnedProviderIds,
   saveProviderSortMode,
   sortProviders,
   summarizeProviderBoard,
+  togglePinnedProviderId,
   type ProviderSortMode,
 } from "../utils/provider-sort";
 
@@ -81,7 +84,13 @@ const { layout } = storeToRefs(layoutStore);
 const boardRef = ref<HTMLElement | null>(null);
 const activeFilter = ref<ProviderFilter>("all");
 const sortMode = ref<ProviderSortMode>(loadProviderSortMode());
+const pinnedProviderIds = ref<Set<string>>(new Set(loadPinnedProviderIds()));
 const hideDisabled = ref(false);
+
+function togglePinProvider(provider: Provider) {
+  pinnedProviderIds.value = togglePinnedProviderId(pinnedProviderIds.value, provider.identity.id);
+  savePinnedProviderIds(pinnedProviderIds.value);
+}
 const recommendationVisible = ref(false);
 function setSortMode(mode: ProviderSortMode) {
   sortMode.value = mode;
@@ -146,7 +155,7 @@ const providerSections = computed(() => props.sections.map((section) => {
   });
   return {
     ...section,
-    providers: sortProviders(filtered, sortMode.value),
+    providers: sortProviders(filtered, sortMode.value, pinnedProviderIds.value),
   };
 }).filter((section) => section.providers.length > 0));
 const visibleProviderCount = computed(() =>
@@ -357,9 +366,11 @@ function providerSwitchingCliKind(provider: Provider) {
           :probing-capabilities="probingCapabilitiesProviderId === provider.identity.id"
           :checking-in="checkingInProviderIds.includes(provider.identity.id)"
           :refresh-queued="refreshInProgress && refreshQueuedProviderIds.has(provider.identity.id)"
+          :pinned="pinnedProviderIds.has(provider.identity.id)"
           @click="emit('cardClick', $event)"
           @pointerdown="(provider, event) => handleCardPointerDown(provider, event)"
           @enter="emit('cardClick', $event)"
+          @toggle-pin="togglePinProvider($event)"
           @open-cli-instances="(provider, cliKind) => emit('openCliInstances', provider, cliKind)"
           @switch-cli-config="(provider, cliKind) => emit('switchCliConfig', provider, cliKind)"
           @probe-capabilities="emit('probeCapabilities', $event)"

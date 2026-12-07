@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { Pin } from "@lucide/vue";
 import AgentCliIcon from "../AgentCliIcon.vue";
+import CardIconButton from "../workspace-card/CardIconButton.vue";
 import ProviderCardHeaderMeta from "./ProviderCardHeaderMeta.vue";
 import WorkspaceCardHeader from "../workspace-card/WorkspaceCardHeader.vue";
 import type { AgentCliKind } from "../../stores/providers";
@@ -19,14 +21,17 @@ const props = withDefaults(
     tone: ProviderCardTone;
     interactive?: boolean;
     activeCliCounts?: Partial<Record<AgentCliKind, number>>;
+    pinned?: boolean;
   }>(),
   {
     interactive: true,
     activeCliCounts: () => ({}),
+    pinned: false,
   },
 );
 const emit = defineEmits<{
   openCliInstances: [provider: Provider, cliKind: AgentCliKind];
+  togglePin: [provider: Provider];
 }>();
 const oauth = computed(() => props.provider.auth.oauth);
 const label = computed(() =>
@@ -48,6 +53,18 @@ const plan = computed(() =>
     <template #icon
       ><AgentCliIcon v-if="oauth" :kind="oauth.vendor" :size="30"
     /></template>
+    <template #title-actions>
+      <CardIconButton
+        v-if="interactive"
+        :tone="pinned ? 'warning' : 'more'"
+        :title="pinned ? '取消置顶' : '置顶到分组顶部'"
+        :aria-label="pinned ? '取消置顶' : '置顶到分组顶部'"
+        :aria-pressed="pinned"
+        @click.stop="emit('togglePin', provider)"
+        @pointerdown.stop
+        @keydown.enter.stop
+      ><Pin :size="14" :stroke-width="1.9" :fill="pinned ? 'currentColor' : 'none'" /></CardIconButton>
+    </template>
     <template #subtitle
       ><span
         class="managed-card-subtitle"

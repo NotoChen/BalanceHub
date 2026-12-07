@@ -35,6 +35,7 @@ const props = withDefaults(
     checkingIn?: boolean;
     /// 全局刷新正在进行，这张卡还没有轮到自己；卡片状态标写「排队中」。
     refreshQueued?: boolean;
+    pinned?: boolean;
     ariaHidden?: boolean;
     list?: boolean;
   }>(),
@@ -53,6 +54,7 @@ const props = withDefaults(
     probingCapabilities: false,
     checkingIn: false,
     refreshQueued: false,
+    pinned: false,
     ariaHidden: false,
     list: false,
   },
@@ -62,6 +64,7 @@ const emit = defineEmits<{
   click: [provider: Provider, event: MouseEvent];
   pointerdown: [provider: Provider, event: PointerEvent];
   enter: [provider: Provider, event: KeyboardEvent];
+  togglePin: [provider: Provider];
   openCliInstances: [provider: Provider, cliKind: AgentCliKind];
   switchCliConfig: [provider: Provider, cliKind: AgentCliKind];
   probeCapabilities: [provider: Provider];
@@ -198,7 +201,9 @@ function forwardOpenCliInstances(provider: Provider, cliKind: AgentCliKind) {
         :tone="tone"
         :interactive="interactive"
         :active-cli-counts="activeCliCounts"
+        :pinned="pinned"
         @open-cli-instances="forwardOpenCliInstances"
+        @toggle-pin="emit('togglePin', $event)"
       />
       <ProviderCardHeader
         v-else
@@ -208,10 +213,13 @@ function forwardOpenCliInstances(provider: Provider, cliKind: AgentCliKind) {
         :active-cli-counts="activeCliCounts"
         :list="list"
         :refresh-queued="refreshQueued"
+        :pinned="pinned"
         @open-cli-instances="forwardOpenCliInstances"
         @copy-api-key="emit('copySecret', $event, 'apiKey')"
         @manage-api-keys="emit('openApiKeyManager', $event)"
         @select-api-key="(provider, option) => emit('selectApiKey', provider, option)"
+        @toggle-pin="emit('togglePin', $event)"
+        @repair-auth="emit('openApiKeyManager', $event)"
       />
     </template>
     <ManagedProviderBody v-if="managed" :provider="provider" :interactive="interactive" :list="list" @details="emit('edit', provider)" @models="emit('openAvailableModels', provider)" />

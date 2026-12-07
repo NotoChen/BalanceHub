@@ -2,8 +2,9 @@
 import { computed, inject, onUnmounted, ref, watch } from "vue";
 import { Modal } from "@arco-design/web-vue";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Globe, Download, FolderOpen, RefreshCw, Play } from "@lucide/vue";
+import { Globe, Download, FolderOpen, RefreshCw, Play, Copy, Check } from "@lucide/vue";
 import { BROWSER_RUNTIME_CONTEXT } from "../composables/useBrowserRuntime";
+import { copyText } from "../composables/useClipboard";
 import { isWebHost } from "../api/transport.ts";
 import { inspectBrowserRuntimeBrowser, type BrowserInfo, type BrowserSelection } from "../api/browser-runtime";
 import { formatProgress } from "../utils/progress-display";
@@ -20,6 +21,8 @@ const touched = ref(false);
 const showManagedFallback = ref(false);
 const picking = ref(false);
 const pickerError = ref("");
+const copiedLaunchCommand = ref(false);
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 let pickerRequest = 0;
 const operating = computed(() => state.value?.phase === "installing" || state.value?.phase === "checking");
 const busy = computed(() => Boolean(runtime?.pending.value));
@@ -28,6 +31,29 @@ const browsers = computed(() => {
   const custom = customBrowser.value;
   return custom && !items.some((item) => item.path === custom.path) ? [...items, custom] : items;
 });
+const remoteBrowsers = computed(() =>
+  (state.value?.remoteBrowsers ?? []).filter((item) => Boolean(item.cdpEndpoint)),
+);
+const remoteLaunchCommand = computed(() => {
+  const portMatch = remoteEndpoint.value.trim().match(/:(\d{1,5})\b/) || remoteEndpoint.value.trim().match(/^(\d{1,5})$/);
+  const port = portMatch?.[1] || "9222";
+  const primary = browsers.value[0]?.path?.trim() || "";
+  if (primary && (/^[a-zA-Z]:[\\/]/.test(primary) || primary.includes("\\"))) {
+    return `& "${primary}" --remote-debugging-port=${port} --user-data-dir="$env:LOCALAPPDATA\\BalanceHub\\browser-debug"`;
+  }
+  const binary = primary || "google-chrome";
+  return `"${binary}" --remote-debugging-port=${port} --user-data-dir="$HOME/.cache/balancehub-browser-debug"`;
+});
+async function copyLaunchCommand() {
+  try {
+    await copyText(remoteLaunchCommand.value);
+    copiedLaunchCommand.value = true;
+    if (copiedTimer !== null) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => { copiedLaunchCommand.value = false; copiedTimer = null; }, 2_000);
+  } catch (error) {
+    pickerError.value = String(error);
+  }
+}
 const hasSystemBrowsers = computed(() => browsers.value.length > 0);
 /// 仅当本机没有 Chromium 浏览器、已选用/已安装独立 Chromium、验证失败回退或用户主动展开时，
 /// 才展示「独立 Chromium」下载选项；本机已有可用 Chromium 时默认直接复用。
@@ -56,13 +82,23 @@ function switchAndApply(next: BrowserSelection) {
 const choice = computed({
   get: () => {
     if (selected.value.mode === "managed") return "managed";
-    if (selected.value.mode === "remote") return "remote";
+    if (selected.value.mode === "remote") {
+      const endpoint = selected.value.endpoint;
+      if (remoteBrowsers.value.some((item) => item.cdpEndpoint === endpoint)) {
+        return `remote:${endpoint}`;
+      }
+      return "remote";
+    }
     return selected.value.path;
   },
   set: (value: string) => {
     touched.value = true;
     if (value === "managed") {
       selected.value = { mode: "managed" };
+    } else if (value.startsWith("remote:")) {
+      const endpoint = value.slice("remote:".length);
+      remoteEndpoint.value = endpoint;
+      selected.value = { mode: "remote", endpoint };
     } else if (value === "remote") {
       selected.value = { mode: "remote", endpoint: remoteEndpoint.value.trim() || DEFAULT_REMOTE_ENDPOINT };
     } else {
@@ -137,7 +173,10 @@ watch(() => state.value?.selection, (selection) => {
 watch(() => state.value?.phase, (phase) => {
   if (phase === "ready" && state.value) { syncSelection(state.value.selection); touched.value = false; }
 });
-onUnmounted(() => { pickerRequest++; });
+onUnmounted(() => {
+  pickerRequest++;
+  if (copiedTimer !== null) clearTimeout(copiedTimer);
+});
 
 async function inspect(path: string, request: number) {
   const browser = await inspectBrowserRuntimeBrowser(path);
@@ -200,9 +239,18 @@ function remove() {
             <span v-else-if="browser.experimental" class="browser-component-note">定制外壳 · 需启动验证</span>
             <span v-else-if="index === 0" class="browser-component-active">推荐 · 复用本机</span>
           </a-radio>
+          <a-radio
+            v-for="remote in remoteBrowsers"
+            :key="remote.cdpEndpoint"
+            :value="`remote:${remote.cdpEndpoint}`"
+          >
+            <span>{{ remote.name }}</span>
+            <span v-if="state.ready && state.browser?.cdpEndpoint === remote.cdpEndpoint" class="browser-component-active">使用中 · {{ state.browser?.version || remote.version }}</span>
+            <span v-else class="browser-component-active">已探测 · 复用现有登录态</span>
+          </a-radio>
           <a-radio value="remote">
-            <span>连接已开启远程调试的浏览器</span>
-            <span v-if="remoteReady" class="browser-component-active">使用中 · {{ state.browser?.version || state.browser?.cdpEndpoint }}</span>
+            <span>{{ remoteBrowsers.length ? '手动填写其他远程调试端口' : '连接已开启远程调试的浏览器' }}</span>
+            <span v-if="remoteReady && !remoteBrowsers.some((item) => item.cdpEndpoint === state?.browser?.cdpEndpoint)" class="browser-component-active">使用中 · {{ state.browser?.version || state.browser?.cdpEndpoint }}</span>
             <span v-else class="browser-component-note">直接复用日常浏览器的登录态与已存密码</span>
           </a-radio>
           <a-radio v-if="managedOptionVisible" value="managed">
@@ -220,9 +268,13 @@ function remove() {
               :disabled="busy || operating"
               @press-enter="canApply && apply()"
             />
+            <a-button size="small" :disabled="busy || operating" @click="copyLaunchCommand">
+              <template #icon><Check v-if="copiedLaunchCommand" :size="13" /><Copy v-else :size="13" /></template>
+              {{ copiedLaunchCommand ? '已复制启动命令' : '复制启动命令' }}
+            </a-button>
           </div>
           <p class="browser-component-note">仅允许本机回环地址（<code>127.0.0.1</code> / <code>localhost</code> / <code>::1</code>）。只新建临时标签页完成登录或验证，结束后自动断开连接，不关闭你的浏览器，也不会清理其他站点登录态。</p>
-          <p class="browser-component-path">启动示例：<code>--remote-debugging-port=9222</code>（Chrome 136+ 需同时附带非默认 <code>--user-data-dir</code>）</p>
+          <p class="browser-component-path" :title="remoteLaunchCommand">启动命令：<code>{{ remoteLaunchCommand }}</code></p>
         </div>
         <div v-if="hasSystemBrowsers && !managedOptionVisible" class="browser-component-fallback-toggle">
           <a-button type="text" size="mini" :disabled="busy || operating" @click="showManagedFallback = true">

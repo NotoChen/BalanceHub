@@ -5,7 +5,9 @@ import test from "node:test";
 import {
   sortProviders,
   summarizeProviderBoard,
+  togglePinnedProviderId,
 } from "../src/utils/provider-sort.ts";
+import { providerNeedsAuthRepair } from "../src/utils/provider-display.ts";
 import { modelSortPrice } from "../src/utils/model-price.ts";
 import type { Provider } from "../src/stores/provider-types.ts";
 import type { ModelMetadata } from "../src/api/model-catalog.ts";
@@ -161,6 +163,34 @@ test("sortProviders keeps manual order and sinks disabled providers in sorted mo
     sortProviders(list, "nameAsc").map((p) => p.identity.id),
     ["high", "low", "err", "unlim", "off"],
   );
+  // 置顶站点在手动与自动排序中都优先浮在分组顶部。
+  const pinned = togglePinnedProviderId(new Set<string>(), "low");
+  assert.deepEqual(
+    sortProviders(list, "balanceDesc", pinned).map((p) => p.identity.id),
+    ["low", "unlim", "high", "err", "off"],
+  );
+  assert.deepEqual(
+    sortProviders(list, "manual", togglePinnedProviderId(pinned, "unlim")).map((p) => p.identity.id),
+    ["low", "unlim", "off", "err", "high"],
+  );
+});
+
+test("providerNeedsAuthRepair flags auth, cookie, and shield errors on non-OAuth enabled providers", () => {
+  const authBroken = makeProvider({ id: "a", status: "error" });
+  authBroken.runtime.errorMessage = "HTTP 401: Cookie 会话已过期，请重新登录";
+  assert.equal(providerNeedsAuthRepair(authBroken), true);
+
+  const shieldBroken = makeProvider({ id: "b", status: "warning" });
+  shieldBroken.runtime.errorMessage = "触发 Cloudflare 人机验证";
+  assert.equal(providerNeedsAuthRepair(shieldBroken), true);
+
+  const networkTimeout = makeProvider({ id: "c", status: "error" });
+  networkTimeout.runtime.errorMessage = "连接超时，请检查网络";
+  assert.equal(providerNeedsAuthRepair(networkTimeout), false);
+
+  const disabledAuth = makeProvider({ id: "d", status: "error", enabled: false });
+  disabledAuth.runtime.errorMessage = "HTTP 401 Unauthorized";
+  assert.equal(providerNeedsAuthRepair(disabledAuth), false);
 });
 
 test("summarizeProviderBoard aggregates enabled balances by currency and counts statuses", () => {

@@ -3,6 +3,7 @@ import { useAgentLifecycleStore } from "../stores/agent-lifecycle";
 import type { AgentLifecycleActionKind, AgentLifecyclePlan, AgentLifecycleTarget } from "../stores/agent-lifecycle-types";
 import type { AgentCliKind } from "../stores/provider-types";
 import { agentEnvironmentErrorMessage } from "../stores/agent-environment";
+import { useNowClock } from "./useNowClock";
 
 export function useAgentLifecycleConsole(navigationRevision: Ref<number>) {
   const store = useAgentLifecycleStore();
@@ -12,20 +13,17 @@ export function useAgentLifecycleConsole(navigationRevision: Ref<number>) {
   const plan = shallowRef<AgentLifecyclePlan | null>(null);
   const preparingTargetId = ref<string | null>(null);
   const error = ref("");
-  const now = ref(Date.now());
+  const now = useNowClock(() => Boolean(plan.value));
   const expired = computed(() => Boolean(plan.value && (!Number.isFinite(Date.parse(plan.value.expiresAt)) || Date.parse(plan.value.expiresAt) <= now.value)));
   let expectedTarget: { id: string; revision: string } | null = null;
   let request = 0;
   let disposed = false;
-  let timer: ReturnType<typeof globalThis.setInterval> | null = null;
   function clearPlan() {
     request += 1;
     plan.value = null;
     expectedTarget = null;
     preparingTargetId.value = null;
     error.value = "";
-    if (timer !== null) globalThis.clearInterval(timer);
-    timer = null;
   }
   function close() { clearPlan(); agentKind.value = null; }
   function open(kind: AgentCliKind) { close(); agentKind.value = kind; void store.refresh("ifStale"); }
@@ -41,7 +39,6 @@ export function useAgentLifecycleConsole(navigationRevision: Ref<number>) {
       if (result.targetId !== target.id || result.agentKind !== target.agentKind || result.action !== action) throw new Error("升级计划返回的目标不一致");
       plan.value = result;
       now.value = Date.now();
-      timer = globalThis.setInterval(() => { now.value = Date.now(); }, 1_000);
     } catch (failure) {
       if (!disposed && current === request) error.value = agentEnvironmentErrorMessage(failure);
     } finally { if (current === request) preparingTargetId.value = null; }
