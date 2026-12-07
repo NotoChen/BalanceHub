@@ -50,10 +50,12 @@ test("authentication sections stay visible and retain credentials across support
     showCredentialPanel: Ref<boolean>;
   } } }>("components/provider-editor/ProviderEditorCredentialsSection.vue", {
     vue: { ...require("vue"), inject: () => undefined, useId: () => "auth-fixture" },
+    "@arco-design/web-vue": { Message: { success() {}, error() {} } },
     "../../composables/useLoginAccounts": { LOGIN_ACCOUNTS_CONTEXT: Symbol("login") },
     "../../composables/useProviderCredentials": { PROVIDER_CREDENTIALS_CONTEXT: Symbol("credentials") },
     "@arco-design/web-vue/es/icon": {},
     "../../utils/provider-protocol": providerProtocol,
+    "../../utils/curl-auth-import": loadSource("utils/curl-auth-import.ts", {}),
     "../ProviderAuthIcon.vue": {},
     "./ProviderCredentialFields.vue": {},
     "./ProviderApiKeyVault.vue": {},

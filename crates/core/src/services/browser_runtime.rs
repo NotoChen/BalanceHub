@@ -158,16 +158,12 @@ pub fn status(force: bool) -> Result<BrowserRuntimeStatus, String> {
         .as_ref()
         .and_then(|(installed, _)| installed.selected.clone())
         .unwrap_or_else(|| {
-            if managed.is_some() {
-                BrowserSelection::Managed
-            } else {
-                system_browsers
-                    .first()
-                    .map(|browser| BrowserSelection::System {
-                        path: browser.path.clone(),
-                    })
-                    .unwrap_or(BrowserSelection::Managed)
-            }
+            system_browsers
+                .first()
+                .map(|browser| BrowserSelection::System {
+                    path: browser.path.clone(),
+                })
+                .unwrap_or(BrowserSelection::Managed)
         });
     let mut browser = match &selection {
         BrowserSelection::Managed => managed.clone(),
@@ -198,7 +194,14 @@ pub fn status(force: bool) -> Result<BrowserRuntimeStatus, String> {
     let (phase, message) = if selected.is_err() {
         ("unsupported", "当前系统架构暂不支持浏览器组件")
     } else if !core_ready {
-        ("notInstalled", "浏览器辅助组件尚未安装")
+        (
+            "notInstalled",
+            if system_browsers.is_empty() {
+                "本机未检测到 Chromium 内核浏览器，需要安装辅助组件与独立 Chromium"
+            } else {
+                "已检测到本机 Chromium 浏览器，安装轻量辅助组件即可直接复用（无需下载独立浏览器）"
+            },
+        )
     } else if !compatible {
         ("needsUpdate", "组件版本需要更新，请确认后下载")
     } else if browser.is_none() {

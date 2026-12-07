@@ -211,6 +211,34 @@
   overflow-wrap: anywhere;
 }
 
+.provider-curl-import {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--surface-line);
+  border-radius: 8px;
+  background: var(--surface-panel-soft);
+}
+
+.provider-curl-import-hint {
+  margin: 0;
+  color: var(--surface-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.provider-curl-import-error {
+  margin: 0;
+  color: var(--surface-danger, rgb(var(--danger-6)));
+  font-size: 12px;
+}
+
+.provider-curl-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width: 760px) {
   .provider-browser-login {
     grid-template-columns: 28px minmax(0, 1fr);

@@ -15,6 +15,7 @@ const selected = ref<BrowserSelection>({ mode: "managed" });
 const customBrowser = ref<BrowserInfo | null>(null);
 const customPath = ref("");
 const touched = ref(false);
+const showManagedFallback = ref(false);
 const picking = ref(false);
 const pickerError = ref("");
 let pickerRequest = 0;
@@ -25,6 +26,16 @@ const browsers = computed(() => {
   const custom = customBrowser.value;
   return custom && !items.some((item) => item.path === custom.path) ? [...items, custom] : items;
 });
+const hasSystemBrowsers = computed(() => browsers.value.length > 0);
+/// 仅当本机没有 Chromium 浏览器、已选用/已安装独立 Chromium、验证失败回退或用户主动展开时，
+/// 才展示「独立 Chromium」下载选项；本机已有可用 Chromium 时默认直接复用。
+const managedOptionVisible = computed(() =>
+  !hasSystemBrowsers.value
+  || showManagedFallback.value
+  || selected.value.mode === "managed"
+  || Boolean(state.value?.browser?.managed)
+  || state.value?.phase === "failed",
+);
 const choice = computed({
   get: () => selected.value.mode === "managed" ? "managed" : selected.value.path,
   set: (value: string) => { touched.value = true; selected.value = value === "managed" ? { mode: "managed" } : { mode: "system", path: value }; },
@@ -37,7 +48,11 @@ const downloadSummary = computed(() => {
   const parts = [];
   if (state.value?.runtimeDownloadBytes) parts.push("辅助组件（Node.js 与 Playwright）");
   if (selected.value.mode === "managed" && state.value?.browserDownloadBytes) parts.push("独立 Chromium");
-  return "将下载" + parts.join("和") + "，约 " + (downloadBytes.value / 1024 / 1024).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) + " MiB。";
+  const size = (downloadBytes.value / 1024 / 1024).toLocaleString("zh-CN", { maximumFractionDigits: 1 });
+  if (selected.value.mode === "system") {
+    return `仅下载${parts.join("和")}，约 ${size} MiB（复用本机浏览器，无需下载独立 Chromium）。`;
+  }
+  return `将下载${parts.join("和")}，约 ${size} MiB。`;
 });
 const primaryLabel = computed(() => needsInstall.value
   ? state.value?.runtimeReady ? "下载独立浏览器" : "安装辅助组件"
@@ -117,16 +132,22 @@ function remove() {
       <section v-if="state" class="browser-component-selection" aria-label="浏览器选择">
         <header><strong>选用浏览器</strong><span>辅助组件{{ state.runtimeReady ? '已安装' : state.phase === 'needsUpdate' ? '需要更新' : '待安装' }}</span></header>
         <a-radio-group v-model="choice" direction="vertical" :disabled="busy || operating" class="browser-component-options">
-          <a-radio v-for="browser in browsers" :key="browser.path" :value="browser.path">
+          <a-radio v-for="(browser, index) in browsers" :key="browser.path" :value="browser.path">
             <span>{{ browser.name }}</span>
             <span v-if="state.ready && !state.browser?.managed && state.browser?.path === browser.path" class="browser-component-active">使用中 · {{ state.browser.version }}</span>
             <span v-else-if="browser.experimental" class="browser-component-note">定制外壳 · 需启动验证</span>
+            <span v-else-if="index === 0" class="browser-component-active">推荐 · 复用本机</span>
           </a-radio>
-          <a-radio value="managed">
+          <a-radio v-if="managedOptionVisible" value="managed">
             <span>独立 Chromium</span>
-            <span class="browser-component-note">仅供 BalanceHub 使用</span>
+            <span class="browser-component-note">{{ hasSystemBrowsers ? '本机浏览器不可用时的备选' : '推荐 · 本机未检测到 Chromium 浏览器' }}</span>
           </a-radio>
         </a-radio-group>
+        <div v-if="hasSystemBrowsers && !managedOptionVisible" class="browser-component-fallback-toggle">
+          <a-button type="text" size="mini" :disabled="busy || operating" @click="showManagedFallback = true">
+            本机浏览器不可用？改为下载独立 Chromium
+          </a-button>
+        </div>
         <p v-if="selectedPath" class="browser-component-path" :title="selectedPath">{{ selectedPath }}</p>
         <p v-if="!browsers.length" class="browser-component-note">未自动检测到本机 Chromium 内核浏览器（Chrome / Edge / Brave / Vivaldi / Opera / Dia / Arc 等），可手动指定路径或安装独立 Chromium。</p>
         <div v-if="isWebHost" class="browser-component-custom-path">
@@ -171,8 +192,8 @@ function remove() {
         <a-button v-if="state?.canUninstall" size="small" status="danger" :disabled="busy || operating" @click="remove">卸载组件</a-button>
       </div>
       <ContextDetails label="下载内容与使用说明">
-        <p>复用所选浏览器程序时只安装 Node.js 和 Playwright 辅助组件；独立模式额外安装 Chromium。下载使用 App 的网络代理。</p>
-        <p>各账号使用独立登录环境。普通账号密码或 API Key 的接口请求无需此组件。</p>
+        <p>默认优先复用本机已安装的 Chromium 内核浏览器，仅下载轻量辅助组件（Node.js 与 Playwright）；仅在本机无可用 Chromium 或启动验证失败时，才推荐下载独立 Chromium。</p>
+        <p>各账号使用独立登录环境；通过「登录账号管理」登录一次 GitHub / Linux DO 后，多个中转站可自动复用。若已在常用浏览器（含 Dia / Arc / Zen / Safari 等）登录，也可在编辑中转站时直接「从 cURL 导入」复用当前会话，无需重复认证。</p>
         <p>自动按 Chromium 内核特征发现本机浏览器（覆盖 Chrome、Edge、Brave、Vivaldi、Opera、Thorium、Helium 以及 Dia / Arc 等），不局限于固定名称，非默认位置也可手动指定。</p>
         <p>Dia / Arc 等深度定制外壳浏览器会自动识别并在启用时做独立启动验证；若外壳限制无头或调试管道导致验证失败，可一键换用其他 Chromium 浏览器或独立 Chromium。Zen / Firefox（Gecko 内核）与 Safari（WebKit 内核）无法直接复用。</p>
         <p>Linux 需要 Chromium 系统依赖，无桌面环境时以无头模式运行；Windows ARM64 的独立浏览器依赖系统的 x64 兼容支持。</p>

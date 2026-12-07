@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, inject, ref, useId, watch } from "vue";
+import { Message } from "@arco-design/web-vue";
 import { LOGIN_ACCOUNTS_CONTEXT } from "../../composables/useLoginAccounts";
 import { PROVIDER_CREDENTIALS_CONTEXT } from "../../composables/useProviderCredentials";
-import { IconCheckCircle, IconLock, IconUser } from "@arco-design/web-vue/es/icon";
+import { IconCheckCircle, IconCode, IconLock, IconUser } from "@arco-design/web-vue/es/icon";
 import type {
   AuthMode,
   Provider,
@@ -17,6 +18,7 @@ import ProviderAuthIcon from "../ProviderAuthIcon.vue";
 import ProviderCredentialFields from "./ProviderCredentialFields.vue";
 import ProviderApiKeyVault from "./ProviderApiKeyVault.vue";
 import { supportsCommand } from "../../composables/useHostCapabilities";
+import { applyCurlAuthToDraft, parseCurlAuthImport } from "../../utils/curl-auth-import";
 import "../../styles/modules/surfaces/provider-auth.css";
 
 const loginAccounts = inject(LOGIN_ACCOUNTS_CONTEXT);
@@ -203,6 +205,35 @@ function syncApiKeySelection() {
   props.draft.auth.apiKeyTokenId =
     props.apiKeyOptions.find((option) => option.key.trim() === current)?.tokenId || "";
 }
+
+const curlImportOpen = ref(false);
+const curlImportText = ref("");
+const curlImportError = ref("");
+
+function importFromCurl() {
+  curlImportError.value = "";
+  const parsed = parseCurlAuthImport(curlImportText.value);
+  if (!parsed) {
+    curlImportError.value = "未识别到有效的 Cookie、Bearer 令牌或用户 ID，请从浏览器 Network 面板右键「复制为 cURL」后粘贴。";
+    return;
+  }
+  const supportedModes = visibleAuthModes.value.map((item) => item.mode);
+  const summary = applyCurlAuthToDraft(props.draft, parsed, supportedModes);
+  if (!summary.appliedFields.length) {
+    curlImportError.value = "当前协议不支持所粘贴请求中的认证字段，请核对中转站类型。";
+    return;
+  }
+  if (summary.mode && !expandedModes.value.includes(summary.mode)) {
+    expandedModes.value = [...expandedModes.value, summary.mode];
+  }
+  if (summary.appliedFields.includes("API Key")) {
+    syncApiKeySelection();
+  }
+  // 立即清空临时粘贴框，避免原始请求头和 Cookie 长时间留在草稿外。
+  curlImportText.value = "";
+  curlImportOpen.value = false;
+  Message.success(`已从常用浏览器请求导入：${summary.appliedFields.join("、")}`);
+}
 </script>
 
 <template>
@@ -216,16 +247,47 @@ function syncApiKeySelection() {
       <header class="provider-form-block-header">
         <span class="provider-form-block-icon"><IconLock /></span>
         <div><strong>认证凭据</strong></div>
-        <div v-if="draft.id && providerCredentials" class="provider-credential-tools">
-          <a-button type="text" size="small" @click="providerCredentials.open(draft.id)">凭据详情</a-button>
+        <div class="provider-credential-tools">
+          <a-button
+            type="text"
+            size="small"
+            :disabled="disabled"
+            title="复用 Dia / Arc / Zen / Chrome / Safari 等常用浏览器中已登录的会话"
+            @click="curlImportOpen = !curlImportOpen; curlImportError = ''"
+          >
+            <template #icon><IconCode /></template>
+            从 cURL 导入
+          </a-button>
+          <a-button
+            v-if="draft.id && providerCredentials"
+            type="text"
+            size="small"
+            @click="providerCredentials.open(draft.id)"
+          >凭据详情</a-button>
         </div>
       </header>
       <div class="provider-form-block-body provider-primary-credentials">
+        <div v-if="curlImportOpen" class="provider-curl-import">
+          <p class="provider-curl-import-hint">
+            已在常用浏览器（Chrome / Edge / Dia / Arc / Zen / Safari 等）登录？打开开发者工具 Network，右键任意已登录请求 →「复制为 cURL」或「复制为 fetch」并粘贴，直接复用当前认证，无需重新登录。
+          </p>
+          <a-textarea
+            v-model="curlImportText"
+            :disabled="disabled"
+            :auto-size="{ minRows: 3, maxRows: 6 }"
+            placeholder="粘贴 curl 'https://...' -H 'cookie: ...' 或 fetch(...) 片段（仅本地提取认证字段）"
+          />
+          <p v-if="curlImportError" class="provider-curl-import-error">{{ curlImportError }}</p>
+          <div class="provider-curl-import-actions">
+            <a-button size="small" type="primary" :disabled="disabled || !curlImportText.trim()" @click="importFromCurl">解析并填入</a-button>
+            <a-button size="small" @click="curlImportOpen = false; curlImportText = ''; curlImportError = ''">收起</a-button>
+          </div>
+        </div>
         <div v-if="showBrowserLogin" class="provider-browser-login">
           <IconUser class="provider-browser-login-icon" />
           <div class="provider-browser-login-copy">
             <strong>在浏览器中登录</strong>
-            <span>完成站点登录后，自动导入认证凭据。</span>
+            <span>登录一次 GitHub / Linux DO 后可在「管理登录账号」跨站点复用，免反复验证。</span>
           </div>
           <div class="provider-browser-login-actions">
             <a-button v-if="loginAccounts" type="text" size="small" @click="loginAccounts.open(draft.auth.browserBinding?.accountId ?? undefined)">管理登录账号</a-button>
