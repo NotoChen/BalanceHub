@@ -83,8 +83,53 @@ const agentRefreshing = ref(false);
 // Agent 工作台只在第一次切到该视角时加载：它带着会话、目录和编辑器等
 // 一整套面板，没必要压进中转站看板的首屏脚本里。
 const AgentDashboard = defineAsyncComponent(() => import("./agent-workspace/AgentDashboard.vue"));
+const AppCommandPalette = defineAsyncComponent(() => import("./AppCommandPalette.vue"));
+const commandPaletteVisible = ref(false);
+const commandPaletteOpened = useFirstOpenLatch(() => commandPaletteVisible.value);
 const dashboard = ref<{ refresh: () => unknown } | null>(null);
 const currentSearch = computed(() => agentWorkspace.view === "agents" ? agentWorkspace.query : searchQuery.value);
+
+function executeCommandPaletteAction(action: import("./AppCommandPalette.vue").CommandPaletteAction) {
+  switch (action.type) {
+    case "view":
+      agentWorkspace.setView(action.view);
+      if (action.view === "agents" && action.page) {
+        agentWorkspace.openPage(action.page);
+      }
+      break;
+    case "agent":
+      agentWorkspace.setView("agents");
+      agentWorkspace.openPage("overview");
+      agentWorkspace.agentFilter = action.kind;
+      break;
+    case "provider":
+      agentWorkspace.setView("providers");
+      openProvider(action.provider, false);
+      break;
+    case "refreshAll":
+      emit("refreshAll");
+      break;
+    case "checkInAll":
+      emit("checkInAll");
+      break;
+    case "addProvider":
+      agentWorkspace.setView("providers");
+      emit("add");
+      break;
+    case "openUsageSummary":
+      emit("openUsageSummary");
+      break;
+    case "openAnnouncements":
+      emit("openSiteAnnouncements");
+      break;
+    case "checkForUpdate":
+      emit("checkForUpdate");
+      break;
+    case "settings":
+      emit("settings");
+      break;
+  }
+}
 
 function updateSearch(value: string) {
   if (agentWorkspace.view === "agents") agentWorkspace.query = value;
@@ -207,6 +252,7 @@ const emit = defineEmits<{
     @open-cli="openRuntime"
     @open-announcements="emit('openSiteAnnouncements')"
     @clear-background-tasks="emit('clearBackgroundTasks')"
+    @open-command-palette="commandPaletteVisible = !commandPaletteVisible"
     @settings="emit('settings')"
   />
 
@@ -284,5 +330,14 @@ const emit = defineEmits<{
     @activate-runtime="emit('activateRuntime', $event)"
     @switch-cli-config="(provider, cliKind, model) => emit('switchCliConfig', provider, cliKind, model)"
     @launch="(provider, kind, context) => emit('launchTemporaryCli', provider, kind, context)"
+  />
+  <AppCommandPalette
+    v-if="commandPaletteOpened"
+    :visible="commandPaletteVisible"
+    :providers="providers"
+    :agents="cliRuntime.agents"
+    :agent-available="agentAvailable"
+    @close="commandPaletteVisible = false"
+    @execute="executeCommandPaletteAction"
   />
 </template>

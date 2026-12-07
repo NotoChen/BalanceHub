@@ -126,6 +126,25 @@ pub(crate) async fn open_config_directory(app: AppHandle) -> Result<(), String> 
     .await
 }
 
+/// 在系统文件管理器中打开已存在的本机工作目录，仅接受真实目录路径。
+#[tauri::command]
+pub(crate) async fn open_local_directory(app: AppHandle, path: String) -> Result<(), String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("目录路径为空".to_string());
+    }
+    run_blocking("打开工作目录", move || {
+        let target = std::path::PathBuf::from(&trimmed);
+        if !target.is_dir() {
+            return Err(format!("目录不存在或不可访问: {trimmed}"));
+        }
+        app.opener()
+            .open_path(target.to_string_lossy(), None::<&str>)
+            .map_err(|err| format!("无法打开目录: {err}"))
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn send_app_notification(
     settings: AppSettings,

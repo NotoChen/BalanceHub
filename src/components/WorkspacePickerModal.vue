@@ -14,7 +14,11 @@ import {
   settingValueDescription,
   settingValueLabel,
 } from "../utils/agent-setting-display";
-import { computed, shallowRef } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
+import {
+  loadSkipCliLaunchPreview,
+  saveSkipCliLaunchPreview,
+} from "../utils/cli-launch-preferences";
 import { Message } from "@arco-design/web-vue";
 import {
   IconCode,
@@ -107,7 +111,7 @@ const emit = defineEmits<{
   "update:historyQuery": [query: string];
   "update:historyRoleFilter": [role: AgentSessionRoleFilter];
   browse: [path?: string];
-  launch: [path?: string];
+  launch: [path?: string, options?: { forcePreview?: boolean }];
   forget: [path: string];
   "select-session": [row: AgentSessionRow];
   "view-session": [row: AgentSessionRow];
@@ -121,6 +125,17 @@ const runSettings = defineModel<TemporaryCliRunSettings>("runSettings", {
 });
 const capabilities = shallowRef<TemporaryCliSettingsCapabilities | null>(null);
 const store = useCliRuntimeStore();
+const skipPreview = ref(loadSkipCliLaunchPreview());
+watch(
+  () => props.visible,
+  (open) => {
+    if (open) skipPreview.value = loadSkipCliLaunchPreview();
+  },
+);
+function toggleSkipPreview(checked: boolean) {
+  skipPreview.value = checked;
+  saveSkipCliLaunchPreview(checked);
+}
 
 async function refreshCliTools() {
   try {
@@ -597,6 +612,14 @@ function handleVisibleChange(visible: boolean) {
           </div>
         </div>
         <div class="cli-launcher-actions">
+          <label class="cli-launcher-skip-preview" title="开启后点击启动直接拉起终端；按住 Option/Alt 点击仍可查看命令预览">
+            <input
+              type="checkbox"
+              :checked="skipPreview"
+              @change="toggleSkipPreview(($event.target as HTMLInputElement).checked)"
+            />
+            <span>跳过预览</span>
+          </label>
           <span class="cli-launcher-retention">{{
             sessionMode === "history"
               ? "继续原记录"
@@ -608,6 +631,7 @@ function handleVisibleChange(visible: boolean) {
             type="primary"
             size="large"
             :loading="launchPreviewLoading"
+            :title="skipPreview ? '直接启动（按住 Option/Alt 点击可先预览命令）' : '先预览命令再启动'"
             :disabled="
               (sessionMode === 'new' && browsing) ||
               launchLocked ||
@@ -618,7 +642,7 @@ function handleVisibleChange(visible: boolean) {
               terminalOptions.length === 0 ||
               historySelectionMissing
             "
-            @click="emit('launch', launchWorkdir)"
+            @click="emit('launch', launchWorkdir, { forcePreview: $event.altKey })"
           >
             <template #icon><icon-launch /></template
             >{{ sessionMode === "history" ? "继续" : "启动" }} {{ cliLabel }}

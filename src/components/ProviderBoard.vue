@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, ref, watch, type CSSProperties } from "
 import { storeToRefs } from "pinia";
 import { SearchX, ServerPlus } from "@lucide/vue";
 import ProviderCard from "./ProviderCard.vue";
+import ProviderCardContextMenu from "./ProviderCardContextMenu.vue";
 import ProviderBoardToolbar from "./ProviderBoardToolbar.vue";
 import { useFirstOpenLatch } from "../composables/useFirstOpenLatch";
 import ProviderSectionCards from "./ProviderSectionCards.vue";
@@ -146,10 +147,10 @@ const allBoardProviders = computed(() =>
   props.sections.flatMap((section) => section.providers),
 );
 const boardSummary = computed(() => summarizeProviderBoard(props.providers));
-const filterCounts = computed(() => countProviderFilters(allBoardProviders.value));
+const filterCounts = computed(() => countProviderFilters(allBoardProviders.value, pinnedProviderIds.value));
 const providerSections = computed(() => props.sections.map((section) => {
   const filtered = section.providers.filter((provider) => {
-    if (!providerMatchesFilter(provider, activeFilter.value)) return false;
+    if (!providerMatchesFilter(provider, activeFilter.value, pinnedProviderIds.value)) return false;
     if (hideDisabled.value && activeFilter.value === "all" && !provider.runtime.enabled) return false;
     return true;
   });
@@ -158,6 +159,22 @@ const providerSections = computed(() => props.sections.map((section) => {
     providers: sortProviders(filtered, sortMode.value, pinnedProviderIds.value),
   };
 }).filter((section) => section.providers.length > 0));
+const contextMenu = ref<{ providerId: string; x: number; y: number } | null>(null);
+const contextMenuProvider = computed(() =>
+  contextMenu.value
+    ? props.providers.find((item) => item.identity.id === contextMenu.value?.providerId) ?? null
+    : null,
+);
+function openCardContextMenu(provider: Provider, event: MouseEvent) {
+  const menuWidth = 204;
+  const menuHeight = 320;
+  const x = Math.min(Math.max(8, event.clientX), Math.max(8, window.innerWidth - menuWidth - 8));
+  const y = Math.min(Math.max(8, event.clientY), Math.max(8, window.innerHeight - menuHeight - 8));
+  contextMenu.value = { providerId: provider.identity.id, x, y };
+}
+function closeCardContextMenu() {
+  contextMenu.value = null;
+}
 const visibleProviderCount = computed(() =>
   providerSections.value.reduce((total, section) => total + section.providers.length, 0),
 );
@@ -295,6 +312,13 @@ function providerSwitchingCliKind(provider: Provider) {
       </div>
       <div class="provider-board-summary-chips">
         <button
+          v-if="filterCounts.pinned > 0"
+          type="button"
+          class="provider-board-summary-chip"
+          :class="{ active: activeFilter === 'pinned' }"
+          @click="activeFilter = activeFilter === 'pinned' ? 'all' : 'pinned'"
+        >已置顶 {{ filterCounts.pinned }}</button>
+        <button
           v-if="boardSummary.errorCount > 0"
           type="button"
           class="provider-board-summary-chip is-error"
@@ -368,6 +392,7 @@ function providerSwitchingCliKind(provider: Provider) {
           :refresh-queued="refreshInProgress && refreshQueuedProviderIds.has(provider.identity.id)"
           :pinned="pinnedProviderIds.has(provider.identity.id)"
           @click="emit('cardClick', $event)"
+          @context-menu="(provider, event) => openCardContextMenu(provider, event)"
           @pointerdown="(provider, event) => handleCardPointerDown(provider, event)"
           @enter="emit('cardClick', $event)"
           @toggle-pin="togglePinProvider($event)"
@@ -441,5 +466,23 @@ function providerSwitchingCliKind(provider: Provider) {
       @close="recommendationVisible = false"
       @switch="(provider, cliKind, model) => emit('switchCliConfig', provider, cliKind, model)"
     />
+
+    <Teleport to="body">
+      <ProviderCardContextMenu
+        :menu="contextMenu"
+        :provider="contextMenuProvider"
+        :pinned="Boolean(contextMenuProvider && pinnedProviderIds.has(contextMenuProvider.identity.id))"
+        @close="closeCardContextMenu"
+        @refresh="emit('refresh', $event)"
+        @reauthorize="emit('reauthorizeCard', $event)"
+        @check-in="emit('checkIn', $event)"
+        @toggle-pin="togglePinProvider($event)"
+        @open-models="emit('openAvailableModels', $event)"
+        @launch-cli="emit('launchTemporaryCli', $event)"
+        @copy-url="emit('copyUrl', $event)"
+        @edit="emit('edit', $event)"
+        @toggle="emit('toggle', $event)"
+      />
+    </Teleport>
   </section>
 </template>

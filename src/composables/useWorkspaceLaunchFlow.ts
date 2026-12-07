@@ -21,6 +21,7 @@ import type {
   WorkspaceDirectoryListing,
 } from "../stores/providers";
 import { agentCliLabel } from "../utils/cli-environment.ts";
+import { loadSkipCliLaunchPreview } from "../utils/cli-launch-preferences.ts";
 import { withTimeout } from "../utils/promise-timeout.ts";
 import { waitForTemporaryCliStart } from "../utils/temporary-cli-launch.ts";
 import {
@@ -215,7 +216,10 @@ export function useWorkspaceLaunchFlow(options: UseWorkspaceLaunchFlowOptions) {
     };
   }
 
-  async function launchWorkspace(path?: string) {
+  async function launchWorkspace(
+    path?: string,
+    launchOptions?: { forcePreview?: boolean },
+  ) {
     const input = buildLaunchInput(path);
     if (!input) return;
 
@@ -263,6 +267,9 @@ export function useWorkspaceLaunchFlow(options: UseWorkspaceLaunchFlowOptions) {
         resume: resume ? { ...resume, cliPath: preview.cliPath } : null,
         preview,
       };
+      if (loadSkipCliLaunchPreview() && !launchOptions?.forcePreview) {
+        confirmWorkspaceLaunch();
+      }
     } catch (error) {
       if (
         requestId !== previewRequestId ||

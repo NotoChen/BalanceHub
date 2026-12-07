@@ -16,6 +16,7 @@ import { agentAssetScopeLabels } from "../../utils/agent-asset-labels";
 
 const props = defineProps<{
   agents: AgentCliDescriptor[];
+  detectedKinds?: ReadonlySet<AgentCliKind>;
   active: boolean;
   workspace?: string;
   query: string;
@@ -24,6 +25,8 @@ const publications = useAgentConfigurationSourcesStore();
 const wsl = useAgentWslStore();
 const environment = ref("");
 const agentFilter = ref<AgentCliKind | null>(null);
+const onlyNonEmpty = ref(false);
+const showUninstalledFilters = ref(false);
 const selectedAgent = ref<AgentCliKind | null>(null);
 const runtimeScope = computed<AgentRuntimeScope>(() => environment.value
   ? { kind: "wsl", distro_id: environment.value } : { kind: "native" });
@@ -33,21 +36,37 @@ const model = reactive(useAgentConfiguration({ agentKind: selectedAgent, workspa
 const entries = computed(() => props.agents.map((agent) => ({ agent, entry: cache.value.get(agent.kind, workspace.value) })));
 const loading = computed(() => entries.value.some(({ entry }) => entry.loading));
 const query = computed(() => props.query.trim().toLocaleLowerCase());
-const groups = computed(() => entries.value.map(({ agent, entry }) => {
+const groups = computed(() => entries.value.map(({ agent, entry }, index) => {
   // Keep inaccessible candidates visible; only a confirmed missing file is omitted.
   // Search must not turn an existing file into an Agent with no rules.
   const sources = (entry.value?.sources ?? []).filter((source) => source.format === "markdown"
     && (!source.revision.isMissing || source.access.kind !== "ready"))
     .sort((left, right) => Number(left.scope === "workspace") - Number(right.scope === "workspace") || left.path.localeCompare(right.path));
-  return { agent, entry, sources, ruleCount: sources.filter((source) => source.contentState === "nonEmpty").length };
-}));
+  const ruleCount = sources.filter((source) => source.contentState === "nonEmpty").length;
+  const detected = Boolean(props.detectedKinds?.has(agent.kind));
+  return { agent, entry, sources, ruleCount, detected, index };
+}).sort((left, right) =>
+  Number(right.ruleCount > 0) - Number(left.ruleCount > 0)
+  || Number(right.detected) - Number(left.detected)
+  || Number(right.sources.length > 0) - Number(left.sources.length > 0)
+  || left.index - right.index,
+));
+const primaryGroups = computed(() => groups.value.filter((group) =>
+  group.detected || group.ruleCount > 0 || group.sources.length > 0 || agentFilter.value === group.agent.kind,
+));
+const mutedGroups = computed(() => groups.value.filter((group) =>
+  !group.detected && group.ruleCount === 0 && group.sources.length === 0 && agentFilter.value !== group.agent.kind,
+));
 const selectedGroups = computed(() => groups.value.filter(({ agent }) =>
   !agentFilter.value || agentFilter.value === agent.kind));
-const files = computed(() => selectedGroups.value.flatMap(({ agent, sources }) => sources
+const allFilteredFiles = computed(() => selectedGroups.value.flatMap(({ agent, sources }) => sources
   .filter((source) => !query.value || [agent.label, agent.kind, source.label, source.path]
     .join("\n").toLocaleLowerCase().includes(query.value))
   .map((source) => ({ agent, source }))));
-const ruleCount = computed(() => files.value.filter(({ source }) => source.contentState === "nonEmpty").length);
+const files = computed(() => onlyNonEmpty.value
+  ? allFilteredFiles.value.filter(({ source }) => source.contentState === "nonEmpty")
+  : allFilteredFiles.value);
+const ruleCount = computed(() => allFilteredFiles.value.filter(({ source }) => source.contentState === "nonEmpty").length);
 const failedGroups = computed(() => selectedGroups.value.filter(({ entry }) => entry.error));
 const readingAgentNames = computed(() => selectedGroups.value
   .filter(({ entry }) => entry.loading || (!entry.value && !entry.error))
@@ -104,15 +123,29 @@ defineExpose({ refresh });
       <div class="instruction-source-filters">
         <div class="instruction-agent-filters" role="group" aria-label="筛选已有规则的 Agent">
           <button type="button" :aria-pressed="!agentFilter" @click="agentFilter = null">全部</button>
-          <button v-for="group in groups" :key="group.agent.kind" type="button" :aria-pressed="agentFilter === group.agent.kind" @click="agentFilter = group.agent.kind">
+          <button v-for="group in primaryGroups" :key="group.agent.kind" type="button" :class="{ 'is-muted': !group.detected && group.ruleCount === 0 }" :aria-pressed="agentFilter === group.agent.kind" @click="agentFilter = group.agent.kind">
             <AgentCliIcon :kind="group.agent.kind" :size="15" />{{ group.agent.label }}
             <span v-if="group.entry.value && !group.entry.error" class="instruction-filter-count">{{ group.ruleCount }}</span>
           </button>
+          <template v-if="showUninstalledFilters">
+            <button v-for="group in mutedGroups" :key="group.agent.kind" type="button" class="is-muted" :aria-pressed="agentFilter === group.agent.kind" @click="agentFilter = group.agent.kind">
+              <AgentCliIcon :kind="group.agent.kind" :size="15" />{{ group.agent.label }}
+              <span v-if="group.entry.value && !group.entry.error" class="instruction-filter-count">{{ group.ruleCount }}</span>
+            </button>
+          </template>
+          <button v-if="mutedGroups.length" type="button" class="instruction-filter-more" @click="showUninstalledFilters = !showUninstalledFilters">
+            {{ showUninstalledFilters ? '收起未安装' : `更多未安装 (${mutedGroups.length})` }}
+          </button>
         </div>
-        <a-select v-if="wsl.supported === true && wsl.inventory?.distributions.length" v-model="environment" size="small" aria-label="已有规则的运行环境">
-          <a-option value="">本机</a-option>
-          <a-option v-for="distro in wsl.inventory.distributions" :key="distro.id" :value="distro.id" :disabled="!distro.running || Boolean(distro.error)">WSL · {{ distro.name }}{{ distro.running ? '' : '（已停止）' }}</a-option>
-        </a-select>
+        <div class="instruction-source-filter-right">
+          <button type="button" class="instruction-nonempty-toggle" :aria-pressed="onlyNonEmpty" @click="onlyNonEmpty = !onlyNonEmpty">
+            仅看已填写
+          </button>
+          <a-select v-if="wsl.supported === true && wsl.inventory?.distributions.length" v-model="environment" size="small" aria-label="已有规则的运行环境">
+            <a-option value="">本机</a-option>
+            <a-option v-for="distro in wsl.inventory.distributions" :key="distro.id" :value="distro.id" :disabled="!distro.running || Boolean(distro.error)">WSL · {{ distro.name }}{{ distro.running ? '' : '（已停止）' }}</a-option>
+          </a-select>
+        </div>
       </div>
       <p v-if="environment" class="instruction-source-note">当前查看所选 WSL 发行版的用户规则。</p>
     </header>
@@ -181,6 +214,14 @@ defineExpose({ refresh });
 .instruction-agent-filters button { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 6px; padding: 6px 10px; background: transparent; color: var(--surface-ink-soft); font: inherit; font-size: 12px; cursor: pointer; }
 .instruction-agent-filters button:hover { background: var(--surface-panel-soft); }
 .instruction-agent-filters button[aria-pressed="true"] { background: var(--surface-accent-soft); color: var(--surface-accent); font-weight: 600; }
+.instruction-agent-filters button.is-muted { opacity: 0.56; }
+.instruction-agent-filters button.is-muted:hover,
+.instruction-agent-filters button.is-muted[aria-pressed="true"] { opacity: 0.95; }
+.instruction-agent-filters button.instruction-filter-more { border: 1px dashed var(--surface-line-strong); color: var(--surface-ink-soft); font-size: 11px; }
+.instruction-source-filter-right { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.instruction-nonempty-toggle { border: 1px solid var(--surface-line); border-radius: 6px; padding: 5px 10px; background: transparent; color: var(--surface-ink-soft); font: inherit; font-size: 12px; cursor: pointer; transition: background 150ms ease, border-color 150ms ease, color 150ms ease; }
+.instruction-nonempty-toggle:hover { border-color: var(--surface-line-strong); color: var(--surface-ink); }
+.instruction-nonempty-toggle[aria-pressed="true"] { border-color: var(--surface-accent); background: var(--surface-accent-soft); color: var(--surface-accent); font-weight: 600; }
 .instruction-agent-filters button:focus-visible { outline: 2px solid var(--surface-accent); outline-offset: 2px; }
 .instruction-filter-count { font-size: 11px; font-variant-numeric: tabular-nums; }
 .instruction-source-filters :deep(.arco-select-view) { width: min(240px, 100%); }

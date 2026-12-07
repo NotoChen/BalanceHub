@@ -29,6 +29,7 @@ import AgentCliIcon from "../AgentCliIcon.vue";
 
 const props = defineProps<{
   agents: AgentCliDescriptor[];
+  detectedKinds?: ReadonlySet<AgentCliKind>;
   active: boolean;
   workspace?: string;
   query: string;
@@ -268,7 +269,8 @@ function configure(set: AgentInstructionSet) {
   void wsl.ensure();
   savedTemplate.value = null;
   targetSet.value = set;
-  targetKind.value = props.agents[0]?.kind ?? null;
+  const preferredAgent = props.agents.find((agent) => props.detectedKinds?.has(agent.kind));
+  targetKind.value = preferredAgent?.kind ?? props.agents[0]?.kind ?? null;
 }
 function editTarget() {
   const set = targetSet.value;
@@ -325,7 +327,7 @@ defineExpose({ refresh });
 
 <template>
   <section class="agent-instructions-panel" aria-label="工作规则">
-    <AgentInstructionSources ref="existingRules" :active="active" :agents="agents" :workspace="workspace" :query="query" />
+    <AgentInstructionSources ref="existingRules" :active="active" :agents="agents" :detected-kinds="detectedKinds" :workspace="workspace" :query="query" />
     <section class="instruction-library" aria-labelledby="instruction-library-title" :aria-busy="loading || undefined">
       <header class="instruction-library-header">
         <div class="instruction-library-heading">
@@ -390,6 +392,7 @@ defineExpose({ refresh });
       :visible="draftOpen"
       :original="original"
       :agents="agents"
+      :detected-kinds="detectedKinds"
       :saving="saving"
       :error="draftError"
       @close="draftOpen = false"
@@ -399,6 +402,7 @@ defineExpose({ refresh });
     <AgentInstructionTargetModal
       :set="targetSet"
       :agents="agents"
+      :detected-kinds="detectedKinds"
       :distributions="wsl.supported === true ? wsl.inventory?.distributions : undefined"
       v-model:environment="targetEnvironment"
       v-model:agent-kind="targetKind"

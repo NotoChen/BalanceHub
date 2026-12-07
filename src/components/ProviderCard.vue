@@ -64,6 +64,7 @@ const emit = defineEmits<{
   click: [provider: Provider, event: MouseEvent];
   pointerdown: [provider: Provider, event: PointerEvent];
   enter: [provider: Provider, event: KeyboardEvent];
+  contextMenu: [provider: Provider, event: MouseEvent];
   togglePin: [provider: Provider];
   openCliInstances: [provider: Provider, cliKind: AgentCliKind];
   switchCliConfig: [provider: Provider, cliKind: AgentCliKind];
@@ -187,6 +188,7 @@ function forwardOpenCliInstances(provider: Provider, cliKind: AgentCliKind) {
     :title="title"
     :style="dragStyle"
     @click="handleClick"
+    @contextmenu.prevent.stop="interactive && emit('contextMenu', provider, $event)"
     @dragstart.prevent
     @pointerdown="handlePointerDown"
     @keydown.enter="handleEnter"

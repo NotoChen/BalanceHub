@@ -103,55 +103,77 @@ export function useAgentDashboard(options: { active: Ref<boolean>; cliRuntime: R
   });
   const cards = computed(() => {
     const needle = navigation.query.trim().toLocaleLowerCase();
-    const mapped = orderedAgents.value.filter((agent) => (!navigation.agentFilter || agent.kind === navigation.agentFilter)
-      && (!needle || `${agent.label} ${agent.kind}`.toLocaleLowerCase().includes(needle))).map((agent) => {
-      const saved = overview.get(agent.kind, workspacePath.value);
-      const probe = saved?.probe ?? cli.cliEnvironmentProbe?.tools.find((tool) => tool.kind === agent.kind);
-      const refreshing = Boolean(overview.refreshing[overview.key(agent.kind, workspacePath.value)]);
-      const agentInstallations = installations.value.filter((installation) => installation.agentKind === agent.kind);
-      const selectedPath = probe?.path || settings.settings.agentCliPaths[agent.kind] || null;
-      const selectedVersion = probe?.version || null;
-      const counts = catalog.catalog?.counts[agent.kind] ?? { skill: null, mcp: null, extension: null };
-      const hookCount = catalog.catalog?.inventory.hookRuleCounts.find((entry) => entry.agentKind === agent.kind)?.ruleCount ?? null;
-      const runningCount = activeSessions.value.filter((session) => session.agentKind === agent.kind && isConfirmedAgentRuntimeSession(session)).length;
-      const canLaunch = probe ? availableCliKinds({ tools: [probe] }, "temporaryLaunch").includes(agent.kind) : false;
-      const hasConfiguredAssets = Boolean(
-        (counts.skill ?? 0) > 0 || (counts.mcp ?? 0) > 0 || (counts.extension ?? 0) > 0 || (hookCount ?? 0) > 0,
-      );
-      const presenceTier = agentPresenceTier({
-        runningCount,
-        installations: agentInstallations,
-        selectedPath,
-        selectedVersion,
-        canLaunch,
-        hasConfiguredAssets,
+    const mapped = orderedAgents.value
+      .filter((agent) => !navigation.agentFilter || agent.kind === navigation.agentFilter)
+      .map((agent) => {
+        const saved = overview.get(agent.kind, workspacePath.value);
+        const probe = saved?.probe ?? cli.cliEnvironmentProbe?.tools.find((tool) => tool.kind === agent.kind);
+        const refreshing = Boolean(overview.refreshing[overview.key(agent.kind, workspacePath.value)]);
+        const agentInstallations = installations.value.filter((installation) => installation.agentKind === agent.kind);
+        const selectedPath = probe?.path || settings.settings.agentCliPaths[agent.kind] || null;
+        const selectedVersion = probe?.version || null;
+        const counts = catalog.catalog?.counts[agent.kind] ?? { skill: null, mcp: null, extension: null };
+        const hookCount = catalog.catalog?.inventory.hookRuleCounts.find((entry) => entry.agentKind === agent.kind)?.ruleCount ?? null;
+        const runningCount = activeSessions.value.filter((session) => session.agentKind === agent.kind && isConfirmedAgentRuntimeSession(session)).length;
+        const canLaunch = probe ? availableCliKinds({ tools: [probe] }, "temporaryLaunch").includes(agent.kind) : false;
+        const hasConfiguredAssets = Boolean(
+          (counts.skill ?? 0) > 0 || (counts.mcp ?? 0) > 0 || (counts.extension ?? 0) > 0 || (hookCount ?? 0) > 0,
+        );
+        const presenceTier = agentPresenceTier({
+          runningCount,
+          installations: agentInstallations,
+          selectedPath,
+          selectedVersion,
+          canLaunch,
+          hasConfiguredAssets,
+        });
+        const lifecycleTargets = lifecycleStore.catalog?.targets.filter((target) => target.agentKind === agent.kind) ?? [];
+        return {
+          agent,
+          presenceTier,
+          inventoryReady: Boolean(catalog.catalog),
+          installations: agentInstallations,
+          lifecycleTargets,
+          versionChecking: lifecycleStore.checkingVersions,
+          versionCheckError: lifecycleStore.error,
+          selectedPath,
+          selectedVersion,
+          counts,
+          hookCount,
+          historyCount: history.agentCounts.find((entry) => entry.agentKind === agent.kind) ?? null,
+          historyLoading: history.isLoading(agent.kind),
+          historyError: history.errorFor(agent.kind),
+          refreshing: Boolean(overview.rescanning[overview.key(agent.kind, workspacePath.value)]) || catalogLoading.value,
+          runningCount,
+          lastActivityAt: lastActivity.value.get(agent.kind) ?? null,
+          canLaunch,
+          configurationSnapshot: saved?.configuration ?? null,
+          configurationLoading: !saved?.configuration && refreshing,
+          configurationError: saved?.configurationError ?? "",
+          configurationStale: Boolean(saved?.configurationError),
+          modelSummary: saved?.model ?? null,
+        };
+      })
+      .filter((card) => {
+        if (!needle) return true;
+        const hasUpdate = card.lifecycleTargets.some((target) => target.version?.state === "updateAvailable");
+        const statusTokens = [
+          isAgentDetectedTier(card.presenceTier) ? "已安装 已检测 installed" : "未安装 uninstalled",
+          card.runningCount > 0 ? "运行中 running 活跃" : "",
+          hasUpdate ? "可更新 更新 update" : "",
+        ];
+        const haystack = [
+          card.agent.label,
+          card.agent.kind,
+          card.selectedPath,
+          card.selectedVersion,
+          ...statusTokens,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLocaleLowerCase();
+        return haystack.includes(needle);
       });
-      return {
-        agent,
-        presenceTier,
-        inventoryReady: Boolean(catalog.catalog),
-        installations: agentInstallations,
-        lifecycleTargets: lifecycleStore.catalog?.targets.filter((target) => target.agentKind === agent.kind) ?? [],
-        versionChecking: lifecycleStore.checkingVersions,
-        versionCheckError: lifecycleStore.error,
-        selectedPath,
-        selectedVersion,
-        counts,
-        hookCount,
-        historyCount: history.agentCounts.find((entry) => entry.agentKind === agent.kind) ?? null,
-        historyLoading: history.isLoading(agent.kind),
-        historyError: history.errorFor(agent.kind),
-        refreshing: Boolean(overview.rescanning[overview.key(agent.kind, workspacePath.value)]) || catalogLoading.value,
-        runningCount,
-        lastActivityAt: lastActivity.value.get(agent.kind) ?? null,
-        canLaunch,
-        configurationSnapshot: saved?.configuration ?? null,
-        configurationLoading: !saved?.configuration && refreshing,
-        configurationError: saved?.configurationError ?? "",
-        configurationStale: Boolean(saved?.configurationError),
-        modelSummary: saved?.model ?? null,
-      };
-    });
     return sortByAgentPresence(mapped, (card) => card.presenceTier);
   });
   const detectedKinds = computed(() => {

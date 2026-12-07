@@ -12,6 +12,7 @@ import { agentAssetScopeLabels } from "../../utils/agent-asset-labels";
 const props = defineProps<{
   set: AgentInstructionSet | null;
   agents: AgentCliDescriptor[];
+  detectedKinds?: ReadonlySet<AgentCliKind>;
   distributions?: WslDistribution[];
   environment: string;
   agentKind: AgentCliKind | null;
@@ -21,6 +22,19 @@ const props = defineProps<{
   error: string;
   writable: boolean;
 }>();
+const detectedAgents = computed(() =>
+  props.detectedKinds?.size
+    ? props.agents.filter((agent) => props.detectedKinds?.has(agent.kind))
+    : props.agents,
+);
+const undetectedAgents = computed(() =>
+  props.detectedKinds?.size
+    ? props.agents.filter((agent) => !props.detectedKinds?.has(agent.kind))
+    : [],
+);
+const undetectedSelected = computed(() =>
+  Boolean(props.agentKind && undetectedAgents.value.some((agent) => agent.kind === props.agentKind)),
+);
 const emit = defineEmits<{
   "update:environment": [value: string];
   "update:agentKind": [value: AgentCliKind];
@@ -68,12 +82,23 @@ const writeReason = computed(() => props.source?.actions.find(
         <fieldset class="instruction-target-section">
           <legend>选择 Agent</legend>
           <div class="instruction-agent-choices">
-            <label v-for="agent in agents" :key="agent.kind" class="instruction-choice" :class="{ 'is-selected': agentKind === agent.kind }">
+            <label v-for="agent in detectedAgents" :key="agent.kind" class="instruction-choice" :class="{ 'is-selected': agentKind === agent.kind }">
               <input type="radio" name="instruction-target-agent" :value="agent.kind" :checked="agentKind === agent.kind" @change="emit('update:agentKind', agent.kind)" />
               <AgentCliIcon :kind="agent.kind" :size="22" />
               <span>{{ agent.label }}</span>
             </label>
           </div>
+          <details v-if="undetectedAgents.length" class="instruction-undetected-group" :open="undetectedSelected">
+            <summary>未检测到本机安装的 Agent（{{ undetectedAgents.length }}）</summary>
+            <div class="instruction-agent-choices">
+              <label v-for="agent in undetectedAgents" :key="agent.kind" class="instruction-choice is-muted" :class="{ 'is-selected': agentKind === agent.kind }">
+                <input type="radio" name="instruction-target-agent" :value="agent.kind" :checked="agentKind === agent.kind" @change="emit('update:agentKind', agent.kind)" />
+                <AgentCliIcon :kind="agent.kind" :size="22" />
+                <span>{{ agent.label }}</span>
+                <em class="instruction-choice-tag">未安装</em>
+              </label>
+            </div>
+          </details>
           <p v-if="!agents.length" class="instruction-target-note">当前没有可选 Agent。</p>
         </fieldset>
         <fieldset class="instruction-target-section">
@@ -135,6 +160,12 @@ const writeReason = computed(() => props.source?.actions.find(
 .instruction-choice input { flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: var(--surface-accent); cursor: pointer; }
 .instruction-choice:hover { border-color: var(--surface-line-strong); background: var(--surface-panel-soft); }
 .instruction-choice.is-selected { border-color: var(--surface-accent); background: var(--surface-accent-soft); }
+.instruction-choice.is-muted { opacity: 0.62; }
+.instruction-choice.is-muted:hover,
+.instruction-choice.is-muted.is-selected { opacity: 1; }
+.instruction-choice-tag { margin-left: auto; color: var(--surface-ink-soft); font-size: 11px; font-style: normal; }
+.instruction-undetected-group { margin-top: 12px; }
+.instruction-undetected-group > summary { margin-bottom: 8px; color: var(--surface-ink-soft); font-size: 12px; cursor: pointer; user-select: none; }
 .instruction-choice:has(input:focus-visible) { outline: 2px solid var(--surface-accent); outline-offset: 2px; }
 .instruction-file-choices { display: grid; gap: 8px; }
 .instruction-file-info { display: grid; flex: 1; gap: 7px; }

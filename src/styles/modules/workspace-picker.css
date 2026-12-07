@@ -286,6 +286,23 @@
   color: var(--surface-muted);
   font-size: 11px;
 }
+.cli-launcher-skip-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--surface-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.cli-launcher-skip-preview input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--surface-accent);
+  cursor: pointer;
+}
 .cli-launcher-actions .arco-btn-primary {
   min-width: 148px;
   border-radius: 7px;

@@ -65,6 +65,7 @@ const props = defineProps<{
   providers: Provider[];
   installations: AgentInstallation[];
   cliRuntime: CliRuntimeSnapshot;
+  detectedKinds?: ReadonlySet<AgentCliKind>;
   runtimeSnapshot: AgentRuntimeSnapshot;
   runtimeSessions: AgentRuntimeSession[];
   runtimeLoading: boolean;
@@ -250,14 +251,17 @@ const agentOptions = computed(() => {
   );
   const options = new Map<
     AgentCliKind,
-    { kind: AgentCliKind; label: string; count: number | null }
+    { kind: AgentCliKind; label: string; count: number | null; detected: boolean; index: number }
   >();
+  let orderIndex = 0;
   for (const agent of props.cliRuntime.agents) {
     if (!agent.capabilities.sessionHistory) continue;
     options.set(agent.kind, {
       kind: agent.kind,
       label: agent.label,
       count: counts.get(agent.kind) ?? null,
+      detected: Boolean(props.detectedKinds?.has(agent.kind)),
+      index: orderIndex++,
     });
   }
   // 原生来源可能仍保留已卸载 Agent 的会话；没有运行时描述时退回 kind。
@@ -267,6 +271,8 @@ const agentOptions = computed(() => {
       kind: count.agentKind,
       label: count.agentKind,
       count: count.total ?? count.loadedCount,
+      detected: Boolean(props.detectedKinds?.has(count.agentKind)),
+      index: orderIndex++,
     });
   }
   // 没有计数时：首批结果回来前先保留选项避免闪动；已选了某个 Agent
@@ -274,11 +280,22 @@ const agentOptions = computed(() => {
   const showUnknown =
     Boolean(navigation.sessionAgentFilter) ||
     lastAgentCounts.value.length === 0;
-  return [...options.values()].filter((option) =>
-    option.count === null
-      ? showUnknown
-      : option.count > 0 || navigation.sessionAgentFilter === option.kind,
-  );
+  return [...options.values()]
+    .filter((option) =>
+      option.count === null
+        ? showUnknown
+        : option.count > 0 || navigation.sessionAgentFilter === option.kind,
+    )
+    .sort((left, right) => {
+      const leftCount = left.count ?? 0;
+      const rightCount = right.count ?? 0;
+      return (
+        Number(rightCount > 0) - Number(leftCount > 0)
+        || rightCount - leftCount
+        || Number(right.detected) - Number(left.detected)
+        || left.index - right.index
+      );
+    });
 });
 // 会话列表只加载项目颜色偏好；项目名和默认色仍由共享工具函数决定，
 // 与项目墙保持同一套配色真源。
@@ -522,7 +539,10 @@ defineExpose({ refresh });
             :key="option.kind"
             type="button"
             class="agent-session-rail-row"
-            :class="{ 'is-active': navigation.sessionAgentFilter === option.kind }"
+            :class="{
+              'is-active': navigation.sessionAgentFilter === option.kind,
+              'is-muted': Boolean(detectedKinds?.size) && !option.detected && !(option.count && option.count > 0),
+            }"
             :aria-pressed="navigation.sessionAgentFilter === option.kind"
             @click="navigation.selectAgent(option.kind)"
           >
@@ -787,6 +807,7 @@ defineExpose({ refresh });
       :scope-revision="handoffRevision"
       :providers="providers"
       :agents="cliRuntime.agents"
+      :detected-kinds="detectedKinds"
       @close="handoffRow = null"
       @launch="launchFromHandoff"
     />

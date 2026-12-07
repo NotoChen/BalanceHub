@@ -164,6 +164,13 @@ export function openConfigDirectory() {
   return invoke<void>("open_config_directory");
 }
 
+export function openLocalDirectory(path: string) {
+  if (isWebHost) {
+    return Promise.reject(new Error("当前网页环境不支持打开本机文件管理器"));
+  }
+  return invoke<void>("open_local_directory", { path });
+}
+
 export function checkAppUpdate() {
   return invoke<AppUpdateInfo | null>("check_app_update");
 }

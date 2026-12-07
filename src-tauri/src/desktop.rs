@@ -77,6 +77,7 @@ pub(crate) fn run() {
             open_log_directory,
             open_data_directory,
             open_config_directory,
+            open_local_directory,
             launch_temporary_cli,
             preview_temporary_cli_launch,
             get_temporary_cli_settings,

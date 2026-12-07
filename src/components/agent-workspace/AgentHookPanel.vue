@@ -15,6 +15,7 @@ import "../../styles/modules/agent-hook-panel.css";
 const props = defineProps<{
   catalog: AgentAssetCatalog | null;
   agents: AgentCliDescriptor[];
+  detectedKinds?: ReadonlySet<AgentCliKind>;
   agentFilter: AgentCliKind | null;
   query: string;
   focusedAssetId: string | null;
@@ -32,7 +33,13 @@ const emit = defineEmits<{
   manage: [id: string, kind: AgentCliKind | null]; retry: []; native: [id: string];
   installation: [kind: AgentCliKind, id: string];
 }>();
-const integrationAgents = computed(() => props.agents.filter((agent) => !props.agentFilter || agent.kind === props.agentFilter));
+const integrationAgents = computed(() =>
+  props.agents
+    .filter((agent) => !props.agentFilter || agent.kind === props.agentFilter)
+    .map((agent, index) => ({ agent, index, detected: Boolean(props.detectedKinds?.has(agent.kind)) }))
+    .sort((left, right) => Number(right.detected) - Number(left.detected) || left.index - right.index)
+    .map(({ agent }) => agent),
+);
 const integrationOpen = ref(false);
 function toggleIntegration(event: Event) { integrationOpen.value = (event.currentTarget as HTMLDetailsElement).open; }
 watch([integrationOpen, () => integrationAgents.value.map((agent) => agent.kind).join("|")], () => {

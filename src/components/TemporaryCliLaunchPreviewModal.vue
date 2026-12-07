@@ -23,6 +23,10 @@ import {
   settingValueDescription,
   settingValueLabel,
 } from "../utils/agent-setting-display";
+import {
+  loadSkipCliLaunchPreview,
+  saveSkipCliLaunchPreview,
+} from "../utils/cli-launch-preferences";
 import "../styles/modules/temporary-cli-preview.css";
 
 const props = defineProps<{
@@ -51,6 +55,17 @@ const environmentEntries = computed(() =>
   ),
 );
 const copiedCommand = ref(false);
+const skipNextPreview = ref(loadSkipCliLaunchPreview());
+watch(
+  () => props.visible,
+  (open) => {
+    if (open) skipNextPreview.value = loadSkipCliLaunchPreview();
+  },
+);
+function updateSkipNextPreview(checked: boolean) {
+  skipNextPreview.value = checked;
+  saveSkipCliLaunchPreview(checked);
+}
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 let copyRequestId = 0;
 
@@ -280,14 +295,24 @@ onBeforeUnmount(resetCopyState);
       </details>
 
       <footer class="temporary-cli-preview-actions">
-        <a-button @click="emit('update:visible', false)">
-          <template #icon><icon-close /></template>
-          取消
-        </a-button>
-        <a-button type="primary" @click="emit('confirm')">
-          <template #icon><icon-check /></template>
-          确认并启动
-        </a-button>
+        <label class="temporary-cli-preview-skip" title="开启后下次点击启动将直接拉起终端；按住 Option/Alt 点击启动按钮可临时恢复预览">
+          <input
+            type="checkbox"
+            :checked="skipNextPreview"
+            @change="updateSkipNextPreview(($event.target as HTMLInputElement).checked)"
+          />
+          <span>下次跳过预览直接启动</span>
+        </label>
+        <div class="temporary-cli-preview-action-buttons">
+          <a-button @click="emit('update:visible', false)">
+            <template #icon><icon-close /></template>
+            取消
+          </a-button>
+          <a-button type="primary" @click="emit('confirm')">
+            <template #icon><icon-check /></template>
+            确认并启动
+          </a-button>
+        </div>
       </footer>
     </div>
   </a-modal>

@@ -301,6 +301,13 @@
 .agent-session-rail-row.is-active em {
   color: color-mix(in srgb, var(--board-accent) 72%, var(--board-ink));
 }
+.agent-session-rail-row.is-muted {
+  opacity: 0.56;
+}
+.agent-session-rail-row.is-muted:hover,
+.agent-session-rail-row.is-muted.is-active {
+  opacity: 1;
+}
 .agent-session-rail-icon {
   display: inline-flex;
   width: 16px;
@@ -639,7 +646,17 @@
 .agent-session-row-actions {
   display: flex;
   flex-shrink: 0;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
+}
+.agent-session-quick-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+}
+.agent-session-quick-icon:hover {
+  opacity: 1;
 }
 .agent-session-activity {
   color: var(--board-muted);

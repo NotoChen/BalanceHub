@@ -41,6 +41,11 @@ const emit = defineEmits<{
 
 const filtersRef = ref<HTMLElement | null>(null);
 const filtered = computed(() => props.filter !== "all" || props.hasSearch);
+const visibleFilters = computed(() =>
+  providerFilters.filter((option) =>
+    option.value !== "pinned" || props.counts.pinned > 0 || props.filter === "pinned",
+  ),
+);
 
 function reset() {
   emit("reset");
@@ -59,7 +64,7 @@ function handleSortChange(event: Event) {
   <div ref="filtersRef" class="provider-board-toolbar">
     <RadioChoiceGroup
       :model-value="filter"
-      :options="providerFilters"
+      :options="visibleFilters"
       label="筛选中转站"
       class="provider-board-filters"
       option-class="provider-board-filter-option"

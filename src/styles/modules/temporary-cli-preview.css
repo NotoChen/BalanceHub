@@ -326,10 +326,37 @@
 
 .temporary-cli-preview-actions {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
   border-top: 1px solid var(--surface-line);
   padding-top: 14px;
+}
+
+.temporary-cli-preview-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--surface-muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.temporary-cli-preview-skip input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--surface-accent);
+  cursor: pointer;
+}
+
+.temporary-cli-preview-action-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 :root.theme-dark .temporary-cli-preview-runtime-item,

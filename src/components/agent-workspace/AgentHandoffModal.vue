@@ -26,6 +26,7 @@ const props = defineProps<{
   scopeRevision: string;
   providers: readonly Provider[];
   agents: readonly AgentCliDescriptor[];
+  detectedKinds?: ReadonlySet<AgentCliKind>;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -51,7 +52,16 @@ const selectedProvider = computed(
     ) ?? null,
 );
 const targetAgentOptions = computed(() =>
-  props.agents.map((agent) => ({ value: agent.kind, label: agent.label })),
+  props.agents
+    .map((agent, index) => ({
+      value: agent.kind,
+      detected: Boolean(props.detectedKinds?.has(agent.kind)),
+      index,
+      label: props.detectedKinds?.size && !props.detectedKinds.has(agent.kind)
+        ? `${agent.label}（未安装）`
+        : agent.label,
+    }))
+    .sort((left, right) => Number(right.detected) - Number(left.detected) || left.index - right.index),
 );
 const initialPrompt = computed(() => {
   const current = handoff.value;
@@ -103,11 +113,15 @@ async function load() {
     if (!selectedProviderId.value && launchableProviders.value.length) {
       selectedProviderId.value = launchableProviders.value[0].identity.id;
     }
-    if (!props.agents.some((agent) => agent.kind === selectedCliKind.value)) {
-      selectedCliKind.value =
-        props.agents.find((agent) => agent.kind === result.cliKind)?.kind ??
-        props.agents[0]?.kind ??
-        result.cliKind;
+    if (
+      !props.agents.some((agent) => agent.kind === selectedCliKind.value)
+      || (props.detectedKinds?.size && !props.detectedKinds.has(selectedCliKind.value))
+    ) {
+      const preferred = targetAgentOptions.value.find((option) => option.detected && option.value !== result.cliKind)
+        ?? targetAgentOptions.value.find((option) => option.detected)
+        ?? targetAgentOptions.value.find((option) => option.value === result.cliKind)
+        ?? targetAgentOptions.value[0];
+      selectedCliKind.value = preferred?.value ?? result.cliKind;
     }
   } catch (cause) {
     if (disposed || id !== request) return;

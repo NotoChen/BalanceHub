@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { Star } from "@lucide/vue";
 import {
   IconApps,
   IconCloud,
@@ -32,6 +33,11 @@ import {
 } from "../utils/model-comparison";
 import { useModelComparison } from "../composables/useModelComparison";
 import { useModelMetadata } from "../composables/useModelMetadata";
+import {
+  loadFavoriteModels,
+  saveFavoriteModels,
+  toggleFavoriteModel,
+} from "../utils/favorite-models";
 import ModelComparisonPanel from "./ModelComparisonPanel.vue";
 import ModelMetadataLine from "./ModelMetadataLine.vue";
 import "../styles/modules/available-models.css";
@@ -81,7 +87,15 @@ const page = ref(1);
 const sortMode = ref<ModelSort>("name");
 const viewMode = ref<ModelView>("rows");
 const onlyUnhealthy = ref(false);
+const onlyFavorites = ref(false);
+const favoriteModels = ref<Set<string>>(loadFavoriteModels());
 const modelList = ref<HTMLElement | null>(null);
+
+function toggleFavorite(name: string) {
+  const next = toggleFavoriteModel(favoriteModels.value, name);
+  favoriteModels.value = next;
+  saveFavoriteModels(next);
+}
 /// 比价面板的落点动作：把正在比较的模型写入所选 Agent 的默认配置。先收起
 /// 模型窗口，避免默认配置编辑器叠在两层弹窗下面。
 function switchComparisonProvider(providerId: string, cliKind: AgentCliKind) {
@@ -187,11 +201,21 @@ const availabilityRange = computed(() => {
     ? formatSuccessRate(min)
     : `${formatSuccessRate(min)}–${formatSuccessRate(max)}`;
 });
-const sourceModels = computed(() =>
-  onlyUnhealthy.value ? unhealthyModels.value : models.value,
+const favoriteMatchedCount = computed(() =>
+  models.value.filter((model) => favoriteModels.value.has(model)).length,
 );
+const sourceModels = computed(() => {
+  let list = onlyUnhealthy.value ? unhealthyModels.value : models.value;
+  if (onlyFavorites.value) {
+    list = list.filter((model) => favoriteModels.value.has(model));
+  }
+  return list;
+});
 watch(unhealthyModels, (models) => {
   if (models.length === 0) onlyUnhealthy.value = false;
+});
+watch(favoriteMatchedCount, (count) => {
+  if (count === 0) onlyFavorites.value = false;
 });
 
 function performanceFor(model: string): ProviderModelPerformance | undefined {
@@ -343,16 +367,25 @@ const metadata = useModelMetadata(
   computed(() => props.provider?.auth.credentialRevision),
 );
 const filteredModels = computed(() => {
-  if (!isPriceSort.value) return perfSortedModels.value;
-  const kind = sortMode.value === "priceIn" ? "input" : "output";
-  return [...keywordFilteredModels.value].sort((left, right) => {
-    const lp = modelSortPrice(metadata.models.value.get(left), kind);
-    const rp = modelSortPrice(metadata.models.value.get(right), kind);
-    if (lp == null && rp == null) return left.localeCompare(right);
-    if (lp == null) return 1;
-    if (rp == null) return -1;
-    return lp === rp ? left.localeCompare(right) : lp - rp;
-  });
+  const base = !isPriceSort.value
+    ? perfSortedModels.value
+    : [...keywordFilteredModels.value].sort((left, right) => {
+        const kind = sortMode.value === "priceIn" ? "input" : "output";
+        const lp = modelSortPrice(metadata.models.value.get(left), kind);
+        const rp = modelSortPrice(metadata.models.value.get(right), kind);
+        if (lp == null && rp == null) return left.localeCompare(right);
+        if (lp == null) return 1;
+        if (rp == null) return -1;
+        return lp === rp ? left.localeCompare(right) : lp - rp;
+      });
+  if (favoriteModels.value.size === 0) return base;
+  const starred: string[] = [];
+  const rest: string[] = [];
+  for (const name of base) {
+    if (favoriteModels.value.has(name)) starred.push(name);
+    else rest.push(name);
+  }
+  return starred.length ? [...starred, ...rest] : base;
 });
 const displayedModels = computed(() => filteredModels.value.slice((page.value - 1) * MODELS_PER_PAGE, page.value * MODELS_PER_PAGE));
 const modelRows = computed(() =>
@@ -360,6 +393,7 @@ const modelRows = computed(() =>
     const modelMetadata = metadata.models.value.get(name);
     return {
       name,
+      favorite: favoriteModels.value.has(name),
       performance: performanceFor(name),
       metadata: modelMetadata,
       price: modelPriceSummary(modelMetadata),
@@ -375,8 +409,9 @@ watch(vendorFilter, () => { page.value = 1; });
 watch(sortMode, () => { page.value = 1; });
 watch(viewMode, () => { page.value = 1; });
 watch(onlyUnhealthy, () => { page.value = 1; });
+watch(onlyFavorites, () => { page.value = 1; });
 watch(() => filteredModels.value.length, (count) => { page.value = Math.min(page.value, Math.max(1, Math.ceil(count / MODELS_PER_PAGE))); });
-watch([page, keyword, vendorFilter, viewMode, onlyUnhealthy], () => { if (modelList.value) modelList.value.scrollTop = 0; }, { flush: "post" });
+watch([page, keyword, vendorFilter, viewMode, onlyUnhealthy, onlyFavorites], () => { if (modelList.value) modelList.value.scrollTop = 0; }, { flush: "post" });
 
 const canRefresh = computed(() => Boolean(props.provider?.actions.models.canSync));
 
@@ -438,7 +473,7 @@ const priceScopeNote = computed(() =>
         </a-radio-group>
         <a-button :disabled="filteredModels.length === 0" @click="emit('copyAll', filteredModels)">
           <template #icon><icon-copy /></template>
-          {{ keyword.trim() || onlyUnhealthy ? '复制筛选结果' : '复制全部' }}
+          {{ keyword.trim() || onlyUnhealthy || onlyFavorites ? '复制筛选结果' : '复制全部' }}
         </a-button>
         <a-button type="primary" :loading="loading" :disabled="!canRefresh" @click="emit('refresh')">
           <template #icon><icon-refresh /></template>
@@ -449,7 +484,19 @@ const priceScopeNote = computed(() =>
         <div class="panel-load-error"><span>{{ error }}</span><a-button size="small" :disabled="!canRefresh" @click="emit('refresh')">重试</a-button></div>
       </a-alert>
 
-      <div v-if="vendorOptions.length" class="available-models-vendors" role="group" aria-label="按模型系列筛选">
+      <div v-if="vendorOptions.length || favoriteMatchedCount > 0 || onlyFavorites" class="available-models-vendors" role="group" aria-label="按模型系列筛选">
+        <button
+          v-if="favoriteMatchedCount > 0 || onlyFavorites"
+          type="button"
+          class="available-models-vendor-pill is-favorite"
+          :class="{ active: onlyFavorites }"
+          :aria-pressed="onlyFavorites"
+          @click="onlyFavorites = !onlyFavorites"
+        >
+          <Star :size="12" :fill="onlyFavorites ? 'currentColor' : 'none'" aria-hidden="true" />
+          <span>常用收藏</span>
+          <small>{{ favoriteMatchedCount }}</small>
+        </button>
         <button
           v-for="item in vendorOptions"
           :key="item.id"
@@ -573,14 +620,25 @@ const priceScopeNote = computed(() =>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in modelRows" :key="row.name">
+                <tr v-for="row in modelRows" :key="row.name" :class="{ 'is-favorite-row': row.favorite }">
                   <td class="available-models-table-model">
-                    <button
-                      type="button"
-                      class="available-model-table-name"
-                      :title="`${row.name} · 点击复制`"
-                      @click="emit('copy', row.name)"
-                    >{{ row.name }}</button>
+                    <div class="available-model-name-line">
+                      <button
+                        type="button"
+                        class="available-model-star"
+                        :class="{ active: row.favorite }"
+                        :aria-pressed="row.favorite"
+                        :aria-label="row.favorite ? `取消收藏 ${row.name}` : `收藏并置顶 ${row.name}`"
+                        :title="row.favorite ? '取消收藏' : '标星置顶（跨中转站生效）'"
+                        @click.stop="toggleFavorite(row.name)"
+                      ><Star :size="13" :fill="row.favorite ? 'currentColor' : 'none'" /></button>
+                      <button
+                        type="button"
+                        class="available-model-table-name"
+                        :title="`${row.name} · 点击复制`"
+                        @click="emit('copy', row.name)"
+                      >{{ row.name }}</button>
+                    </div>
                     <ModelMetadataLine :model="row.metadata" />
                   </td>
                   <template v-if="hasPerformance">
@@ -655,8 +713,17 @@ const priceScopeNote = computed(() =>
               v-for="row in modelRows"
               :key="row.name"
               class="available-model-card"
-              :class="{ 'has-comparison': row.comparisonCount > 1 }"
+              :class="{ 'has-comparison': row.comparisonCount > 1, 'is-favorite': row.favorite }"
             >
+              <button
+                type="button"
+                class="available-model-card-star"
+                :class="{ active: row.favorite }"
+                :aria-pressed="row.favorite"
+                :aria-label="row.favorite ? `取消收藏 ${row.name}` : `收藏并置顶 ${row.name}`"
+                :title="row.favorite ? '取消收藏' : '标星置顶（跨中转站生效）'"
+                @click.stop="toggleFavorite(row.name)"
+              ><Star :size="13" :fill="row.favorite ? 'currentColor' : 'none'" /></button>
               <button
                 type="button"
                 class="available-model-item"

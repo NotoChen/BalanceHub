@@ -70,6 +70,7 @@ const emit = defineEmits<{
   openAnnouncements: [];
   clearBackgroundTasks: [];
   settings: [];
+  openCommandPalette: [];
   startDrag: [event: MouseEvent];
   setSearchQuery: [value: string];
   setWorkspaceView: [value: AppWorkspaceView];
@@ -80,6 +81,8 @@ function updateSearchQuery(event: Event) {
 }
 
 const searchInput = ref<HTMLInputElement | null>(null);
+const isMacPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+const commandShortcutLabel = isMacPlatform ? "⌘K" : "Ctrl K";
 
 /// 搜索框里按 Esc 清空筛选，空状态下再按一次离开输入框；type=search 的
 /// 原生清空行为在 WebView 里并不一致，这里自己收口。
@@ -128,7 +131,15 @@ function handleGlobalShortcuts(event: KeyboardEvent) {
 
   if (event.altKey || event.shiftKey) return;
 
-  if (key === "f" || key === "k") {
+  if (key === "k") {
+    if (active?.closest(".arco-modal-wrapper, .arco-drawer-wrapper")) return;
+    if (hasOpenOverlay()) return;
+    event.preventDefault();
+    emit("openCommandPalette");
+    return;
+  }
+
+  if (key === "f") {
     if (active === searchInput.value) {
       event.preventDefault();
       searchInput.value?.select();
@@ -230,6 +241,14 @@ const announcementTooltip = computed(() => {
         >
           <X :size="14" :stroke-width="2" />
         </button>
+        <button
+          v-else
+          type="button"
+          class="topbar-command-kbd"
+          :title="`打开全局快捷命令面板 (${commandShortcutLabel})`"
+          aria-label="打开全局快捷命令面板"
+          @click.prevent.stop="emit('openCommandPalette')"
+        >{{ commandShortcutLabel }}</button>
       </label>
     </div>
 

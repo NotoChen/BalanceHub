@@ -13,6 +13,7 @@ import { ref } from "vue";
 
 function provider(
   values: {
+    id?: string;
     name?: string;
     remark?: string;
     baseUrl?: string;
@@ -165,6 +166,7 @@ test("status filters exclude disabled stations and distinguish unavailable, unli
     ]),
     {
       all: 8,
+      pinned: 0,
       checkIn: 1,
       error: 1,
       attention: 3,
@@ -204,6 +206,7 @@ test("attention includes exhausted balances even when the card prioritizes pendi
   );
   assert.deepEqual(countProviderFilters([dueAndEmpty]), {
     all: 1,
+    pinned: 0,
     checkIn: 1,
     error: 0,
     attention: 1,
@@ -252,6 +255,7 @@ test("protocol presets keep API Key credentials under their declared protocol an
   );
   assert.deepEqual(countProviderFilters(values), {
     all: 6,
+    pinned: 0,
     checkIn: 0,
     error: 0,
     attention: 0,
@@ -260,6 +264,16 @@ test("protocol presets keep API Key credentials under their declared protocol an
     api: 2,
     oauth: 0,
   });
+  const pinnedIds = new Set(["pinned-a", "pinned-b"]);
+  const pinnedA = { ...newAccount, identity: { ...newAccount.identity, id: "pinned-a" } };
+  const pinnedB = { ...genericKey, identity: { ...genericKey.identity, id: "pinned-b" } };
+  const unpinned = { ...subAccount, identity: { ...subAccount.identity, id: "unpinned-c" } };
+  const pinnedSet = [pinnedA, pinnedB, unpinned];
+  assert.deepEqual(
+    pinnedSet.filter((value) => providerMatchesFilter(value, "pinned", pinnedIds)),
+    [pinnedA, pinnedB],
+  );
+  assert.equal(countProviderFilters(pinnedSet, pinnedIds).pinned, 2);
 });
 
 test("one preset combines with search while counts describe every available preset", () => {
@@ -285,6 +299,7 @@ test("one preset combines with search while counts describe every available pres
 
   assert.deepEqual(countProviderFilters(scoped), {
     all: 2,
+    pinned: 0,
     checkIn: 1,
     error: 0,
     attention: 1,

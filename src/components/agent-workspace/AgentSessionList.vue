@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
-import { ArrowRight, Check, FileText, FolderOpen, MoreHorizontal, Terminal } from "@lucide/vue";
+import { ArrowRight, Check, Copy, ExternalLink, FileText, FolderOpen, MoreHorizontal, Terminal } from "@lucide/vue";
 import { Message } from "@arco-design/web-vue";
+import { openLocalDirectory } from "../../api/app";
+import { isWebHost } from "../../api/transport";
 import type {
   AgentCliDescriptor,
   AgentRuntimeSession,
@@ -121,13 +123,25 @@ onBeforeUnmount(() => {
     measurements: virtual.value.takeSnapshot(),
   });
 });
-async function copy(value: string) {
+async function copy(value: string, label = "已复制会话目录") {
   try {
     await copyText(value);
-    Message.success("已复制会话目录");
+    Message.success(label);
   } catch (error) {
     Message.error(error instanceof Error ? error.message : String(error));
   }
+}
+async function openWorkdir(row: AgentSessionRow) {
+  const path = row.session.workdir?.trim();
+  if (!path) return;
+  try {
+    await openLocalDirectory(path);
+  } catch (error) {
+    Message.error(error instanceof Error ? error.message : String(error));
+  }
+}
+function canOpenDirectory(row: AgentSessionRow) {
+  return !isWebHost && row.runtimeScope.kind === "native" && hasWorkdir(row);
 }
 </script>
 <template>
@@ -290,6 +304,28 @@ async function copy(value: string) {
               }}</span>
             </button>
             <div class="agent-session-row-actions">
+              <button
+                v-if="canOpenDirectory(entries[item.index].row)"
+                type="button"
+                class="agent-session-quick-icon"
+                :disabled="disabled"
+                :title="`在文件管理器打开：${entries[item.index].row.session.workdir}`"
+                aria-label="在文件管理器打开工作目录"
+                @click.stop="openWorkdir(entries[item.index].row)"
+              >
+                <ExternalLink :size="13" />
+              </button>
+              <button
+                v-if="entries[item.index].row.session.id"
+                type="button"
+                class="agent-session-quick-icon"
+                :disabled="disabled"
+                :title="`复制会话 ID：${entries[item.index].row.session.id}`"
+                aria-label="复制会话 ID"
+                @click.stop="copy(entries[item.index].row.session.id, '已复制会话 ID')"
+              >
+                <Copy :size="13" />
+              </button>
               <a-dropdown v-if="(allowRelocation && entries[item.index].row.projectRelocationAvailable) || (allowWorkspaceFilter && entries[item.index].row.workspaceId && hasWorkdir(entries[item.index].row))" trigger="click" position="br"><button type="button" :disabled="disabled" aria-label="更多会话操作"><MoreHorizontal :size="16" /></button><template #content><a-doption v-if="allowWorkspaceFilter && entries[item.index].row.workspaceId && hasWorkdir(entries[item.index].row)" @click="emit('workspaceFilter', entries[item.index].row.workspaceId)">只看此项目</a-doption><a-doption v-if="allowRelocation && entries[item.index].row.projectRelocationAvailable" :disabled="entries[item.index].row.activityState === 'active'" @click="emit('relocate', entries[item.index].row)">迁移项目会话</a-doption></template></a-dropdown>
               <button
                 type="button"

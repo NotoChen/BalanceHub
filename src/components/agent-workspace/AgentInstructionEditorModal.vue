@@ -12,6 +12,7 @@ const props = defineProps<{
   draft: AgentInstructionSet | null;
   original?: AgentInstructionSet;
   agents: AgentCliDescriptor[];
+  detectedKinds?: ReadonlySet<AgentCliKind>;
   saving: boolean;
   error: string;
 }>();
@@ -23,6 +24,20 @@ const emit = defineEmits<{
 }>();
 const supplementsOpen = ref(false);
 const expandedAgent = ref<AgentCliKind | null>(null);
+const sortedAgents = computed(() =>
+  props.agents
+    .map((agent, index) => ({
+      agent,
+      index,
+      hasAddition: Boolean(props.draft?.additions[agent.kind]?.trim()),
+      detected: Boolean(props.detectedKinds?.has(agent.kind)),
+    }))
+    .sort((left, right) =>
+      Number(right.hasAddition) - Number(left.hasAddition)
+      || Number(right.detected) - Number(left.detected)
+      || left.index - right.index,
+    ),
+);
 const additionCount = computed(() =>
   Object.values(props.draft?.additions ?? {}).filter((value) => value?.trim()).length,
 );
@@ -80,7 +95,7 @@ function updateAddition(kind: AgentCliKind, value: string) {
           </summary>
           <div v-if="supplementsOpen" class="instruction-additions">
             <p>只有个别 Agent 需要额外要求时才填写，应用时会追加在通用规则后。</p>
-            <div v-for="agent in agents" :key="agent.kind" class="instruction-addition">
+            <div v-for="{ agent, detected } in sortedAgents" :key="agent.kind" class="instruction-addition" :class="{ 'is-muted': detectedKinds?.size && !detected && !draft.additions[agent.kind]?.trim() }">
               <button
                 type="button"
                 class="instruction-addition-toggle"
@@ -90,7 +105,7 @@ function updateAddition(kind: AgentCliKind, value: string) {
               >
                 <AgentCliIcon :kind="agent.kind" :size="20" />
                 <strong>{{ agent.label }}</strong>
-                <span>{{ draft.additions[agent.kind]?.trim() ? '已填写补充' : '未填写' }}</span>
+                <span>{{ draft.additions[agent.kind]?.trim() ? '已填写补充' : detectedKinds?.size && !detected ? '未安装' : '未填写' }}</span>
                 <ChevronDown :size="16" :class="{ 'is-expanded': expandedAgent === agent.kind }" />
               </button>
               <div v-if="expandedAgent === agent.kind" :id="`instruction-addition-${agent.kind}`" class="instruction-addition-content">
@@ -131,6 +146,8 @@ function updateAddition(kind: AgentCliKind, value: string) {
 .instruction-common :deep(.content-editor) { height: clamp(280px, 42dvh, 560px); }
 .instruction-supplements { margin-top: 24px; border-top: 1px solid var(--surface-line); padding-top: 18px; }
 .instruction-supplements > summary { width: fit-content; max-width: 100%; color: var(--surface-ink); font-size: 13px; cursor: pointer; }
+.instruction-addition.is-muted { opacity: 0.62; }
+.instruction-addition.is-muted:hover { opacity: 1; }
 .instruction-supplements > summary > span { margin-left: 12px; color: var(--surface-ink-soft); font-size: 12px; }
 .instruction-additions { padding-top: 8px; }
 .instruction-addition { border-bottom: 1px solid var(--surface-line); }

@@ -59,6 +59,63 @@
   color: inherit;
 }
 
+.available-models-vendor-pill.is-favorite.active {
+  border-color: rgb(var(--orange-6));
+  background: color-mix(in srgb, rgb(var(--orange-6)) 12%, transparent);
+  color: rgb(var(--orange-6));
+}
+
+.available-model-name-line {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+.available-model-star,
+.available-model-card-star {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  padding: 0;
+  background: transparent;
+  color: var(--surface-muted);
+  opacity: 0.52;
+  cursor: pointer;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.available-model-card-star {
+  margin-left: 6px;
+  align-self: center;
+}
+
+.available-model-star:hover,
+.available-model-card-star:hover {
+  opacity: 1;
+  background: color-mix(in srgb, rgb(var(--orange-6)) 12%, transparent);
+  color: rgb(var(--orange-6));
+}
+
+.available-model-star.active,
+.available-model-card-star.active {
+  opacity: 1;
+  color: rgb(var(--orange-6));
+}
+
+tr.is-favorite-row {
+  background: color-mix(in srgb, rgb(var(--orange-6)) 5%, transparent);
+}
+
+.available-model-card.is-favorite {
+  border-color: color-mix(in srgb, rgb(var(--orange-6)) 36%, var(--surface-line));
+}
+
 .available-models-view-switch .arco-radio-button {
   display: inline-flex;
   align-items: center;

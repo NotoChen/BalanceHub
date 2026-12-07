@@ -152,6 +152,38 @@
   transform: scale(0.92);
 }
 
+.topbar-command-kbd {
+  display: inline-flex;
+  height: 20px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--surface-line);
+  border-radius: 5px;
+  padding: 0 5px;
+  background: var(--surface-panel-soft, rgba(148, 163, 184, 0.12));
+  color: var(--surface-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.topbar-command-kbd:hover,
+.topbar-command-kbd:focus-visible {
+  border-color: var(--surface-accent);
+  background: rgba(22, 93, 255, 0.1);
+  color: var(--surface-accent);
+  outline: none;
+}
+
 .topbar-drag-region {
   grid-area: drag;
   align-self: stretch;
