@@ -102,11 +102,7 @@ const protocolOptions = computed(() => props.providerProtocols.filter((descripto
 
 /// 称呼跟着选中的协议走，地址字段和占位示例一起改口。
 const scopeNoun = computed(() => providerScopeNoun(props.draft.identity.protocol));
-const baseUrlPlaceholder = computed(() =>
-  props.draft.identity.protocol === "cliProxyApi"
-    ? "http://127.0.0.1:8317"
-    : "https://relay.example.com",
-);
+const baseUrlPlaceholder = computed(() => "https://relay.example.com");
 /// 通用 API Key 只认 OpenAI 兼容地址；给出常见网关入口，省去用户自己拼版本段。
 const gatewayPresets = computed(() =>
   props.draft.identity.protocol === "api" ? PROVIDER_GATEWAY_PRESETS : [],

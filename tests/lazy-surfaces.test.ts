@@ -136,32 +136,6 @@ test("设置分区按当前分区加载", () => {
   assert.match(drawer, /const loadedSections = ref<ReadonlySet<string>>\(new Set\(\)\)/);
 });
 
-test("设置分区与 CPA 面板不再静态带入编辑器", () => {
-  // 这几个面板都会在首屏之外打开，但静态导入 ContentEditor 会把 565KB 的
-  // CodeMirror 一起拖进来，只有真正编辑时才该下载。
-  for (const file of [
-    "../src/components/oauth/CpaGatewayPanel.vue",
-    "../src/components/oauth/CpaSchedulingSection.vue",
-    "../src/components/oauth/CpaModelRulesSection.vue",
-  ]) {
-    const markup = source(file);
-    assert.doesNotMatch(
-      markup,
-      /^import (ContentEditor|CodeEditor) from /m,
-      `${file} 不能静态导入编辑器`,
-    );
-  }
-  const scheduling = source("../src/components/oauth/CpaSchedulingSection.vue");
-  assert.match(scheduling, /const CpaConfigDialog = defineAsyncComponent\(/);
-  assert.match(scheduling, /v-if="configOpened"/);
-  const rules = source("../src/components/oauth/CpaModelRulesSection.vue");
-  assert.match(rules, /const ContentEditor = defineAsyncComponent\(/);
-  assert.match(rules, /v-if="aliasEditorOpened"/);
-  const gateway = source("../src/components/oauth/CpaGatewayPanel.vue");
-  assert.match(gateway, /const CpaPluginsDialog = defineAsyncComponent\(/);
-  assert.match(gateway, /v-if="pluginsOpened"/);
-});
-
 test("按需界面专属样式随界面加载，不进入首屏 CSS", () => {
   const app = source("../src/styles/app.css");
   for (const [file, component] of [

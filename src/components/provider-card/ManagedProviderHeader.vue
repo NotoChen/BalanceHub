@@ -3,7 +3,6 @@ import { computed } from "vue";
 import AgentCliIcon from "../AgentCliIcon.vue";
 import ProviderCardHeaderMeta from "./ProviderCardHeaderMeta.vue";
 import WorkspaceCardHeader from "../workspace-card/WorkspaceCardHeader.vue";
-import cpaLogo from "../../assets/logos/cli-proxy-api.png";
 import type { AgentCliKind } from "../../stores/providers";
 import type { Provider } from "../../stores/provider-types";
 import {
@@ -31,20 +30,11 @@ const emit = defineEmits<{
 }>();
 const oauth = computed(() => props.provider.auth.oauth);
 const label = computed(() =>
-  oauth.value ? oauthVendorLabel(oauth.value.vendor) : "CPA",
+  oauth.value ? oauthVendorLabel(oauth.value.vendor) : "OAuth",
 );
 /// 标题和中转站卡片同一份规则：本地备注也算在名字里。没有名字时才退回
 /// 厂商名，卡片不至于只剩一枚图标。
 const cardTitle = computed(() => providerCardTitle(props.provider) || label.value);
-/// The gateway address is already an implementation detail; the host is the
-/// part that tells two gateways apart at a glance.
-const gatewayHost = computed(() => {
-  try {
-    return new URL(props.provider.identity.baseUrl).host;
-  } catch {
-    return props.provider.identity.baseUrl;
-  }
-});
 const plan = computed(() =>
   planLabel(
     props.provider.capabilities.subscription?.plan || oauth.value?.plan || "",
@@ -52,25 +42,17 @@ const plan = computed(() =>
 );
 </script>
 <template>
-  <!-- Vendor marks are artwork, not badges: the OAuth logos are transparent and
-       the gateway mark carries its own tile, so neither gets a frame behind it. -->
+  <!-- Vendor marks are artwork, not badges: the OAuth logos are transparent so
+       they need no frame behind them. -->
   <WorkspaceCardHeader :title="cardTitle">
     <template #icon
-      ><AgentCliIcon v-if="oauth" :kind="oauth.vendor" :size="30" /><img
-        v-else
-        class="brand-icon cpa-gateway-mark"
-        :src="cpaLogo"
-        width="34"
-        height="34"
-        alt=""
-        aria-hidden="true"
-        draggable="false"
+      ><AgentCliIcon v-if="oauth" :kind="oauth.vendor" :size="30"
     /></template>
     <template #subtitle
       ><span
         class="managed-card-subtitle"
         :title="oauth?.email || provider.identity.baseUrl"
-        >{{ oauth?.email || (oauth ? label : gatewayHost) }}</span
+        >{{ oauth?.email || label }}</span
       ></template
     >
     <template #meta>

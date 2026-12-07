@@ -53,7 +53,6 @@ pub struct ProviderActions {
     /// relay card.
     pub default_cli_config: bool,
     pub oauth_account: bool,
-    pub cpa_gateway: bool,
     pub app_imports: Vec<crate::models::ProviderAppImportOption>,
     pub account_management: bool,
     /// 编辑站点账号的用户名和显示名。
@@ -206,7 +205,6 @@ impl From<Provider> for ProviderView {
                     }
                 },
             oauth_account: provider.identity.protocol == ProviderProtocol::OAuth,
-            cpa_gateway: provider.identity.protocol == ProviderProtocol::CliProxyApi,
             app_imports: app_imports(&provider),
             account_management: provider_domain::capabilities::supports_account_management(
                 &provider,

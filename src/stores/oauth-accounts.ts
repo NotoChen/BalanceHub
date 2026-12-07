@@ -4,7 +4,7 @@ import type { OAuthImportPreview, OAuthLoginTask } from "./oauth-types";
 export const useOAuthAccountStore = defineStore("oauth-accounts", {
   state: () => ({
     visible: false,
-    view: "add" as "add" | "account" | "gateway" | "import" | "task",
+    view: "add" as "add" | "account" | "import" | "task",
     providerId: null as string | null,
     taskId: null as string | null,
     importedPreview: null as OAuthImportPreview | null,
@@ -22,9 +22,9 @@ export const useOAuthAccountStore = defineStore("oauth-accounts", {
       this.providerId = null;
       this.visible = true;
     },
-    openAccount(id: string, gateway = false) {
+    openAccount(id: string) {
       this.providerId = id;
-      this.view = gateway ? "gateway" : "account";
+      this.view = "account";
       this.visible = true;
     },
     openTask(id: string) {

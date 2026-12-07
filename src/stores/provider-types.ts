@@ -1,4 +1,4 @@
-import type { OAuthCredential, AccountQuotaSample, AccountSubscription, CpaGatewaySnapshot } from "./oauth-types";
+import type { OAuthCredential, AccountQuotaSample, AccountSubscription } from "./oauth-types";
 import type { ModelPrice } from "../api/model-catalog";
 import type {
   SessionMessageMetadata,
@@ -16,7 +16,7 @@ export type * from "./agent-session-types";
 
 export type AuthMode = "apiKey" | "accessToken" | "session" | "password";
 export type AuthSource = "manual" | "password" | "oauth";
-export type ProviderProtocol = "newApi" | "sub2Api" | "api" | "oauth" | "cliProxyApi";
+export type ProviderProtocol = "newApi" | "sub2Api" | "api" | "oauth";
 
 export interface ProviderAuthModeDescriptor {
   mode: AuthMode;
@@ -207,7 +207,6 @@ export interface ProviderActions {
   temporaryCli: boolean;
   defaultCliConfig: boolean;
   oauthAccount: boolean;
-  cpaGateway: boolean;
   appImports: ProviderAppImportOption[];
   accountManagement: boolean;
   /** 编辑站点账号的用户名和显示名。 */
@@ -410,7 +409,6 @@ export interface ProviderQuotaWindow {
 
 export interface ProviderCapabilities {
   subscription: AccountSubscription | null;
-  gateway: CpaGatewaySnapshot | null;
   checkInKnown: boolean;
   checkInSupported: boolean;
   checkInAuthModes: AuthMode[];

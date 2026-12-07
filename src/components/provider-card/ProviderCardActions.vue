@@ -82,7 +82,6 @@ const emit = defineEmits<{
   refresh: [provider: Provider];
   checkIn: [provider: Provider];
   remove: [provider: Provider];
-  cpaRenewAll: [provider: Provider];
   reauthorizeCard: [provider: Provider];
   interaction: [active: boolean];
 }>();
@@ -138,9 +137,7 @@ const renewal = computed(() => {
   return { label: "", tone: "", detail: "" };
 });
 const renewalTitle = computed(() =>
-  renewal.value.detail
-    ? `${oauth.value ? "OAuth" : "CPA 网关"} · ${renewal.value.detail}`
-    : "",
+  renewal.value.detail ? `OAuth · ${renewal.value.detail}` : "",
 );
 const reauthRecommended = computed(
   () =>
@@ -426,17 +423,6 @@ const menuListeners = {
           </a-doption>
         </template>
       </a-dropdown>
-
-      <CardIconButton
-        v-if="provider.actions.cpaGateway"
-        :disabled="!provider.runtime.enabled"
-        title="让网关里全部账号重新续期"
-        aria-label="全部续期"
-        @click.stop="emit('cpaRenewAll', provider)"
-        @pointerdown.stop
-      >
-        <RotateCcw :size="15" :stroke-width="1.9" />
-      </CardIconButton>
 
       <CardIconButton
         v-if="reauthRecommended"

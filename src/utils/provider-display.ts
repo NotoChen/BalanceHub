@@ -135,7 +135,6 @@ export function providerProtocolLabel(protocol: ProviderProtocol | Provider): st
     return protocol.protocolLabel?.trim() || providerProtocolLabel(protocol.identity.protocol);
   }
   if (protocol === "oauth") return "OAuth 账号";
-  if (protocol === "cliProxyApi") return "CPA";
   if (protocol === "sub2Api") return "Sub2API";
   if (protocol === "api") return "通用 API Key";
   return "NewAPI";

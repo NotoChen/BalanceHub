@@ -17,11 +17,7 @@ const ImportPanel = defineAsyncComponent(
   () => import("./OAuthImportPanel.vue"),
 );
 const TaskPanel = defineAsyncComponent(() => import("./OAuthTaskPanel.vue"));
-const GatewayPanel = defineAsyncComponent(
-  () => import("./CpaGatewayPanel.vue"),
-);
 const emit = defineEmits<{
-  edit: [provider: Provider];
   models: [provider: Provider];
 }>();
 const store = useOAuthAccountStore();
@@ -38,13 +34,11 @@ const task = computed(() =>
 const title = computed(() =>
   store.view === "account"
     ? provider.value?.identity.name || "账号管理"
-    : store.view === "gateway"
-      ? provider.value?.identity.name || "CPA 管理"
-      : store.view === "import"
-        ? "导入账号授权"
-        : store.view === "task"
-          ? "授权进度"
-          : "添加 OAuth 账号",
+    : store.view === "import"
+      ? "导入账号授权"
+      : store.view === "task"
+        ? "授权进度"
+        : "添加 OAuth 账号",
 );
 async function start(vendor: OAuthVendor, id: string | null = null) {
   if (starting.value) return;
@@ -68,11 +62,6 @@ function imported(id: string | null) {
   store.importedPreview = null;
   if (id) store.openAccount(id);
   else store.close();
-}
-function edit() {
-  const current = provider.value;
-  store.close();
-  if (current) emit("edit", current);
 }
 function models() {
   const current = provider.value;
@@ -134,14 +123,6 @@ function models() {
         :provider="provider"
         @authorize="start(provider.auth.oauth!.vendor, provider.identity.id)"
         @models="models"
-      />
-      <GatewayPanel
-        v-else-if="store.view === 'gateway' && provider"
-        :key="provider.identity.id"
-        :provider="provider"
-        @edit="edit"
-        @models="models"
-        @import="store.openImport($event)"
       />
       <ImportPanel
         v-else-if="store.view === 'import'"

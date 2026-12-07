@@ -182,6 +182,3 @@ impl Default for AppData {
 }
 mod oauth_account;
 pub use oauth_account::*;
-#[path = "models/cpa_gateway.rs"]
-mod cpa_gateway;
-pub use cpa_gateway::*;

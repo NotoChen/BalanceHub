@@ -71,7 +71,7 @@ impl ProviderService {
 
     pub fn save_provider(
         &self,
-        mut input: ProviderInput,
+        input: ProviderInput,
         options: ProviderSaveOptions,
     ) -> Result<ProviderSaveResult, String> {
         input.validate_advanced()?;
@@ -84,15 +84,6 @@ impl ProviderService {
             })
         {
             return Err("OAuth 账号请通过账号详情管理或重新授权".into());
-        }
-        if input.identity.protocol == crate::models::ProviderProtocol::CliProxyApi {
-            input.identity.base_url =
-                crate::models::normalize_cpa_base_url(&input.identity.base_url)?;
-            if input.auth.access_token.trim().is_empty() {
-                return Err("请填写 CPA 管理密钥".into());
-            }
-            input.auth.mode = crate::models::AuthMode::AccessToken;
-            input.automation.auto_shield = false;
         }
         let (saved, saved_provider_id, conflict) = self.mutate_decided(|data| {
             if let Some(stored) = input

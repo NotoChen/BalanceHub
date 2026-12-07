@@ -28,6 +28,24 @@ pub(super) enum BackupBeforeMigrate {
     No,
 }
 
+/// 移除已下线协议（如历史配置里遗留的 `cliProxyApi` 卡片），避免老配置文件
+/// 在反序列化枚举时整份失败。
+pub(super) fn strip_removed_protocols(value: &mut serde_json::Value) {
+    let Some(providers) = value
+        .get_mut("providers")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    providers.retain(|item| {
+        let protocol = item
+            .pointer("/identity/protocol")
+            .or_else(|| item.get("protocol"))
+            .and_then(serde_json::Value::as_str);
+        protocol != Some("cliProxyApi")
+    });
+}
+
 /// 读取并按需迁移一个配置文件。是否落盘由调用方决定。
 pub(super) fn read_app_data_file(
     path: &Path,
@@ -48,7 +66,8 @@ pub(super) fn read_app_data_text(
     }
     let parse_error =
         |error: serde_json::Error| format!("解析配置失败({}): {error}", path.display());
-    let value = serde_json::from_str::<serde_json::Value>(text).map_err(parse_error)?;
+    let mut value = serde_json::from_str::<serde_json::Value>(text).map_err(parse_error)?;
+    strip_removed_protocols(&mut value);
     let stored_version = value
         .get("schemaVersion")
         .and_then(serde_json::Value::as_u64)
@@ -362,4 +381,28 @@ pub(super) fn backup_legacy_file(path: &Path, version: u32, text: &str) -> Optio
     }
     fs::write(&backup_path, text).ok()?;
     Some(backup_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_removed_protocols;
+    use serde_json::json;
+
+    #[test]
+    fn strip_removed_protocols_drops_legacy_cpa_entries_and_keeps_others() {
+        let mut value = json!({
+            "schemaVersion": 12,
+            "providers": [
+                { "identity": { "id": "p1", "protocol": "newApi" } },
+                { "identity": { "id": "cpa-1", "protocol": "cliProxyApi" } },
+                { "id": "cpa-legacy", "protocol": "cliProxyApi" },
+                { "identity": { "id": "p2", "protocol": "sub2Api" } }
+            ]
+        });
+        strip_removed_protocols(&mut value);
+        let providers = value["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0]["identity"]["id"], "p1");
+        assert_eq!(providers[1]["identity"]["id"], "p2");
+    }
 }

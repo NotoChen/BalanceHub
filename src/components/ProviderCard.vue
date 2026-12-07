@@ -76,7 +76,6 @@ const emit = defineEmits<{
   openCheckInRecords: [provider: Provider];
   addProviderToApp: [provider: Provider, target: ProviderAppImportTarget];
   launchTemporaryCli: [provider: Provider];
-  cpaRenewAll: [provider: Provider];
   reauthorizeCard: [provider: Provider];
   copyUrl: [provider: Provider];
   copyInvite: [provider: Provider];
@@ -89,9 +88,8 @@ const emit = defineEmits<{
   interaction: [active: boolean];
 }>();
 
-const managed = computed(() => props.provider.actions.oauthAccount || props.provider.actions.cpaGateway);
+const managed = computed(() => props.provider.actions.oauthAccount);
 const managedAccent = computed(() => {
-  if (props.provider.actions.cpaGateway) return "provider-card-cpa";
   const vendor = props.provider.auth.oauth?.vendor;
   return vendor ? `provider-card-vendor-${vendor}` : "";
 });
@@ -116,7 +114,6 @@ const actionListeners = {
   addProviderToApp: (provider: Provider, target: ProviderAppImportTarget) =>
     emit("addProviderToApp", provider, target),
   launchTemporaryCli: (provider: Provider) => emit("launchTemporaryCli", provider),
-  cpaRenewAll: (provider: Provider) => emit("cpaRenewAll", provider),
   reauthorizeCard: (provider: Provider) =>
     emit("reauthorizeCard", provider),
   copyUrl: (provider: Provider) => emit("copyUrl", provider),

@@ -21,8 +21,8 @@ test("点击中转站卡片打开详情，而不是直接进入编辑或签到",
   assert.match(clickHandler, /options\.openDetail\(provider\);/);
   assert.doesNotMatch(clickHandler, /checkIn/);
   assert.doesNotMatch(clickHandler, /openEditProvider/);
-  // OAuth / CPA 卡仍交给账号面板：那里已经有授权、额度和测活的完整事实。
-  assert.match(clickHandler, /oauth\.openAccount\(provider\.identity\.id, provider\.actions\.cpaGateway\)/);
+  // OAuth 卡仍交给账号面板：那里已经有授权、额度和测活的完整事实。
+  assert.match(clickHandler, /oauth\.openAccount\(provider\.identity\.id\)/);
 });
 
 test("详情面按 id 跟随 store，刷新后不丢当前卡片", () => {

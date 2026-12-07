@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Download, Send } from "@lucide/vue";
+import { Download } from "@lucide/vue";
 import {
   exportOAuthAccount,
   exportOAuthAccountText,
-  sendOAuthToCpa,
 } from "../../api/oauth-accounts";
 import { isWebHost } from "../../api/transport.ts";
 import { downloadTextFile } from "../../utils/download";
 import { useProviderStore } from "../../stores/providers";
-import { confirmAction } from "../../composables/provider-credential-dialogs";
 import type {
   OAuthAccountDetails,
   OAuthExportFormat,
@@ -24,7 +22,6 @@ const format = ref<OAuthExportFormat>(
     "balanceHub",
 );
 const pause = ref(true);
-const gatewayId = ref<string>();
 const busy = ref(false);
 const error = ref("");
 const resultMessage = ref("");
@@ -65,19 +62,6 @@ watch(
       options.find((option) => option.available)?.format ?? "balanceHub";
   },
 );
-const gateways = computed(() =>
-  store.providers
-    .filter((provider) => provider.actions.cpaGateway)
-    .map((provider) => ({
-      value: provider.identity.id,
-      label: provider.displayLabel,
-    })),
-);
-const cpaAvailable = computed(
-  () =>
-    props.account.exportOptions.find((option) => option.format === "cpa")
-      ?.available,
-);
 
 async function exportFile() {
   if (busy.value || !current.value?.available) return;
@@ -116,40 +100,6 @@ async function exportFile() {
     }
   } catch (cause) {
     if (!disposed) error.value = String(cause);
-  } finally {
-    busy.value = false;
-  }
-}
-async function transfer() {
-  if (busy.value || !gatewayId.value || !cpaAvailable.value) return;
-  const targetId = gatewayId.value;
-  const id = props.account.provider.identity.id;
-  const targetName =
-    gateways.value.find((gateway) => gateway.value === targetId)?.label ||
-    "所选 CPA";
-  busy.value = true;
-  try {
-    const confirmed = await confirmAction(
-      "发送授权到 CPA",
-      `这会将原始账号授权上传到「${targetName}」，并暂停 BalanceHub 对该账号的续期，由 CPA 接管。`,
-      "发送并交接续期",
-      "warning",
-    );
-    if (!confirmed || disposed) return;
-    error.value = "";
-    resultMessage.value = "";
-    const result = await sendOAuthToCpa(id, targetId);
-    store.upsertProvider(result.provider);
-    if (!disposed) {
-      resultMessage.value = result.instructions;
-      emit("changed");
-    }
-    void store.refreshByIds([targetId]).catch(() => {});
-  } catch (cause) {
-    if (!disposed) {
-      error.value = String(cause);
-      emit("changed");
-    }
   } finally {
     busy.value = false;
   }
@@ -205,15 +155,6 @@ async function transfer() {
         @click="exportFile"
         ><template #icon><Download :size="15" /></template
         >保存授权文件</a-button
-      >
-    </div>
-    <div v-if="gateways.length && cpaAvailable" class="oauth-cpa-send">
-      <a-select
-        v-model="gatewayId"
-        :options="gateways"
-        placeholder="选择已连接的 CPA"
-      /><a-button :disabled="!gatewayId" :loading="busy" @click="transfer"
-        ><template #icon><Send :size="14" /></template>发送到 CPA</a-button
       >
     </div>
     <a-alert v-if="error" type="error">{{ error }}</a-alert

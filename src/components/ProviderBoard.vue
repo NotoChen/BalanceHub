@@ -109,7 +109,6 @@ const emit = defineEmits<{
   openLivenessDetails: [provider: Provider];
   openCheckInRecords: [provider: Provider];
   addProviderToApp: [provider: Provider, target: ProviderAppImportTarget];
-  cpaRenewAll: [provider: Provider];
   reauthorizeCard: [provider: Provider];
   copyUrl: [provider: Provider];
   copyInvite: [provider: Provider];
@@ -289,7 +288,6 @@ function providerSwitchingCliKind(provider: Provider) {
           @open-liveness-details="emit('openLivenessDetails', $event)"
           @open-check-in-records="emit('openCheckInRecords', $event)"
           @add-provider-to-app="(provider, target) => emit('addProviderToApp', provider, target)"
-          @cpa-renew-all="emit('cpaRenewAll', $event)"
           @reauthorize-card="emit('reauthorizeCard', $event)"
           @launch-temporary-cli="emit('launchTemporaryCli', $event)"
           @copy-url="emit('copyUrl', $event)"

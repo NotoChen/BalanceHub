@@ -193,18 +193,13 @@ impl ProviderProtocolDefinition {
             check_in: self.check_in.is_some(),
             announcements: self.announcements.is_some(),
             // 回退发生在 `ProviderTransport`：中转站请求都以填写的主地址为前缀。
-            // CPA 管理接口和 OAuth 厂商接口直接使用各自的客户端，备用地址对它们
-            // 不会生效，编辑器也就不提供这一项。
-            max_backup_urls: if matches!(
-                self.kind,
-                ProviderProtocol::OAuth | ProviderProtocol::CliProxyApi
-            ) {
+            // OAuth 厂商接口直接使用各自的客户端，备用地址不会生效，编辑器也就不提供这一项。
+            max_backup_urls: if matches!(self.kind, ProviderProtocol::OAuth) {
                 0
             } else {
                 crate::limits::MAX_BACKUP_URLS_PER_PROVIDER
             },
-            // OAuth 账号和 CPA 网关直接使用各自的客户端，不经过
-            // `ProviderTransport` 的请求头附加层。
+            // OAuth 账号直接使用各自的客户端，不经过 `ProviderTransport` 的请求头附加层。
             request_headers: matches!(
                 self.kind,
                 ProviderProtocol::NewApi | ProviderProtocol::Sub2Api | ProviderProtocol::Api

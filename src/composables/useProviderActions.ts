@@ -5,7 +5,7 @@ import type {
   Provider,
   TemporaryCliLaunchContext,
 } from "../stores/providers";
-import { refreshAllCpa, startOAuthLogin } from "../api/oauth-accounts";
+import { startOAuthLogin } from "../api/oauth-accounts";
 import { useOAuthAccountStore } from "../stores/oauth-accounts";
 import { hasUsableProviderApiKey } from "../utils/provider-api-key-options";
 import { useProviderCopyActions } from "./useProviderCopyActions";
@@ -116,41 +116,6 @@ export function useProviderActions(options: UseProviderActionsOptions) {
       return;
     }
     void options.checkInProviderAction(provider);
-  }
-
-  /// The gateway refreshes every authorization in turn and invalidates the old
-  /// tokens, so this stays behind the same confirmation the panel uses.
-  function renewAllCpaAccounts(provider: Provider) {
-    if (!provider.actions.cpaGateway || !provider.runtime.enabled) return;
-    const revision = provider.auth.credentialRevision || 0;
-    Modal.confirm({
-      title: "请求 CPA 更新全部授权",
-      content:
-        "CPA 会依次为所有授权换取新令牌，旧令牌立即失效。仅当 CPA 是这些账号唯一的续期方时执行。",
-      okText: "全部续期",
-      cancelText: "取消",
-      okButtonProps: { status: "warning" },
-      onOk: async () => {
-        // onOk 的 Promise 被拒绝时弹窗会停在原地且没有提示；续期是直接
-        // 改写站点令牌的操作，失败必须明确告诉用户现在是什么状态。
-        try {
-          await refreshAllCpa(provider.identity.id, revision);
-        } catch (error) {
-          Message.error(
-            `请求 CPA 全部续期失败：${error instanceof Error ? error.message : String(error)}`,
-          );
-          return;
-        }
-        Message.success("已向 CPA 请求全部续期，稍后刷新核对");
-        try {
-          await options.reloadProvider(provider.identity.id);
-        } catch (error) {
-          Message.warning(
-            `已请求续期，但面板刷新失败：${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      },
-    });
   }
 
   /// A failed or unconfirmed renewal is only resolved by authorizing again, so
@@ -327,7 +292,6 @@ export function useProviderActions(options: UseProviderActionsOptions) {
     refreshProvider,
     launchTemporaryCli,
     checkInProvider,
-    renewAllCpaAccounts,
     reauthorizeCard,
     copyProviderUrlAction,
     copyProviderSecretAction,

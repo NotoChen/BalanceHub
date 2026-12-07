@@ -1,7 +1,6 @@
 pub mod announcements;
 pub mod api;
 pub mod browser;
-pub mod cli_proxy_api;
 pub mod detector;
 pub mod error;
 pub mod new_api;

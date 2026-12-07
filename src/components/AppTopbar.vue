@@ -53,7 +53,6 @@ const props = withDefaults(defineProps<{
 const { commandAvailable, ensure: ensureHostCapabilities } = useHostCapabilities();
 void ensureHostCapabilities();
 const oauthAvailable = computed(() => commandAvailable("start_oauth_login"));
-const cpaAvailable = computed(() => commandAvailable("list_cpa_plugins"));
 /// 自动更新由桌面更新器提供；浏览器版没有可替换的应用安装。
 const updateAvailable = computed(() => commandAvailable("check_app_update"));
 
@@ -61,7 +60,6 @@ const emit = defineEmits<{
   add: [];
   addOauth: [];
   importOauth: [];
-  addCpa: [];
   checkForUpdate: [];
   openGithub: [];
   /// 卡片上的“用量趋势”只管单个中转站；这里打开的是全部站点的汇总视图。
@@ -224,12 +222,6 @@ const announcementTooltip = computed(() => {
               </div>
             </a-doption>
           </template>
-          <a-doption v-if="cpaAvailable" @click="emit('addCpa')">
-            <div class="topbar-add-option">
-              <strong>CPA 网关</strong>
-              <small>本地 CLIProxyAPI 代理网关</small>
-            </div>
-          </a-doption>
         </template>
       </a-dropdown>
       <span v-if="workspaceView === 'providers'" class="topbar-action-divider" aria-hidden="true" />

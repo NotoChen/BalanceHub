@@ -64,8 +64,8 @@ export function useProviderWorkspaceController(options: UseProviderWorkspaceCont
       return;
     }
 
-    if (provider.actions.oauthAccount || provider.actions.cpaGateway) {
-      oauth.openAccount(provider.identity.id, provider.actions.cpaGateway);
+    if (provider.actions.oauthAccount) {
+      oauth.openAccount(provider.identity.id);
       return;
     }
 

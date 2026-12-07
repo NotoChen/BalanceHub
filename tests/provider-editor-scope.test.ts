@@ -16,13 +16,10 @@ test("the editor names what it is editing", () => {
   assert.equal(providerScopeNoun("sub2Api"), "中转站");
   assert.equal(providerScopeNoun("api"), "中转站");
   assert.equal(providerScopeNoun("oauth"), "账号");
-  assert.equal(providerScopeNoun("cliProxyApi"), "网关");
 
   // 标题跟着选中的协议走，窗口不再固定叫「中转站」。
   assert.equal(providerEditorTitle(false, "newApi"), "添加中转站");
   assert.equal(providerEditorTitle(true, "newApi"), "编辑中转站");
-  assert.equal(providerEditorTitle(false, "cliProxyApi"), "添加网关");
-  assert.equal(providerEditorTitle(true, "cliProxyApi"), "编辑网关");
   assert.equal(providerEditorTitle(true, "oauth"), "编辑账号");
 });
 
@@ -33,12 +30,10 @@ test("the editor's labels, save button and picker share the same noun", () => {
   const state = source("../src/composables/useProviderEditorState.ts");
   const styles = source("../src/styles/modules/surfaces/dialogs.css");
 
-  // 类型不再是中转站专属的说法：这里同时可以选到 CPA 网关。
+  // 类型使用统一的“接入类型”称呼。
   assert.doesNotMatch(basics, /label="中转站类型"/);
   assert.match(basics, /label="接入类型"/);
-  // 地址字段和占位示例跟着称呼走：CPA 给出本机默认端口。
   assert.match(basics, /:label="`\$\{scopeNoun\}地址`"/);
-  assert.match(basics, /http:\/\/127\.0\.0\.1:8317/);
   // 每种接入的说明来自协议目录，直接显示在选型卡里，不再只做悬停提示。
   assert.match(basics, /description: descriptor\.description/);
   assert.match(basics, /provider-protocol-option-description/);

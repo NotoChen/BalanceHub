@@ -342,8 +342,6 @@ pub struct ProviderCapabilities {
     #[serde(default)]
     pub subscription: Option<crate::models::AccountSubscription>,
     #[serde(default)]
-    pub gateway: Option<crate::models::CpaGatewaySnapshot>,
-    #[serde(default)]
     pub check_in_known: bool,
     #[serde(default)]
     pub check_in_supported: bool,
@@ -595,9 +593,6 @@ impl ProviderCapabilities {
         let mut next = self.clone();
         if probed.subscription.is_some() {
             next.subscription = probed.subscription;
-        }
-        if probed.gateway.is_some() {
-            next.gateway = probed.gateway;
         }
         if probed.check_in_known {
             next.check_in_known = true;

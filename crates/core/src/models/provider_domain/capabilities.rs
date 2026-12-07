@@ -8,7 +8,7 @@ use crate::models::{
 pub fn supports_account_management(provider: &Provider) -> bool {
     if matches!(
         provider.identity.protocol,
-        ProviderProtocol::Api | ProviderProtocol::OAuth | ProviderProtocol::CliProxyApi
+        ProviderProtocol::Api | ProviderProtocol::OAuth
     ) || matches!(provider.auth.mode, AuthMode::ApiKey)
     {
         return false;

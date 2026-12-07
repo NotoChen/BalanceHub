@@ -528,27 +528,12 @@ test("the model block on every card type reaches the models panel", () => {
   assert.match(app, /@open-available-models="app\.openAvailableModels"/);
 });
 
-test("the gateway body stops at the model chips instead of counting vendors again", () => {
+test("managed card body keeps shared spacing and removes retired gateway blocks", () => {
   const body = readFileSync(managedBodyPath, "utf8");
   const styles = readFileSync(stylePath, "utf8");
 
-  // 「可用授权 N/M」和成功率条已经说明了授权分布，正文再按厂商数一遍只是
-  // 把同一件事说两遍，而且胶囊长得和模型芯片一样，容易被读成模型行。
-  assert.doesNotMatch(body, /managed-gateway-chips/);
-  assert.doesNotMatch(styles, /managed-gateway-chips/);
-  // 网关卡只换数据源不换排版：主数字和成功率条走中转站卡片同一组额度区块
-  // class 与同一支进度条，不再有自己的一套大字号、进度条和柱状图。
-  assert.match(body, /class="provider-card-quota"[\s\S]*?aria-label="网关授权与请求"/);
-  assert.match(body, /<div class="provider-card-balance">/);
-  assert.match(body, /class="provider-card-progress-row"/);
-  assert.match(body, /class="provider-quota-progress"/);
-  assert.doesNotMatch(body, /managed-gateway-meter|managed-gateway-trend|managed-gateway-stat/);
-  assert.doesNotMatch(body, /\.managed-gateway-meter|\.managed-gateway-trend|\.managed-gateway-stat/);
-  assert.doesNotMatch(styles, /managed-gateway-meter|managed-gateway-trend/);
-  // 模型芯片下面不再另起一格「可用模型 N」：芯片本身就是模型清单，总数由
-  // 「+N」给出，网关摘要只留授权数。
-  assert.doesNotMatch(body, /<span>可用模型<\/span>/);
-  assert.doesNotMatch(body, /modelCount \?\? "—"/);
+  assert.doesNotMatch(body, /managed-gateway-/);
+  assert.doesNotMatch(styles, /managed-gateway-/);
   // 页脚本身就在正文盒里，给正文盒加 padding-bottom 会把整排动作按钮从卡片
   // 底边顶开一截（页脚下方多出一条谁都不属于的空白）。正文和页脚之间的间距
   // 由正文列的 gap 给，卡片底边那一层由卡片自身的 padding 给。

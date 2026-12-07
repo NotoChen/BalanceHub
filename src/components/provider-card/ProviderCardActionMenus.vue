@@ -121,12 +121,10 @@ const hasDataActions = computed(
     canViewLiveness.value ||
     canViewCheckInRecords.value,
 );
-/// 站点能力探测只适用于中转站协议。OAuth 账号和 CPA 网关的“授权是否
-/// 仍有效”要读各自的授权/续期接口，不能用站点探测假装检查。
-const canProbeSite = computed(() =>
-  props.provider.runtime.enabled
-  && !props.provider.actions.oauthAccount
-  && !props.provider.actions.cpaGateway,
+/// 站点能力探测只适用于中转站协议。OAuth 账号的“授权是否仍有效”
+/// 要读各自的授权/续期接口，不能用站点探测假装检查。
+const canProbeSite = computed(
+  () => props.provider.runtime.enabled && !props.provider.actions.oauthAccount,
 );
 const canChangePassword = computed(() => accountManagementAvailable.value);
 const canManageAccount = computed(

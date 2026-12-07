@@ -32,10 +32,7 @@ impl ProviderModelListAction {
 }
 
 pub fn can_use_account_models(provider: &Provider) -> bool {
-    if matches!(
-        provider.identity.protocol,
-        ProviderProtocol::OAuth | ProviderProtocol::CliProxyApi
-    ) {
+    if matches!(provider.identity.protocol, ProviderProtocol::OAuth) {
         return !provider.auth.access_token.trim().is_empty()
             || !provider.auth.refresh_token.trim().is_empty();
     }
@@ -45,10 +42,7 @@ pub fn can_use_account_models(provider: &Provider) -> bool {
 
 /// 计划优先使用的来源。实际来源以每次请求返回的模型快照为准。
 pub fn scope(provider: &Provider) -> ProviderModelScope {
-    if provider.identity.protocol == ProviderProtocol::OAuth
-        || (provider.identity.protocol == ProviderProtocol::CliProxyApi
-            && !auth::has_api_key(provider))
-    {
+    if provider.identity.protocol == ProviderProtocol::OAuth {
         return ProviderModelScope::Account;
     }
     if !auth::has_api_key(provider)

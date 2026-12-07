@@ -19,7 +19,6 @@ import {
 const props = defineProps<{ provider: Provider; interactive: boolean; list?: boolean }>();
 const emit = defineEmits<{ details: []; models: [] }>();
 const subscription = computed(() => props.provider.capabilities.subscription);
-const gateway = computed(() => props.provider.capabilities.gateway);
 /// Rust stores the windows tightest first, so the card shows the two that
 /// decide whether the account still has room instead of the provider's order.
 /// 和中转站卡片同一套窗口条读法：窗口名、重置倒计时、已用比例一行，条在下。
@@ -57,16 +56,6 @@ const hiddenTitle = computed(() =>
 /// 空态都由它给出，账号卡和网关卡不再自己画一套。
 const modelSyncTime = computed(() =>
   formatProviderSyncTime(props.provider.capabilities.availableModelsState.updatedAt),
-);
-const enabled = computed(
-  () => gateway.value?.accounts.filter((a) => a.available).length || 0,
-);
-const requestTotal = computed(() => gateway.value?.totalRequests ?? 0);
-const requestFailed = computed(() => gateway.value?.failedRequests ?? 0);
-const successPercent = computed(() =>
-  requestTotal.value > 0
-    ? Math.round(((requestTotal.value - requestFailed.value) / requestTotal.value) * 1000) / 10
-    : null,
 );
 /// 钱包余额在中转站卡片上紧跟在额度标题旁；账号卡把它放在窗口条下面一行，
 /// 和说明文字同一段，不另占一行容量。
@@ -122,39 +111,6 @@ const creditsLabel = computed(() => {
           }}</span>
         </div>
       </template>
-      <!-- 网关卡只换数据源，不换排版：主数字和成功率条沿用中转站卡片的额度
-           区块（同一组 class、同一支进度条），逐时间桶的请求分布属于明细，
-           留在网关面板里。 -->
-      <section
-        v-else-if="gateway"
-        class="provider-card-quota"
-        aria-label="网关授权与请求"
-      >
-        <div class="provider-card-balance">
-          <span class="provider-card-balance-labels"><span>可用授权</span></span>
-          <strong :title="`可用 ${enabled} 个，共 ${gateway.accounts.length} 个`"
-            >{{ enabled }}<small>/ {{ gateway.accounts.length }}</small></strong
-          >
-        </div>
-        <div
-          v-if="successPercent != null"
-          class="provider-card-progress-row"
-          :title="`成功 ${quotaNumber(requestTotal - requestFailed)} · 失败 ${quotaNumber(requestFailed)} · 共 ${quotaNumber(requestTotal)} 次请求`"
-        >
-          <span class="provider-card-quota-meter"
-            >{{ successPercent }}%<small>成功率</small></span
-          >
-          <a-progress
-            class="provider-quota-progress"
-            :percent="successPercent"
-            :show-text="false"
-            size="small"
-          />
-        </div>
-      </section>
-      <p v-else class="managed-gateway-empty">
-        连接后查看网关账号
-      </p>
       <!-- 数据新鲜时卡片不写同步时间；过期了才说一句，避免拿旧数字做判断。 -->
       <ProviderCardStaleNote :synced-at="provider.automation.lastSyncedAt" />
       <!-- 自动刷新被判失败后进入冷却，写清楚何时恢复，别让人以为卡住不动。 -->
@@ -237,12 +193,5 @@ const creditsLabel = computed(() => {
 .managed-card-notes button:disabled {
   cursor: default;
   opacity: 0.5;
-}
-/* 网关还没连上时正文只有这一句：模型和成功率条都要等网关快照。 */
-.managed-gateway-empty {
-  margin: 0;
-  color: var(--color-text-3);
-  font-size: 12px;
-  line-height: 1.6;
 }
 </style>

@@ -110,7 +110,7 @@ const filteredProviderSections = computed(() => props.providerSections
   .filter((section) => section.providers.length > 0));
 function openProvider(provider: Provider, editing: boolean) {
   if (!editing) emit("cardClick", provider);
-  else if (provider.actions.oauthAccount || provider.actions.cpaGateway) oauth.openAccount(provider.identity.id, provider.actions.cpaGateway);
+  else if (provider.actions.oauthAccount) oauth.openAccount(provider.identity.id);
   else emit("edit", provider);
 }
 function clearSearch() {
@@ -141,7 +141,6 @@ const emit = defineEmits<{
     cliKind?: AgentCliKind,
     context?: TemporaryCliLaunchContext,
   ];
-  cpaRenewAll: [provider: Provider];
   reauthorizeCard: [provider: Provider];
   edit: [provider: Provider];
   checkIn: [provider: Provider];
@@ -198,7 +197,6 @@ const emit = defineEmits<{
     @add="emit('add')"
     @add-oauth="oauth.openAdd()"
     @import-oauth="oauth.openImport()"
-    @add-cpa="emit('add', 'cliProxyApi')"
     @import-data="emit('importData')"
     @check-for-update="emit('checkForUpdate')"
     @open-github="emit('openGithub')"
@@ -247,7 +245,6 @@ const emit = defineEmits<{
     @refresh="emit('refresh', $event)"
     @probe-capabilities="emit('probeCapabilities', $event)"
     @launch-temporary-cli="(provider, cliKind) => emit('launchTemporaryCli', provider, cliKind)"
-    @cpa-renew-all="emit('cpaRenewAll', $event)"
     @reauthorize-card="emit('reauthorizeCard', $event)"
     @edit="openProvider($event, true)"
     @check-in="emit('checkIn', $event)"
@@ -269,7 +266,7 @@ const emit = defineEmits<{
     @switch-cli-config="(provider, cliKind, model) => emit('switchCliConfig', provider, cliKind, model)"
     @clear-search="clearSearch"
   />
-  <OAuthWorkspace @edit="emit('edit', $event)" @models="emit('openAvailableModels', $event)" />
+  <OAuthWorkspace @models="emit('openAvailableModels', $event)" />
   <AgentDashboard
     v-if="agentOpened && agentAvailable"
     v-show="agentWorkspace.view === 'agents'"

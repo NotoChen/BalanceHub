@@ -24,7 +24,6 @@ export const providerFilters = [
   },
   { value: "api", label: "API Key", description: "通用 API Key 中转站" },
   { value: "oauth", label: "OAuth 账号", description: "官方账号授权" },
-  { value: "cliProxyApi", label: "CPA", description: "CLIProxyAPI 网关" },
 ] as const;
 
 export type ProviderFilter = (typeof providerFilters)[number]["value"];
@@ -41,7 +40,6 @@ export function providerMatchesFilter(
     case "sub2Api":
     case "api":
     case "oauth":
-    case "cliProxyApi":
       return provider.identity.protocol === filter;
     case "checkIn":
       return providerCardStatusTone(provider) === "warning" && providerNeedsCheckIn(provider);
@@ -73,7 +71,6 @@ export function countProviderFilters(
     sub2Api: 0,
     api: 0,
     oauth: 0,
-    cliProxyApi: 0,
   };
   for (const provider of providers) {
     for (const filter of providerFilters) {

@@ -9,16 +9,15 @@
 //!
 //! 覆盖范围按“卡片在真实使用里会出现的形态”排列：正常、警告、读取失败、停用、
 //! 首次未同步、Key 维度额度、无限额度、订阅窗口（1 / 2 / 3 条）、不限量窗口、
-//! OAuth 各厂商与续期异常、CPA 网关正常 / 有冷却 / 未连接。
+//! OAuth 各厂商与续期异常。
 
 use std::collections::HashSet;
 
 use crate::models::{
     AccountQuotaSample, AccountQuotaWindow, AccountSubscription, AppData, AuthMode, AuthSource,
-    CpaAccountSummary, CpaGatewaySnapshot, OAuthCredential, OAuthVendor, Provider, ProviderAuth,
-    ProviderIdentityInput, ProviderInput, ProviderLivenessInput, ProviderModelListState,
-    ProviderModelScope, ProviderProtocol, ProviderQuotaScope, ProviderQuotaWindow, ProviderRuntime,
-    ProviderStatus,
+    OAuthCredential, OAuthVendor, Provider, ProviderAuth, ProviderIdentityInput, ProviderInput,
+    ProviderLivenessInput, ProviderModelListState, ProviderModelScope, ProviderProtocol,
+    ProviderQuotaScope, ProviderQuotaWindow, ProviderRuntime, ProviderStatus,
 };
 
 /// 开发版读取配置时顺手并入演示卡片的开关。与 `BALANCEHUB_DEV_ROOT` 一样由开发脚本
@@ -110,10 +109,6 @@ fn sample_providers() -> Vec<Provider> {
         oauth_gemini(now),
         oauth_grok(now),
         oauth_renewal_error(now),
-        // —— CPA 网关 ——
-        cpa_gateway(now),
-        cpa_gateway_cooling(now),
-        cpa_gateway_offline(),
     ];
     if let Some(mock) = mock_site(now) {
         samples.insert(0, mock);
@@ -556,89 +551,6 @@ fn oauth_renewal_error(now: i64) -> Provider {
     settle(provider, ProviderStatus::Warning, now)
 }
 
-// —— CPA 网关 ——
-
-/// 网关正常：两份授权、成功率、请求分布与厂商分组。
-fn cpa_gateway(now: i64) -> Provider {
-    let mut provider = cpa_gateway_card(
-        "demo-cpa-gateway",
-        "CLI 网关",
-        "https://demo-cpa.example.com",
-    );
-    provider.capabilities.gateway = Some(CpaGatewaySnapshot {
-        api_version: "v0.4".into(),
-        gateway_version: "demo".into(),
-        accounts: vec![
-            gateway_account("demo-codex", "codex", 1_284, 6, now),
-            gateway_account("demo-claude", "claude", 402, 0, now),
-        ],
-        total_requests: Some(1_686),
-        failed_requests: Some(6),
-        updated_at: Some(now),
-    });
-    // 网关对外提供的模型就是卡片上那一行芯片，和账号卡同一套读法。
-    provider.capabilities.available_models = models(&MANY_MODELS);
-    settle(provider, ProviderStatus::Ok, now)
-}
-
-/// 网关有冷却：授权正在退避，底栏提示冷却数量与最早恢复时间。
-fn cpa_gateway_cooling(now: i64) -> Provider {
-    let mut provider = cpa_gateway_card(
-        "demo-cpa-cooling",
-        "CLI 网关 · 冷却中",
-        "https://demo-cpa-cooling.example.com",
-    );
-    let mut cooling = gateway_account("demo-gemini", "gemini", 210, 18, now);
-    cooling.available = false;
-    cooling.status = "quota_exceeded".into();
-    cooling.status_label = "额度耗尽".into();
-    cooling.quota_exceeded = true;
-    cooling.quota_reason = "上游返回 429".into();
-    cooling.quota_next_recover_at = Some(now + 720);
-    cooling.backoff_level = Some(2);
-    let mut disabled = gateway_account("demo-grok", "grok", 0, 0, now);
-    disabled.available = false;
-    disabled.disabled = true;
-    disabled.status = "disabled".into();
-    disabled.status_label = "已停用".into();
-    provider.capabilities.gateway = Some(CpaGatewaySnapshot {
-        api_version: "v8".into(),
-        gateway_version: "demo".into(),
-        accounts: vec![
-            gateway_account("demo-codex", "codex", 940, 3, now),
-            cooling,
-            disabled,
-        ],
-        total_requests: Some(1_171),
-        failed_requests: Some(21),
-        updated_at: Some(now),
-    });
-    provider.capabilities.available_models =
-        models(&["gpt-5.6-sol", "claude-sonnet-5-5", "gemini-3-pro"]);
-    settle(provider, ProviderStatus::Warning, now)
-}
-
-/// 网关未连接：账号、模型都还没有读回来。
-fn cpa_gateway_offline() -> Provider {
-    let mut provider = cpa_gateway_card(
-        "demo-cpa-offline",
-        "CLI 网关 · 未连接",
-        "https://demo-cpa-offline.example.com",
-    );
-    provider.quota.known = false;
-    provider.quota.total_known = false;
-    provider.runtime = ProviderRuntime {
-        enabled: true,
-        status: ProviderStatus::Error,
-        error_message: Some("无法连接网关管理接口".into()),
-        consecutive_failures: 0,
-        cooldown_until: None,
-        cooldown_reason: None,
-        credential_rejected: false,
-    };
-    provider
-}
-
 // —— 构造辅助 ——
 
 /// 用新建中转站的输入路径构造卡片，配额、能力等字段再按场景覆盖。
@@ -725,23 +637,6 @@ fn oauth_account(id: &str, name: &str, vendor: OAuthVendor, email: &str, plan: &
         auth,
     );
     provider.identity.username = email.into();
-    provider.quota.known = false;
-    provider.quota.total_known = false;
-    provider
-}
-
-/// CLIProxyAPI 网关：卡片按网关里的凭证展示。
-fn cpa_gateway_card(id: &str, name: &str, base_url: &str) -> Provider {
-    let mut provider = build(
-        id,
-        ProviderIdentityInput {
-            name: name.into(),
-            base_url: base_url.into(),
-            protocol: ProviderProtocol::CliProxyApi,
-            ..Default::default()
-        },
-        account_auth(AuthMode::AccessToken, ""),
-    );
     provider.quota.known = false;
     provider.quota.total_known = false;
     provider
@@ -853,28 +748,6 @@ fn subscription_window(
     }
 }
 
-fn gateway_account(
-    name: &str,
-    provider: &str,
-    success: u64,
-    failed: u64,
-    now: i64,
-) -> CpaAccountSummary {
-    CpaAccountSummary {
-        name: name.into(),
-        provider: provider.into(),
-        email: format!("{name}@example.com"),
-        status: "ok".into(),
-        status_label: "正常".into(),
-        available: true,
-        can_download: true,
-        success: Some(success),
-        failed: Some(failed),
-        last_refresh: Some(now - 600),
-        ..Default::default()
-    }
-}
-
 fn models(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_string()).collect()
 }
@@ -931,7 +804,7 @@ mod tests {
             let key = format!("{:?}", provider.identity.protocol);
             *protocols.entry(key).or_default() += 1;
         }
-        for protocol in ["NewApi", "Sub2Api", "Api", "OAuth", "CliProxyApi"] {
+        for protocol in ["NewApi", "Sub2Api", "Api", "OAuth"] {
             assert!(
                 protocols.get(protocol).copied().unwrap_or(0) >= 1,
                 "演示数据缺少 {protocol} 卡片"

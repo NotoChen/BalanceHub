@@ -27,12 +27,7 @@ fn build_tooltip(providers: &[Provider]) -> String {
     let balance_providers = active_providers
         .iter()
         .copied()
-        .filter(|provider| {
-            !matches!(
-                provider.identity.protocol,
-                ProviderProtocol::OAuth | ProviderProtocol::CliProxyApi
-            )
-        })
+        .filter(|provider| !matches!(provider.identity.protocol, ProviderProtocol::OAuth))
         .collect::<Vec<_>>();
     let has_unlimited = balance_providers
         .iter()
@@ -99,20 +94,6 @@ fn provider_tooltip(provider: &Provider) -> String {
             }));
         }
         return parts.join(" · ");
-    }
-    if provider.identity.protocol == ProviderProtocol::CliProxyApi {
-        return match &provider.capabilities.gateway {
-            Some(gateway) => format!(
-                "{name} · CPA · 可用授权 {} / {}",
-                gateway
-                    .accounts
-                    .iter()
-                    .filter(|account| account.available)
-                    .count(),
-                gateway.accounts.len()
-            ),
-            None => format!("{name} · CPA · 尚未同步"),
-        };
     }
     let mut parts = vec![
         name,
@@ -331,10 +312,9 @@ mod tests {
     }
 
     #[test]
-    fn oauth_and_cpa_show_their_own_metrics_without_a_fabricated_balance() {
+    fn oauth_shows_its_own_metrics_without_a_fabricated_balance() {
         use crate::models::{
-            AccountQuotaWindow, AccountSubscription, CpaAccountSummary, CpaGatewaySnapshot,
-            OAuthCredential, OAuthVendor, ProviderProtocol,
+            AccountQuotaWindow, AccountSubscription, OAuthCredential, OAuthVendor, ProviderProtocol,
         };
         let mut oauth = provider("演示账号", true, 999.0);
         oauth.identity.protocol = ProviderProtocol::OAuth;
@@ -348,21 +328,11 @@ mod tests {
             }],
             ..AccountSubscription::default()
         });
-        let mut gateway = provider("演示网关", true, 777.0);
-        gateway.identity.protocol = ProviderProtocol::CliProxyApi;
-        gateway.capabilities.gateway = Some(CpaGatewaySnapshot {
-            accounts: vec![CpaAccountSummary {
-                available: true,
-                ..CpaAccountSummary::default()
-            }],
-            ..CpaGatewaySnapshot::default()
-        });
-        let managed = build_tooltip(&[oauth.clone(), gateway.clone()]);
-        assert!(managed.starts_with("BalanceHub · 2 个账号与网关"));
+        let managed = build_tooltip(&[oauth.clone()]);
+        assert!(managed.starts_with("BalanceHub · 1 个"));
         assert!(managed.contains("Claude · Pro · 5 小时已用 12.35%"));
-        assert!(managed.contains("CPA · 可用授权 1 / 1"));
         assert!(!managed.contains("$"));
-        let mixed = build_tooltip(&[provider("中转站", true, 10.0), oauth, gateway]);
+        let mixed = build_tooltip(&[provider("中转站", true, 10.0), oauth]);
         assert!(mixed.lines().next().unwrap().ends_with("可用 $10.00"));
     }
 }

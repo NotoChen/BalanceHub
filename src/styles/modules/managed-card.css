@@ -24,10 +24,6 @@
   --managed-accent: #59616e;
 }
 
-.provider-card-cpa {
-  --managed-accent: #3f5efb;
-}
-
 /* 分隔线本身由卡片通用规则给出，这里只负责定位厂商色的那一层。 */
 .provider-card-managed .workspace-card-header {
   position: relative;
@@ -48,13 +44,6 @@
     var(--managed-accent-line) 0%,
     transparent 62%
   );
-}
-
-/* 授权卡片的图标和四类卡片共用同一个尺寸与无框画法：厂商 logo 是透明图形，
-   网关图标自带方形底，两者都不再套一层背景框。 */
-.provider-card-managed .workspace-card-logo > .cpa-gateway-mark {
-  border-radius: 7px;
-  object-fit: cover;
 }
 
 .provider-card-managed .workspace-card-title-row {

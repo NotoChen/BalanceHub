@@ -130,7 +130,7 @@ function provider(
     capabilities: { subscription: null, availableModels: [] },
     automation: { refreshInterval: 0 },
     runtime: { enabled: true, status: "idle", credentialRejected: false },
-    actions: { oauthAccount: true, cpaGateway: false, temporaryCli: false },
+    actions: { oauthAccount: true, temporaryCli: false },
   } as unknown as Provider;
 }
 
@@ -204,19 +204,6 @@ test("the switch keeps the agent name in its tooltip, not in the footer row", (t
   });
   // 底栏只有一个开关图标：Agent 名字由提示说全，不占掉这一行的宽度。
   assert.match(unwrap(footer.state, "switchTitle"), /codex/);
-});
-
-test("a gateway keeps the agent menu because it can serve several agents", (t) => {
-  const gateway = provider();
-  (gateway.auth as Record<string, unknown>).oauth = null;
-  (gateway.identity as Record<string, unknown>).protocol = "cliProxyApi";
-  (gateway.actions as Record<string, unknown>).defaultCliConfig = true;
-  const card = mountFooter(t, {
-    provider: gateway,
-    switchableKinds: ["codex", "claudeCode"],
-  });
-  assert.equal(unwrap(card.state, "singleSwitchKind"), null);
-  assert.equal(unwrap(card.state, "canSwitchCliConfig"), true);
 });
 
 test("the same footer serves a relay card, and its wording follows the card type", (t) => {
@@ -395,7 +382,6 @@ test("one footer serves all four card types, in one fixed order", () => {
     "<ProviderCheckInAction",
     'tone="refresh"',
     "singleSwitchKind",
-    "cpaRenewAll",
     "reauthRecommended",
     'tone="edit"',
     "toggleProvider",
@@ -408,10 +394,9 @@ test("one footer serves all four card types, in one fixed order", () => {
     return at;
   });
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
-  // 三个卡型专属动作仍由能力开关控制，不会在错误的卡上长出来。
+  // 卡型专属动作仍由能力开关控制，不会在错误的卡上长出来。
   assert.match(template, /v-if="canLaunchCli"/);
   assert.match(template, /v-if="canCheckIn"/);
-  assert.match(template, /v-if="provider\.actions\.cpaGateway"/);
   assert.match(template, /v-if="reauthRecommended"/);
 });
 
@@ -424,7 +409,6 @@ test("the card renders one footer for both header families", () => {
   assert.equal(card.match(/<ProviderCardActions/g)?.length, 1);
   // 统一底栏发出的每个事件都必须有人转发，否则那枚按钮点了没反应。
   for (const event of [
-    "cpaRenewAll",
     "reauthorizeCard",
     "launchTemporaryCli",
     "switchCliConfig",

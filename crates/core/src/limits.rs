@@ -222,17 +222,6 @@ pub fn normalize_provider(provider: &mut Provider, settings: &AppSettings) -> bo
             provider.identity.base_url = oauth.vendor.base_url().into();
         }
     }
-    if provider.identity.protocol == crate::models::ProviderProtocol::CliProxyApi {
-        if let Ok(base_url) = crate::models::normalize_cpa_base_url(&provider.identity.base_url) {
-            changed |= provider.identity.base_url != base_url;
-            provider.identity.base_url = base_url;
-        }
-        changed |=
-            provider.automation.auto_shield || provider.quota.known || provider.quota.total_known;
-        provider.automation.auto_shield = false;
-        provider.quota.known = false;
-        provider.quota.total_known = false;
-    }
     let remark = normalize_provider_remark(&provider.identity.remark);
     changed |= provider.identity.remark != remark;
     provider.identity.remark = remark;

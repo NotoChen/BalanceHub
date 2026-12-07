@@ -10,6 +10,7 @@
 //! 文件。首次升级时旧的 `data.json` 会自动拆分并保留迁移备份。
 
 use super::file_io::{replace_data_file, DATA_FILE_NAME};
+use super::migration::strip_removed_protocols;
 use super::validation::{normalize_provider_cached_values, validate_app_data_schema};
 use crate::{
     limits,
@@ -504,8 +505,9 @@ pub(super) fn read_config_file(path: &Path) -> Result<ConfigData, String> {
     // 但几乎总是想表达同一份文件，读取时剥掉而不是报解析失败。
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let parsed = (|| {
-        let value = serde_json::from_str::<serde_json::Value>(text)
+        let mut value = serde_json::from_str::<serde_json::Value>(text)
             .map_err(|error| format!("解析 config.json 失败({}): {error}", path.display()))?;
+        strip_removed_protocols(&mut value);
         let stored_version = value
             .get("schemaVersion")
             .and_then(serde_json::Value::as_u64)

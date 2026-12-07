@@ -65,8 +65,7 @@ impl ProviderCredentialPatch {
                 patch.access_token_expires_at = Some(authenticated.auth.access_token_expires_at);
                 patch.oauth = Some(authenticated.auth.oauth.clone());
             }
-            crate::models::ProviderProtocol::Api | crate::models::ProviderProtocol::CliProxyApi => {
-            }
+            crate::models::ProviderProtocol::Api => {}
         }
         patch
     }
@@ -116,7 +115,6 @@ fn apply_string(target: &mut String, value: &Option<String>) {
 #[derive(Debug, Clone)]
 pub struct ProviderObservationPatch {
     subscription: Option<crate::models::AccountSubscription>,
-    gateway: Option<crate::models::CpaGatewaySnapshot>,
     identity_name: String,
     display_name: String,
     username: String,
@@ -141,7 +139,6 @@ impl ProviderObservationPatch {
     fn from_refreshed(refreshed: &Provider) -> Self {
         Self {
             subscription: refreshed.capabilities.subscription.clone(),
-            gateway: refreshed.capabilities.gateway.clone(),
             identity_name: refreshed.identity.name.clone(),
             display_name: refreshed.identity.display_name.clone(),
             username: refreshed.identity.username.clone(),
@@ -166,7 +163,6 @@ impl ProviderObservationPatch {
 
     pub fn apply(&self, provider: &mut Provider) {
         provider.capabilities.subscription = self.subscription.clone();
-        provider.capabilities.gateway = self.gateway.clone();
         provider.identity.name.clone_from(&self.identity_name);
         provider
             .identity

@@ -106,10 +106,6 @@ test("a card calls itself what its protocol is", () => {
   relay.identity.protocol = "newApi";
   assert.equal(providerCardScopeNoun(relay), "中转站");
 
-  const gateway = provider("password");
-  gateway.identity.protocol = "cliProxyApi";
-  assert.equal(providerCardScopeNoun(gateway), "网关");
-
   const account = provider("password");
   account.identity.protocol = "oauth";
   assert.equal(providerCardScopeNoun(account), "账号");

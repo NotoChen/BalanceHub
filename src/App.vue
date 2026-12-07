@@ -160,7 +160,6 @@ const TemporaryCliLaunchPreviewModal = defineAsyncComponent(
         @refresh="app.refreshProvider"
         @probe-capabilities="app.probeProviderCapabilities"
         @launch-temporary-cli="app.launchTemporaryCli"
-        @cpa-renew-all="app.renewAllCpaAccounts"
         @reauthorize-card="app.reauthorizeCard"
         @edit="app.editProvider"
         @check-in="app.checkInProvider"

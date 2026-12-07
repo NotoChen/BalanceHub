@@ -7,7 +7,6 @@ import type { Provider } from "../stores/provider-types";
 export const providerBoardSections = [
   { key: "station", label: "中转站" },
   { key: "oauth", label: "OAuth 账号" },
-  { key: "cpa", label: "CPA 网关" },
 ] as const;
 
 export type ProviderBoardSectionKey = (typeof providerBoardSections)[number]["key"];
@@ -15,7 +14,6 @@ export type ProviderBoardSectionKey = (typeof providerBoardSections)[number]["ke
 /** The rendered grids and drag boundaries must use the same sections. */
 export function providerBoardSection(provider: Provider): ProviderBoardSectionKey {
   if (provider.actions.oauthAccount) return "oauth";
-  if (provider.actions.cpaGateway) return "cpa";
   return "station";
 }
 
