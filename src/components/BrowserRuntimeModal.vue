@@ -120,6 +120,7 @@ function remove() {
           <a-radio v-for="browser in browsers" :key="browser.path" :value="browser.path">
             <span>{{ browser.name }}</span>
             <span v-if="state.ready && !state.browser?.managed && state.browser?.path === browser.path" class="browser-component-active">使用中 · {{ state.browser.version }}</span>
+            <span v-else-if="browser.experimental" class="browser-component-note">定制外壳 · 需启动验证</span>
           </a-radio>
           <a-radio value="managed">
             <span>独立 Chromium</span>
@@ -127,7 +128,7 @@ function remove() {
           </a-radio>
         </a-radio-group>
         <p v-if="selectedPath" class="browser-component-path" :title="selectedPath">{{ selectedPath }}</p>
-        <p v-if="!browsers.length" class="browser-component-note">未在安装位置找到本机浏览器，可手动选择程序。</p>
+        <p v-if="!browsers.length" class="browser-component-note">未自动检测到本机 Chromium 内核浏览器（Chrome / Edge / Brave / Vivaldi / Opera / Dia / Arc 等），可手动指定路径或安装独立 Chromium。</p>
         <div v-if="isWebHost" class="browser-component-custom-path">
           <a-input
             v-model="customPath"
@@ -172,7 +173,8 @@ function remove() {
       <ContextDetails label="下载内容与使用说明">
         <p>复用所选浏览器程序时只安装 Node.js 和 Playwright 辅助组件；独立模式额外安装 Chromium。下载使用 App 的网络代理。</p>
         <p>各账号使用独立登录环境。普通账号密码或 API Key 的接口请求无需此组件。</p>
-        <p>支持 Chromium 系浏览器。Windows 会检查注册表和常见安装路径；macOS 检查应用目录；Linux 检查 PATH 和常见目录。非默认位置可手动指定。</p>
+        <p>自动按 Chromium 内核特征发现本机浏览器（覆盖 Chrome、Edge、Brave、Vivaldi、Opera、Thorium、Helium 以及 Dia / Arc 等），不局限于固定名称，非默认位置也可手动指定。</p>
+        <p>Dia / Arc 等深度定制外壳浏览器会自动识别并在启用时做独立启动验证；若外壳限制无头或调试管道导致验证失败，可一键换用其他 Chromium 浏览器或独立 Chromium。Zen / Firefox（Gecko 内核）与 Safari（WebKit 内核）无法直接复用。</p>
         <p>Linux 需要 Chromium 系统依赖，无桌面环境时以无头模式运行；Windows ARM64 的独立浏览器依赖系统的 x64 兼容支持。</p>
         <p>安装和切换均通过启动验证后生效，失败或取消保留原有选择。验证码要求人工操作时由你完成，App 会显示验证错误原因。</p>
       </ContextDetails>

@@ -106,6 +106,7 @@ mod tests {
             path: directory.join("browser"),
             managed: false,
             version: None,
+            experimental: false,
         };
         fs::create_dir_all(directory.join("node_modules/playwright-core")).unwrap();
         let node = directory.join(manifest::node_name());

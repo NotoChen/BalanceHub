@@ -155,6 +155,10 @@ test("browser launch diagnostics explain actionable failures without exposing ra
   assert.match(browserLaunchFailure("Executable doesn't exist at /fixture/chrome"), /不存在/);
   assert.match(browserLaunchFailure("error while loading shared libraries: libnss3.so"), /系统依赖/);
   assert.match(browserLaunchFailure("Timeout 30000ms exceeded"), /超时/);
+  assert.match(
+    browserLaunchFailure("Target page, context or browser has been closed: --remote-debugging-pipe"),
+    /定制外壳浏览器.*Dia \/ Arc/,
+  );
   const message = browserLaunchFailure("process exited: --proxy-server=https://fixture-secret@example.test");
   assert.doesNotMatch(message, /fixture-secret|example.test/);
   assert.match(message, /启动失败/);

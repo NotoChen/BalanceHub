@@ -7,6 +7,7 @@ export interface BrowserInfo {
   path: string;
   managed: boolean;
   version: string | null;
+  experimental?: boolean;
 }
 
 export type BrowserSelection = { mode: "system"; path: string } | { mode: "managed" };

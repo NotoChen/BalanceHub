@@ -35,6 +35,10 @@ pub struct BrowserInfo {
     pub path: PathBuf,
     pub managed: bool,
     pub version: Option<String>,
+    /// 深度定制外壳的 Chromium 浏览器（如 Dia / Arc / Comet）会被自动发现，
+    /// 但部分版本可能限制无头模式或调试管道，需要实测启动验证。
+    #[serde(default)]
+    pub experimental: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -137,6 +137,9 @@ export function browserLaunchFailure(error) {
   if (/display|XServer|X server|Wayland/i.test(message)) return "无法连接图形桌面，请检查桌面会话后重试";
   if (/timeout/i.test(message)) return "浏览器启动超时，请检查系统限制或换用其他浏览器";
   if (/not a valid Win32|Bad CPU|Exec format|incompatible.*architecture/i.test(message)) return "浏览器架构与当前系统不兼容，请选择适合此系统的浏览器";
+  if (/remote-debugging-pipe|protocol error|Target page, context or browser has been closed|browser has been closed/i.test(message)) {
+    return "浏览器未能接受自动化连接（部分定制外壳浏览器如 Dia / Arc 可能限制无头或调试管道），建议换用 Chrome / Edge / Brave 或安装独立 Chromium";
+  }
   return "浏览器启动失败，请检查浏览器能否正常打开，或选择其他 Chromium 浏览器后重新验证";
 }
 
