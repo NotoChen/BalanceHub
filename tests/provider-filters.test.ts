@@ -336,3 +336,17 @@ test("pending check-in stays in its filter while the card shows progress and dis
   checking.value = [providers.value[0].identity.id];
   assert.equal(tones.providerCardTone(providers.value[0]), "disabled");
 });
+
+test("providerMatchesSearch matches protocol labels, disabled state, and error diagnosis labels", () => {
+  const sub = provider({ name: "MyRelay", protocol: "sub2Api" });
+  assert.equal(providerMatchesSearch(sub, "sub2api"), true);
+  assert.equal(providerMatchesSearch(sub, "sub2api myrelay"), true);
+  assert.equal(providerMatchesSearch(sub, "newapi"), false);
+
+  const disabled = provider({ name: "OffRelay", enabled: false });
+  assert.equal(providerMatchesSearch(disabled, "已停用"), true);
+
+  const failed = provider({ name: "BrokenRelay", status: "error" });
+  failed.runtime.errorMessage = "401 Unauthorized";
+  assert.equal(providerMatchesSearch(failed, "凭据失效"), true);
+});

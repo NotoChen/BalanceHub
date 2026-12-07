@@ -150,6 +150,7 @@ function ensureSocket() {
       clearInterval(watchdog);
       watchdog = null;
     }
+    if (hasConnectedOnce) dispatch("balancehub-events-disconnected", null);
     if (reconnectTimer !== null) return;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;

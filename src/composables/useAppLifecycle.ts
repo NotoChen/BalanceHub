@@ -1,5 +1,6 @@
 import { onMounted, onUnmounted, watch, type Ref } from "vue";
-import { listen, type UnlistenFn } from "../api/transport.ts";
+import { Message } from "@arco-design/web-vue";
+import { isWebHost, listen, type UnlistenFn } from "../api/transport.ts";
 import { useHostPlatform } from "./useHostPlatform";
 import type { AppSettings } from "../stores/providers";
 
@@ -37,9 +38,12 @@ export function useAppLifecycle(options: UseAppLifecycleOptions) {
   const host = useHostPlatform();
   let providersChangedUnlisten: UnlistenFn | null = null;
   let eventsReconnectedUnlisten: UnlistenFn | null = null;
+  let eventsDisconnectedUnlisten: UnlistenFn | null = null;
   let storageBlockedUnlisten: UnlistenFn | null = null;
   let configReloadedUnlisten: UnlistenFn | null = null;
   let configReloadFailedUnlisten: UnlistenFn | null = null;
+  let disconnectNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let disconnectNotified = false;
   let disposed = false;
   let postLoadStarted = false;
   let providerReloadDeferred = false;
@@ -174,7 +178,29 @@ export function useAppLifecycle(options: UseAppLifecycleOptions) {
           requestProviderReload(providerIdsFromPayload(event.payload));
         }),
         // 服务端事件流断线重连后，断开期间的状态变更已经错过；重新拉取一次。
-        listen("balancehub-events-reconnected", () => requestProviderReload()),
+        listen("balancehub-events-reconnected", () => {
+          if (disconnectNoticeTimer !== null) {
+            clearTimeout(disconnectNoticeTimer);
+            disconnectNoticeTimer = null;
+          }
+          if (isWebHost && disconnectNotified) {
+            disconnectNotified = false;
+            Message.success("已恢复与服务端的实时连接");
+          }
+          requestProviderReload();
+        }),
+        listen("balancehub-events-disconnected", () => {
+          if (!isWebHost || disposed || disconnectNotified || disconnectNoticeTimer !== null) {
+            return;
+          }
+          // 瞬时重连不打扰用户；持续断开超过 2.5 秒再提示正在自动重连。
+          disconnectNoticeTimer = setTimeout(() => {
+            disconnectNoticeTimer = null;
+            if (disposed) return;
+            disconnectNotified = true;
+            Message.warning("与服务端的实时连接已断开，正在自动重连…");
+          }, 2_500);
+        }),
         // 只在运行期出现：启动读取失败由 initialize() 的 loadError 负责。
         listen<string>("storage-blocked", (event) => {
           if (!disposed) options.onStorageBlocked(event.payload);
@@ -203,6 +229,7 @@ export function useAppLifecycle(options: UseAppLifecycleOptions) {
       [
         providersChangedUnlisten,
         eventsReconnectedUnlisten,
+        eventsDisconnectedUnlisten,
         storageBlockedUnlisten,
         configReloadedUnlisten,
         configReloadFailedUnlisten,
@@ -230,10 +257,16 @@ export function useAppLifecycle(options: UseAppLifecycleOptions) {
     }
     options.cleanupThemeListener();
     options.resetProviderPointerDrag(false);
+    if (disconnectNoticeTimer !== null) {
+      clearTimeout(disconnectNoticeTimer);
+      disconnectNoticeTimer = null;
+    }
     providersChangedUnlisten?.();
     providersChangedUnlisten = null;
     eventsReconnectedUnlisten?.();
     eventsReconnectedUnlisten = null;
+    eventsDisconnectedUnlisten?.();
+    eventsDisconnectedUnlisten = null;
     storageBlockedUnlisten?.();
     storageBlockedUnlisten = null;
     configReloadedUnlisten?.();

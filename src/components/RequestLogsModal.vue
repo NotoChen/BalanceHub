@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { IconFile, IconLeft, IconRefresh, IconRight, IconSearch } from "@arco-design/web-vue/es/icon";
+import { Message } from "@arco-design/web-vue";
+import { IconCopy, IconFile, IconLeft, IconRefresh, IconRight, IconSearch } from "@arco-design/web-vue/es/icon";
 import type {
   Provider,
   ProviderProtocolDescriptor,
@@ -259,6 +260,44 @@ function openLogDetails(log: ProviderRequestLog) {
   selectedLog.value = log;
 }
 
+function quickFilterModel(model: string | null | undefined) {
+  const value = model?.trim();
+  if (!value || !availableFilters.value.includes("model")) return;
+  filtersDraft.value.model = value;
+  emit("search", { ...filtersDraft.value });
+}
+
+function quickFilterToken(tokenName: string | null | undefined) {
+  const value = tokenName?.trim();
+  if (!value || !availableFilters.value.includes("tokenName")) return;
+  filtersDraft.value.tokenName = value;
+  emit("search", { ...filtersDraft.value });
+}
+
+async function copyPageLogsJson() {
+  if (!rows.value.length) return;
+  const payload = rows.value.map((log) => ({
+    createdAt: log.createdAt,
+    type: logTypeLabel(log),
+    model: log.modelName || null,
+    tokenName: log.tokenName || null,
+    group: rawValue(log, "group") || null,
+    channel: logChannel(log) || null,
+    durationMs: log.durationMs ?? null,
+    promptTokens: log.promptTokens,
+    completionTokens: log.completionTokens,
+    quota: log.quota,
+    requestId: logRequestId(log) || null,
+    content: log.content || null,
+  }));
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+    Message.success(`已复制本页 ${payload.length} 条日志 JSON`);
+  } catch {
+    Message.error("无法写入剪贴板");
+  }
+}
+
 </script>
 
 <template>
@@ -422,11 +461,25 @@ function openLogDetails(log: ProviderRequestLog) {
                 </td>
                 <template v-if="showUsageColumns">
                   <td class="request-log-token" :title="log.tokenName || '-'">
-                    <strong>{{ log.tokenName || "-" }}</strong>
+                    <button
+                      v-if="log.tokenName && availableFilters.includes('tokenName')"
+                      type="button"
+                      class="request-log-cell-filter"
+                      :title="`点击按 Key「${log.tokenName}」筛选`"
+                      @click="quickFilterToken(log.tokenName)"
+                    ><strong>{{ log.tokenName }}</strong></button>
+                    <strong v-else>{{ log.tokenName || "-" }}</strong>
                     <span v-if="rawValue(log, 'group')">{{ rawValue(log, "group") }}</span>
                   </td>
                   <td class="request-log-model" :title="log.modelName || '-'">
-                    <strong>{{ log.modelName || "-" }}</strong>
+                    <button
+                      v-if="log.modelName && availableFilters.includes('model')"
+                      type="button"
+                      class="request-log-cell-filter"
+                      :title="`点击按模型「${log.modelName}」筛选`"
+                      @click="quickFilterModel(log.modelName)"
+                    ><strong>{{ log.modelName }}</strong></button>
+                    <strong v-else>{{ log.modelName || "-" }}</strong>
                     <span v-if="logChannel(log)" :title="logChannel(log)">{{ logChannel(log) }}</span>
                   </td>
                   <td class="request-log-timing">{{ logDuration(log) }}</td>
@@ -453,7 +506,18 @@ function openLogDetails(log: ProviderRequestLog) {
       </a-spin>
 
       <div class="request-logs-pagination">
-        <span>{{ pageLabel }}</span>
+        <div class="request-logs-pagination-meta">
+          <span>{{ pageLabel }}</span>
+          <a-button
+            v-if="rows.length > 0"
+            size="mini"
+            type="text"
+            @click="copyPageLogsJson"
+          >
+            <template #icon><icon-copy /></template>
+            复制本页 JSON
+          </a-button>
+        </div>
         <div>
           <a-select
             :model-value="pageSize"

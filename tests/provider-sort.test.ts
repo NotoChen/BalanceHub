@@ -224,4 +224,18 @@ test("batch modal retryFailed and detail modal zero-stacking contracts hold", ()
     detailModal.indexOf("function run("),
   );
   assert.doesNotMatch(copyFn, /apiKey|accessToken|sessionCookie|loginPassword/);
+
+  const logsModal = readFileSync(
+    fileURLToPath(new URL("../src/components/RequestLogsModal.vue", import.meta.url)),
+    "utf8",
+  );
+  assert.match(logsModal, /quickFilterModel/);
+  assert.match(logsModal, /quickFilterToken/);
+  assert.match(logsModal, /copyPageLogsJson/);
+
+  const aboutSection = readFileSync(
+    fileURLToPath(new URL("../src/components/settings/SettingsAboutSection.vue", import.meta.url)),
+    "utf8",
+  );
+  assert.match(aboutSection, /键盘快捷键/);
 });

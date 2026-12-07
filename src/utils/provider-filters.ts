@@ -1,6 +1,7 @@
 import { providerNeedsCheckIn } from "./provider-actions.ts";
 import type { Provider } from "../stores/provider-types";
 import {
+  providerCardErrorLabel,
   providerCardStatusTone,
   providerHasNoAvailableBalance,
   providerProtocolLabel,
@@ -94,10 +95,17 @@ const searchableFieldCache = new WeakMap<Provider, string[]>();
 function searchableProviderFields(provider: Provider): string[] {
   const cached = searchableFieldCache.get(provider);
   if (cached) return cached;
+  const tone = providerCardStatusTone(provider);
   const fields = [
     provider.identity.name,
     provider.identity.remark,
     provider.identity.displayName,
+    provider.identity.protocol,
+    provider.protocolLabel,
+    providerProtocolLabel(provider.identity.protocol),
+    tone === "error" ? providerCardErrorLabel(provider) : "",
+    tone === "disabled" ? "已停用" : "",
+    provider.runtime.cooldownUntil ? "冷却" : "",
     provider.identity.baseUrl,
     ...provider.identity.backupUrls,
     provider.identity.username,

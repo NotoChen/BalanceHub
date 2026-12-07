@@ -59,10 +59,14 @@ function setup(
         if (source === loadError) loadErrorWatchers.push(callback);
       },
     },
+    "@arco-design/web-vue": {
+      Message: { info() {}, warning() {}, success() {}, error() {} },
+    },
     "./useHostPlatform": {
       useHostPlatform: () => ({ ensure: async () => "macos" }),
     },
     "../api/transport.ts": {
+      isWebHost: false,
       listen: async (
         event: string,
         handler: (event: { payload: unknown }) => void,

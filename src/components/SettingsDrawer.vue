@@ -92,8 +92,8 @@ const sections = [
   {
     id: "about",
     title: "关于与更新",
-    description: "版本更新、日志与关于信息。",
-    keywords: "版本更新 检查新版本 自动检查 检查间隔 日志 日志级别 日志保留 打开日志目录 打开数据目录 目录 GitHub 反馈 Issue 关于",
+    description: "版本更新、日志、快捷键与关于信息。",
+    keywords: "版本更新 检查新版本 自动检查 检查间隔 日志 日志级别 日志保留 打开日志目录 打开数据目录 目录 快捷键 键盘 shortcut GitHub 反馈 Issue 关于",
   },
 ] as const;
 

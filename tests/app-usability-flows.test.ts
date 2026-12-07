@@ -815,6 +815,7 @@ test("reopening request logs clears an unsubmitted filter and the previously sel
     selectedLog: Ref<unknown>;
     submitSearch: (event?: { isComposing?: boolean; keyCode?: number }) => void;
   } } }>("components/RequestLogsModal.vue", {
+    "@arco-design/web-vue": { Message: { success() {}, error() {} } },
     "@arco-design/web-vue/es/icon": {}, "../utils/provider-display": providerDisplay,
     "../utils/provider-protocol": providerProtocol,
     "../utils/request-log-display": display, "./RequestLogDetailsModal.vue": {},

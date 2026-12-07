@@ -127,7 +127,15 @@ export function useAgentCatalogPlan(options: {
       }
       now.value = Date.now();
       if (timer !== null) globalThis.clearInterval(timer);
-      timer = result.token ? globalThis.setInterval(() => { now.value = Date.now(); }, 1_000) : null;
+      timer = result.token
+        ? globalThis.setInterval(() => {
+            now.value = Date.now();
+            if (expired.value && timer !== null) {
+              globalThis.clearInterval(timer);
+              timer = null;
+            }
+          }, 1_000)
+        : null;
       return result;
     } catch (failure) {
       if (!disposed && current === request) { cancelRead(); error.value = agentEnvironmentErrorMessage(failure); }

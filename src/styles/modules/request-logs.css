@@ -636,6 +636,37 @@
   color: #a9aeb8;
 }
 
+.request-log-cell-filter {
+  display: inline-flex;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.request-log-cell-filter > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.request-log-cell-filter:hover {
+  color: rgb(var(--primary-6));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.request-logs-pagination-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width: 720px) {
   .request-logs-toolbar {
     grid-template-columns: minmax(0, 1fr);

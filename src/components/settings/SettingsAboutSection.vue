@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import {
   IconBug,
+  IconCommand,
   IconFolder,
   IconInfoCircle,
   IconLink,
@@ -32,6 +33,17 @@ const emit = defineEmits<{ "check-for-update": [] }>();
 /// 版本更新与本地目录只存在于桌面宿主；浏览器版隐藏这两块，避免点了没反应。
 const updateAvailable = computed(() => supportsCommand("check_app_update"));
 const localDirectoryAvailable = computed(() => supportsCommand("open_data_directory"));
+const isMacPlatform =
+  typeof navigator !== "undefined" &&
+  /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+const modKey = isMacPlatform ? "⌘" : "Ctrl";
+const keyboardShortcuts = [
+  { keys: `${modKey} + F / K`, description: "聚焦顶栏搜索框" },
+  { keys: `${modKey} + ,`, description: "打开设置抽屉" },
+  { keys: `${modKey} + 1 / 2`, description: "在中转站看板与 Agent 工作台间切换" },
+  { keys: `${modKey} + N`, description: "在中转站看板新建中转站" },
+  { keys: "Esc", description: "无弹窗时一键清空当前搜索" },
+];
 
 const logLevelOptions: { label: string; value: LogLevel }[] = [
   { label: "仅错误", value: "error" },
@@ -213,6 +225,28 @@ function openConfig() {
 
     <section class="settings-card">
       <header class="settings-card-header">
+        <span class="settings-card-icon"><IconCommand /></span>
+        <div>
+          <strong>键盘快捷键</strong>
+          <span>焦点不在输入框或弹窗内时生效，不干扰页面内编辑与查找。</span>
+        </div>
+      </header>
+      <div class="settings-setting-list">
+        <div
+          v-for="shortcut in keyboardShortcuts"
+          :key="shortcut.keys"
+          class="settings-setting-row"
+        >
+          <div class="settings-setting-copy">
+            <strong>{{ shortcut.description }}</strong>
+          </div>
+          <kbd class="settings-shortcut-kbd">{{ shortcut.keys }}</kbd>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-card">
+      <header class="settings-card-header">
         <span class="settings-card-icon"><IconInfoCircle /></span>
         <div>
           <strong>关于 BalanceHub</strong>
@@ -232,3 +266,19 @@ function openConfig() {
     </section>
   </div>
 </template>
+
+<style scoped>
+.settings-shortcut-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--surface-line);
+  border-radius: 5px;
+  background: var(--surface-panel);
+  color: var(--surface-ink);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+</style>

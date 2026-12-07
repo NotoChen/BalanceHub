@@ -78,7 +78,13 @@ export function useAgentConfigurationEditor() {
 
   function startClock() {
     now.value = Date.now();
-    if (expiryTimer === null) expiryTimer = globalThis.setInterval(() => { now.value = Date.now(); }, 1000);
+    if (expiryTimer === null) {
+      expiryTimer = globalThis.setInterval(() => {
+        now.value = Date.now();
+        const done = (!edit.value || editExpired.value) && (!plan.value || planExpired.value);
+        if (done) stopClock();
+      }, 1000);
+    }
   }
   function stopClock() { if (expiryTimer !== null) globalThis.clearInterval(expiryTimer); expiryTimer = null; }
   function discard(editId: string) {

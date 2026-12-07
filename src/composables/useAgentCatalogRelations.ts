@@ -39,7 +39,16 @@ export function useAgentCatalogRelations(options: {
       if (catalog.revision !== options.catalog.value?.revision) throw new Error("目录在读取期间发生变化，请重新读取当前状态");
       if (result.action !== next.kind) throw new Error("返回的整理计划与所选操作不一致");
       preview.value = result; now.value = Date.now();
-      timer = result.token ? globalThis.setInterval(() => { now.value = Date.now(); }, 1_000) : null;
+      if (timer !== null) globalThis.clearInterval(timer);
+      timer = result.token
+        ? globalThis.setInterval(() => {
+            now.value = Date.now();
+            if (expired.value && timer !== null) {
+              globalThis.clearInterval(timer);
+              timer = null;
+            }
+          }, 1_000)
+        : null;
     } catch (failure) { if (!disposed && current === request) error.value = agentEnvironmentErrorMessage(failure); }
     finally { if (current === request) loading.value = false; }
   }
