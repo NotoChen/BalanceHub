@@ -136,6 +136,14 @@ impl ProviderService {
         &self,
         apply: impl FnOnce(&mut AppData) -> Result<MutationDecision<R>, String>,
     ) -> Result<(R, u64), String> {
+        self.mutate_decided_with_persist(apply, true)
+    }
+
+    fn mutate_decided_with_persist<R>(
+        &self,
+        apply: impl FnOnce(&mut AppData) -> Result<MutationDecision<R>, String>,
+        persist: bool,
+    ) -> Result<(R, u64), String> {
         self.ensure_storage_ready()?;
         let state = crate::host::core_state();
         let _transaction = state
@@ -154,7 +162,9 @@ impl ProviderService {
             }
         };
         limits::normalize_app_data(&mut next_data);
-        storage::save_app_data(&next_data)?;
+        if persist {
+            storage::save_app_data(&next_data)?;
+        }
         let revision = state.next_revision();
         next_data.revision = revision;
         for provider in &mut next_data.providers {
@@ -178,6 +188,42 @@ impl ProviderService {
         crate::runtime::spawn_blocking(move || ProviderService.mutate_decided(apply))
             .await
             .map_err(|err| format!("配置事务任务异常: {err}"))?
+    }
+
+    /// 批量刷新中的高频运行态更新：立即提交到内存并推进 revision（前端进度立即可见），
+    /// 磁盘写入由调用方合并节流并在批次结束时统一落盘，避免每次刷新触发 N 次全量写盘。
+    pub(super) async fn mutate_decided_deferred_async<R, F>(&self, apply: F) -> Result<R, String>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut AppData) -> Result<MutationDecision<R>, String> + Send + 'static,
+    {
+        crate::runtime::spawn_blocking(move || {
+            ProviderService
+                .mutate_decided_with_persist(apply, false)
+                .map(|(result, _revision)| result)
+        })
+        .await
+        .map_err(|err| format!("配置事务任务异常: {err}"))?
+    }
+
+    /// 将当前内存中的最新状态在串行事务锁下原子落盘。
+    pub(super) async fn flush_app_data_async(&self) -> Result<(), String> {
+        crate::runtime::spawn_blocking(move || {
+            ProviderService.ensure_storage_ready()?;
+            let state = crate::host::core_state();
+            let _transaction = state
+                .mutation_gate
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let current = state
+                .data
+                .read()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone();
+            storage::save_app_data(&current)
+        })
+        .await
+        .map_err(|err| format!("落盘配置状态任务异常: {err}"))?
     }
 
     /// 定向读取若干站点的数据：只克隆命中的站点，单卡刷新不必复制整份配置。

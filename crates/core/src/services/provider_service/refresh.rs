@@ -9,7 +9,14 @@ use crate::{
     },
 };
 use futures_util::{stream, FutureExt, StreamExt};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
 
 use super::{MutationDecision, ProviderRequestContext, ProviderService};
 
@@ -59,20 +66,22 @@ impl ProviderService {
         let state = crate::host::core_state();
         let _gate = state.refresh_gate.lock().await;
         let generation = state.begin_refresh_batch();
-        self.refresh_by_ids_inner(ids, generation).await
+        self.refresh_by_ids_inner(ids, None, generation).await
     }
 
-    /// 调度器专用：刷新闸门被手动刷新占用时返回 `None` 跳过本轮，避免重复打请求。
-    pub async fn try_refresh_by_ids(
+    /// 调度器专用：刷新闸门被手动刷新占用时返回 `None` 跳过本轮，避免重复打请求；
+    /// 拿到闸门后通过 `progress` 汇报逐站进度。
+    pub async fn try_refresh_by_ids_with_progress(
         &self,
         ids: Vec<String>,
+        progress: Option<Arc<dyn ProgressSink>>,
     ) -> Option<Result<RefreshResult, String>> {
         let state = crate::host::core_state();
         let Ok(_gate) = state.refresh_gate.try_lock() else {
             return None;
         };
         let generation = state.begin_refresh_batch();
-        Some(self.refresh_by_ids_inner(ids, generation).await)
+        Some(self.refresh_by_ids_inner(ids, progress, generation).await)
     }
 
     async fn refresh_selected_inner(
@@ -144,6 +153,7 @@ impl ProviderService {
     async fn refresh_by_ids_inner(
         &self,
         ids: Vec<String>,
+        progress: Option<Arc<dyn ProgressSink>>,
         cancel_generation: u64,
     ) -> Result<RefreshResult, String> {
         let data = self.snapshot_async().await?;
@@ -155,7 +165,7 @@ impl ProviderService {
                 .into_iter()
                 .filter(|provider| id_set.contains(provider.identity.id.as_str()))
                 .collect(),
-            None,
+            progress,
             cancel_generation,
         )
         .await?;
@@ -172,7 +182,8 @@ impl ProviderService {
         &self,
         settings: &AppSettings,
         mut provider: Provider,
-    ) -> Result<(ProviderBatchProgressItem, Option<Provider>), String> {
+        defer_persist: bool,
+    ) -> Result<(ProviderBatchProgressItem, Option<Provider>, bool), String> {
         let mut request_context = ProviderRequestContext::capture(&provider);
         let attempt = async {
             let preparation_error = match self.prepare_operation_auth(settings, &provider).await {
@@ -235,23 +246,26 @@ impl ProviderService {
         );
         let id = provider.identity.id.clone();
         let removed_item = ProviderBatchProgressItem::skipped(&provider, "中转站已移除");
-        let applied = self
-            .mutate_decided_async(move |data| {
-                Ok(
-                    if apply_refreshed(
-                        data,
-                        vec![RefreshedProvider {
-                            provider,
-                            request_context,
-                        }],
-                    ) {
-                        MutationDecision::changed(true)
-                    } else {
-                        MutationDecision::unchanged(false)
-                    },
-                )
-            })
-            .await?;
+        let apply = move |data: &mut AppData| {
+            Ok(
+                if apply_refreshed(
+                    data,
+                    vec![RefreshedProvider {
+                        provider,
+                        request_context,
+                    }],
+                ) {
+                    MutationDecision::changed(true)
+                } else {
+                    MutationDecision::unchanged(false)
+                },
+            )
+        };
+        let applied = if defer_persist {
+            self.mutate_decided_deferred_async(apply).await?
+        } else {
+            self.mutate_decided_async(apply).await?
+        };
         // A browser-bound account can renew itself. Start that only after the
         // rejected credential is committed, and only when this result still
         // belongs to the stored configuration; a concurrent edit owns its own
@@ -269,7 +283,7 @@ impl ProviderService {
             }
             None => removed_item,
         };
-        Ok((item, current))
+        Ok((item, current, applied))
     }
 }
 
@@ -318,8 +332,8 @@ pub(super) fn apply_refresh_owned_fields(
     true
 }
 
-/// 最多 6 个中转站滚动刷新；获得名额后才发送开始事件，每个结果独立落盘并推送。
-/// 等所有任务收口后才返回批次结果，单站失败不会丢掉已完成数据或遗留脱管任务。
+/// 最多 6 个中转站滚动刷新；获得名额后才发送开始事件，多站点批次中内存实时更新
+/// 并按时间窗口合并落盘，批末必刷盘，消除并发刷新时的全量磁盘写入放大。
 async fn refresh_providers_concurrently(
     settings: Arc<AppSettings>,
     providers: Vec<Provider>,
@@ -327,67 +341,102 @@ async fn refresh_providers_concurrently(
     cancel_generation: u64,
 ) -> Result<Vec<ProviderBatchProgressItem>, String> {
     const MAX_CONCURRENT_REFRESH: usize = 6;
+    const BATCH_FLUSH_INTERVAL: Duration = Duration::from_secs(3);
 
-    let results = stream::iter(
-        providers
-            .into_iter()
-            .filter(|provider| provider.runtime.enabled),
-    )
-    .map(|provider| {
-        let settings = Arc::clone(&settings);
-        let progress = progress.clone();
-        async move {
-            // 取消后不再启动新的站点请求；已经开始的请求在各自任务里收尾。
-            if crate::host::core_state().refresh_cancelled(cancel_generation) {
-                let item = ProviderBatchProgressItem::skipped(&provider, "刷新已取消");
+    let enabled_providers: Vec<Provider> = providers
+        .into_iter()
+        .filter(|provider| provider.runtime.enabled)
+        .collect();
+    let defer_persist = enabled_providers.len() > 1;
+    let dirty = Arc::new(AtomicBool::new(false));
+    let last_flush = Arc::new(Mutex::new(Instant::now()));
+
+    let results = stream::iter(enabled_providers)
+        .map(|provider| {
+            let settings = Arc::clone(&settings);
+            let progress = progress.clone();
+            let dirty = Arc::clone(&dirty);
+            let last_flush = Arc::clone(&last_flush);
+            async move {
+                // 取消后不再启动新的站点请求；已经开始的请求在各自任务里收尾。
+                if crate::host::core_state().refresh_cancelled(cancel_generation) {
+                    let item = ProviderBatchProgressItem::skipped(&provider, "刷新已取消");
+                    send_progress(
+                        progress.as_ref(),
+                        ProviderBatchProgressEvent::ProviderFinished {
+                            operation: ProviderBatchOperation::Refresh,
+                            item: item.clone(),
+                            provider: None,
+                        },
+                    );
+                    return Ok(item);
+                }
+                let mut item = ProviderBatchProgressItem::new(
+                    &provider,
+                    ProviderBatchStatus::Running,
+                    refresh_started_message(&provider),
+                    None,
+                );
+                send_progress(
+                    progress.as_ref(),
+                    ProviderBatchProgressEvent::ProviderStarted {
+                        operation: ProviderBatchOperation::Refresh,
+                        item: item.clone(),
+                    },
+                );
+                let result = ProviderService::new()
+                    .refresh_one(&settings, provider, defer_persist)
+                    .await;
+                let (item, provider, error) = match result {
+                    Ok((item, provider, applied)) => {
+                        if defer_persist && applied {
+                            dirty.store(true, Ordering::Release);
+                            let should_checkpoint = {
+                                let mut guard =
+                                    last_flush.lock().unwrap_or_else(|err| err.into_inner());
+                                if guard.elapsed() >= BATCH_FLUSH_INTERVAL {
+                                    *guard = Instant::now();
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if should_checkpoint && dirty.swap(false, Ordering::AcqRel) {
+                                if let Err(flush_err) =
+                                    ProviderService::new().flush_app_data_async().await
+                                {
+                                    dirty.store(true, Ordering::Release);
+                                    log::warn!("批量刷新周期落盘失败，将在批末重试: {flush_err}");
+                                }
+                            }
+                        }
+                        (item, provider, None)
+                    }
+                    Err(message) => {
+                        item.status = ProviderBatchStatus::Failed;
+                        item.message = message.clone();
+                        (item, None, Some(message))
+                    }
+                };
                 send_progress(
                     progress.as_ref(),
                     ProviderBatchProgressEvent::ProviderFinished {
                         operation: ProviderBatchOperation::Refresh,
                         item: item.clone(),
-                        provider: None,
+                        provider: provider.map(|provider| Box::new(ProviderView::from(provider))),
                     },
                 );
-                return Ok(item);
+                error.map_or(Ok(item), Err)
             }
-            let mut item = ProviderBatchProgressItem::new(
-                &provider,
-                ProviderBatchStatus::Running,
-                refresh_started_message(&provider),
-                None,
-            );
-            send_progress(
-                progress.as_ref(),
-                ProviderBatchProgressEvent::ProviderStarted {
-                    operation: ProviderBatchOperation::Refresh,
-                    item: item.clone(),
-                },
-            );
-            let result = ProviderService::new()
-                .refresh_one(&settings, provider)
-                .await;
-            let (item, provider, error) = match result {
-                Ok((item, provider)) => (item, provider, None),
-                Err(message) => {
-                    item.status = ProviderBatchStatus::Failed;
-                    item.message = message.clone();
-                    (item, None, Some(message))
-                }
-            };
-            send_progress(
-                progress.as_ref(),
-                ProviderBatchProgressEvent::ProviderFinished {
-                    operation: ProviderBatchOperation::Refresh,
-                    item: item.clone(),
-                    provider: provider.map(|provider| Box::new(ProviderView::from(provider))),
-                },
-            );
-            error.map_or(Ok(item), Err)
-        }
-    })
-    .buffer_unordered(MAX_CONCURRENT_REFRESH)
-    .collect::<Vec<_>>()
-    .await;
+        })
+        .buffer_unordered(MAX_CONCURRENT_REFRESH)
+        .collect::<Vec<_>>()
+        .await;
+
+    if defer_persist && dirty.swap(false, Ordering::AcqRel) {
+        ProviderService::new().flush_app_data_async().await?;
+    }
+
     results.into_iter().collect()
 }
 

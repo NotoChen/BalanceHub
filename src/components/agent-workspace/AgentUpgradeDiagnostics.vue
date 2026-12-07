@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref } from "vue";
+import { computed } from "vue";
 import type { AgentLifecycleOperation } from "../../stores/agent-lifecycle-types";
 import { agentAssetOperationPhaseLabels } from "../../utils/agent-asset-labels";
+import { useNowClock } from "../../composables/useNowClock";
 
 const props = defineProps<{ operation: AgentLifecycleOperation }>();
-const now = ref(Date.now());
-const timer = globalThis.setInterval(() => { now.value = Date.now(); }, 1000);
-onScopeDispose(() => globalThis.clearInterval(timer));
 const running = computed(() => props.operation.phase !== "completed");
+const now = useNowClock(running, 1_000);
 const elapsed = computed(() => {
   const end = running.value ? now.value : Date.parse(props.operation.updatedAt);
   const seconds = Math.max(0, Math.floor((end - Date.parse(props.operation.createdAt)) / 1000));

@@ -224,7 +224,14 @@ export function useAgentAssetConsole(options: {
       if (plan.assetId !== id || plan.action !== requestedAction) throw new Error("返回的计划与所选资源或操作不一致，请重新预览");
       pendingPlan.value = plan;
       now.value = Date.now();
-      expirationTimer = globalThis.setInterval(() => { now.value = Date.now(); }, 1000);
+      if (expirationTimer !== null) globalThis.clearInterval(expirationTimer);
+      expirationTimer = globalThis.setInterval(() => {
+        now.value = Date.now();
+        if (planExpired.value && expirationTimer !== null) {
+          globalThis.clearInterval(expirationTimer);
+          expirationTimer = null;
+        }
+      }, 1000);
     } catch (error) {
       if (!disposed && request === planRequestId && workspace === options.workspace.value) {
         cancelPlanRead();

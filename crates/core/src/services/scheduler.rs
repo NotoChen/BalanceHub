@@ -1,11 +1,15 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     app_events::{BackgroundTaskEvent, BACKGROUND_TASK_EVENT},
+    contracts::{ProgressSink, ProviderBatchProgressEvent},
     models::{provider_domain, AppSettings, NotificationEvent, Provider, ProviderStatus},
     services::{notifications, provider_service::ProviderService},
     util::{unix_millis, unix_secs},
@@ -27,6 +31,59 @@ const AUTO_LIVENESS_TASK: SchedulerTaskDescriptor = SchedulerTaskDescriptor {
     kind: "autoLiveness",
     title: "自动测活中转站",
 };
+
+struct SchedulerRefreshProgress {
+    total: usize,
+    started_at: u64,
+    started_emitted: AtomicBool,
+    completed: AtomicUsize,
+}
+
+impl SchedulerRefreshProgress {
+    fn new(total: usize, started_at: u64) -> Self {
+        Self {
+            total,
+            started_at,
+            started_emitted: AtomicBool::new(false),
+            completed: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ProgressSink for SchedulerRefreshProgress {
+    fn send(&self, event: ProviderBatchProgressEvent) {
+        if self.total == 0 {
+            return;
+        }
+        match event {
+            ProviderBatchProgressEvent::ProviderStarted { .. }
+                if !self.started_emitted.swap(true, Ordering::AcqRel) =>
+            {
+                emit_background_task(
+                    &AUTO_REFRESH_TASK,
+                    "running",
+                    format!("正在同步 0 / {} 个到期中转站", self.total),
+                    Some(0.0),
+                    self.started_at,
+                    None,
+                );
+            }
+            ProviderBatchProgressEvent::ProviderFinished { .. } => {
+                let done = (self.completed.fetch_add(1, Ordering::AcqRel) + 1).min(self.total);
+                self.started_emitted.store(true, Ordering::Release);
+                emit_background_task(
+                    &AUTO_REFRESH_TASK,
+                    "running",
+                    format!("正在同步 {} / {} 个到期中转站", done, self.total),
+                    Some(done as f32 / self.total as f32),
+                    self.started_at,
+                    None,
+                );
+            }
+            _ => {}
+        }
+    }
+}
 
 fn emit_background_task(
     task: &SchedulerTaskDescriptor,
@@ -238,26 +295,14 @@ async fn run_tick(state: &mut SchedulerState) {
             .collect();
         if !due.is_empty() {
             let task_started_at = unix_millis() as u64;
-            emit_background_task(
-                &AUTO_REFRESH_TASK,
-                "running",
-                format!("正在同步 {} 个到期中转站", due.len()),
-                None,
-                task_started_at,
-                None,
-            );
-            // 闸门被手动刷新占用时跳过本轮且不记尝试，下个 tick 重新评估到期。
-            match service.try_refresh_by_ids(due.clone()).await {
-                None => {
-                    emit_background_task(
-                        &AUTO_REFRESH_TASK,
-                        "success",
-                        "手动刷新正在进行，本轮自动刷新已顺延",
-                        Some(1.0),
-                        task_started_at,
-                        None,
-                    );
-                }
+            let progress: Arc<dyn ProgressSink> =
+                Arc::new(SchedulerRefreshProgress::new(due.len(), task_started_at));
+            // 闸门被手动刷新占用时静默顺延且不发任务中心噪声记录，下个 tick 重新评估到期。
+            match service
+                .try_refresh_by_ids_with_progress(due.clone(), Some(progress))
+                .await
+            {
+                None => {}
                 Some(Ok(result)) => {
                     let failed_ids = result
                         .updated_providers
@@ -391,12 +436,12 @@ async fn run_tick(state: &mut SchedulerState) {
         emit_background_task(
             &AUTO_LIVENESS_TASK,
             "running",
-            format!("正在检测 {} 个到期站点", due_liveness.len()),
-            None,
+            format!("正在检测 0 / {} 个到期站点", due_liveness.len()),
+            Some(0.0),
             task_started_at,
             None,
         );
-        let liveness_summary = run_due_liveness(settings, due_liveness).await;
+        let liveness_summary = run_due_liveness(settings, due_liveness, task_started_at).await;
         if liveness_summary.changed {
             changed = true;
         }
@@ -589,9 +634,14 @@ async fn notify_refresh_failures(
 /// 滚动并发跑到期测活（最多 3 个在飞，一个完成下一个立刻补位），
 /// 返回是否有状态变更及失败数量。
 /// 测活从「上次成功」翻转为「本次失败」时发一条边沿触发通知。
-async fn run_due_liveness(settings: &AppSettings, due: Vec<Provider>) -> AutomationBatchResult {
+async fn run_due_liveness(
+    settings: &AppSettings,
+    due: Vec<Provider>,
+    task_started_at: u64,
+) -> AutomationBatchResult {
+    let total = due.len();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(LIVENESS_CONCURRENCY));
-    let mut handles = Vec::with_capacity(due.len());
+    let mut handles = Vec::with_capacity(total);
     for provider in &due {
         // 在 async 侧先拿许可再 spawn_blocking，许可随任务结束释放，形成滚动窗口。
         let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
@@ -606,6 +656,7 @@ async fn run_due_liveness(settings: &AppSettings, due: Vec<Provider>) -> Automat
     }
 
     let mut summary = AutomationBatchResult::default();
+    let mut completed = 0usize;
     for (provider, handle) in due.iter().zip(handles) {
         match handle.await {
             Ok(Ok(result)) => {
@@ -637,6 +688,17 @@ async fn run_due_liveness(settings: &AppSettings, due: Vec<Provider>) -> Automat
                 }
             }
             Ok(Err(_)) | Err(_) => summary.failed += 1,
+        }
+        completed += 1;
+        if completed < total {
+            emit_background_task(
+                &AUTO_LIVENESS_TASK,
+                "running",
+                format!("正在检测 {completed} / {total} 个到期站点"),
+                Some(completed as f32 / total as f32),
+                task_started_at,
+                None,
+            );
         }
     }
     summary

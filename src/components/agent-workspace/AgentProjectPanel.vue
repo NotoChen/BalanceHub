@@ -13,6 +13,7 @@ import type {
 } from "../../stores/agent-project-preference-types";
 import { agentProjectColors } from "../../stores/agent-project-preference-types";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { useNowClock } from "../../composables/useNowClock";
 import { storeToRefs } from "pinia";
 import { Message } from "@arco-design/web-vue";
 import {
@@ -166,7 +167,8 @@ const preferences = ref<AgentProjectPreferences | null>(null);
 const preferencesLoading = ref(false);
 const preferencesError = ref("");
 const preferencePending = ref(0);
-const now = ref(Date.now());
+const clockActive = ref(false);
+const now = useNowClock(clockActive, 60_000);
 const selectedPath = ref<string | null>(null);
 const resumeRow = ref<AgentSessionRow | null>(null);
 const resumeRevision = ref("");
@@ -183,7 +185,6 @@ let quickRequest = 0;
 let quickRequestId = 0;
 let preferenceRequest = 0;
 let disposed = false;
-let clock: ReturnType<typeof globalThis.setInterval> | null = null;
 let preferenceTail: Promise<unknown> = Promise.resolve();
 
 const projectList = computed(() => report.value?.projects ?? []);
@@ -392,16 +393,11 @@ const activeFilterChips = computed(() => {
 
 function beginClock() {
   now.value = Date.now();
-  if (clock !== null) return;
-  clock = globalThis.setInterval(() => {
-    now.value = Date.now();
-  }, 60_000);
+  clockActive.value = true;
 }
 
 function stopClock() {
-  if (clock === null) return;
-  globalThis.clearInterval(clock);
-  clock = null;
+  clockActive.value = false;
 }
 
 async function loadPreferences(force = false) {
