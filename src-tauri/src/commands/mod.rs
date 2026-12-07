@@ -2,6 +2,7 @@ pub(crate) mod agent;
 pub(crate) mod app;
 pub(crate) mod browser_runtime;
 pub(crate) mod cloud_sync;
+pub(crate) mod gateway;
 pub(crate) mod login_accounts;
 pub(crate) mod model_catalog;
 pub(crate) mod oauth_accounts;

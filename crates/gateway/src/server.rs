@@ -1,0 +1,490 @@
+use axum::{
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use balancehub_core::{models::GatewayRequestRecord, state::CoreState, util::unix_millis};
+use futures_util::stream;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    sync::{atomic::AtomicU64, Arc},
+    time::Instant,
+};
+
+use crate::{
+    router::select_candidates,
+    telemetry::{CooldownStore, TelemetryStore},
+    upstream::{
+        build_upstream_client, build_upstream_headers, resolve_upstream_api_key,
+        resolve_upstream_url, rewrite_request_model, should_failover_status, GatewayProtocol,
+    },
+};
+
+const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct GatewayAppState {
+    pub core: Arc<CoreState>,
+    pub cooldowns: Arc<CooldownStore>,
+    pub telemetry: Arc<TelemetryStore>,
+    pub rr_counter: Arc<AtomicU64>,
+}
+
+pub fn build_router(state: GatewayAppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/models", get(list_models))
+        .route("/v1/chat/completions", post(handle_openai_chat))
+        .route("/v1/responses", post(handle_openai_responses))
+        .route("/v1/messages", post(handle_anthropic_messages))
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .with_state(state)
+}
+
+async fn health() -> impl IntoResponse {
+    Json(json!({
+        "ok": true,
+        "service": "balancehub-gateway",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+fn is_local_auth_valid(headers: &HeaderMap, expected_key: &str) -> bool {
+    let expected = expected_key.trim();
+    if expected.is_empty() {
+        return true;
+    }
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            raw.strip_prefix("Bearer ")
+                .or_else(|| raw.strip_prefix("bearer "))
+        })
+        .map(str::trim);
+    let x_api_key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+
+    bearer == Some(expected) || x_api_key == Some(expected)
+}
+
+fn unauthorized_response() -> Response {
+    json_error(
+        StatusCode::UNAUTHORIZED,
+        "BalanceHub 本地网关鉴权失败：请检查本地访问密钥",
+    )
+}
+
+async fn list_models(State(state): State<GatewayAppState>, headers: HeaderMap) -> Response {
+    let data = state
+        .core
+        .data
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !is_local_auth_valid(&headers, &data.settings.gateway.api_key) {
+        return unauthorized_response();
+    }
+
+    let mut models = BTreeSet::new();
+    for alias in &data.settings.gateway.model_aliases {
+        if !alias.from.trim().is_empty() {
+            models.insert(alias.from.trim().to_string());
+        }
+    }
+    for provider in &data.providers {
+        if !provider.runtime.enabled {
+            continue;
+        }
+        for model in &provider.capabilities.available_models {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() {
+                models.insert(trimmed.to_string());
+            }
+        }
+    }
+
+    let payload: Vec<Value> = models
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id": id,
+                "object": "model",
+                "owned_by": "balancehub-gateway",
+            })
+        })
+        .collect();
+
+    Json(json!({
+        "object": "list",
+        "data": payload,
+    }))
+    .into_response()
+}
+
+async fn handle_openai_chat(
+    State(state): State<GatewayAppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(state, headers, body, GatewayProtocol::OpenAiChat).await
+}
+
+async fn handle_openai_responses(
+    State(state): State<GatewayAppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(state, headers, body, GatewayProtocol::OpenAiResponses).await
+}
+
+async fn handle_anthropic_messages(
+    State(state): State<GatewayAppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward_inference(state, headers, body, GatewayProtocol::AnthropicMessages).await
+}
+
+async fn forward_inference(
+    state: GatewayAppState,
+    incoming_headers: HeaderMap,
+    body: Bytes,
+    protocol: GatewayProtocol,
+) -> Response {
+    let started = Instant::now();
+    let timestamp_ms = unix_millis() as i64;
+    let request_id = format!(
+        "gw-{timestamp_ms}-{}",
+        started.elapsed().as_nanos() % 10_000
+    );
+
+    let data = state
+        .core
+        .data
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !is_local_auth_valid(&incoming_headers, &data.settings.gateway.api_key) {
+        return unauthorized_response();
+    }
+
+    let parsed_body = serde_json::from_slice::<Value>(&body).ok();
+    let requested_model = parsed_body
+        .as_ref()
+        .and_then(|v| v.get("model"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let is_stream = parsed_body
+        .as_ref()
+        .and_then(|v| v.get("stream"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let plan = select_candidates(&data, &requested_model, &state.cooldowns, &state.rr_counter);
+
+    if plan.candidates.is_empty() {
+        let error =
+            "没有可用的健康中转站节点（请检查已启用中转站、API Key 或路由组配置）".to_string();
+        state.telemetry.record(GatewayRequestRecord {
+            id: request_id,
+            timestamp_ms,
+            protocol: protocol.as_str().to_string(),
+            requested_model: plan.requested_model,
+            resolved_model: plan.resolved_model,
+            group_id: plan.group_id,
+            group_name: plan.group_name,
+            provider_id: None,
+            provider_name: None,
+            status_code: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+            ttft_ms: None,
+            duration_ms: started.elapsed().as_millis() as u64,
+            failover_count: 0,
+            failover_chain: Vec::new(),
+            stream: is_stream,
+            error: Some(error.clone()),
+        });
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, &error);
+    }
+
+    let max_attempts =
+        (data.settings.gateway.failover.max_attempts.max(1) as usize).min(plan.candidates.len());
+    let mut failover_chain: Vec<String> = Vec::new();
+    let mut last_status = StatusCode::BAD_GATEWAY;
+    let mut last_error_body: Option<Bytes> = None;
+    let mut last_error_content_type: Option<HeaderValue> = None;
+    let mut last_error_message = String::new();
+    let mut last_provider_id: Option<String> = None;
+    let mut last_provider_name: Option<String> = None;
+    let mut last_target_model = plan.resolved_model.clone();
+
+    for (attempt_idx, candidate) in plan.candidates.iter().take(max_attempts).enumerate() {
+        let provider = &candidate.provider;
+        let provider_id = provider.identity.id.clone();
+        let provider_name = provider.display_label();
+        last_provider_id = Some(provider_id.clone());
+        last_provider_name = Some(provider_name.clone());
+        last_target_model = candidate.target_model.clone();
+
+        let Some(api_key) =
+            resolve_upstream_api_key(provider, candidate.api_key_local_id.as_deref())
+        else {
+            failover_chain.push(format!("{provider_name}(无可用密钥)"));
+            last_error_message = format!("中转站 {provider_name} 缺少可用凭据");
+            continue;
+        };
+
+        let client = match build_upstream_client(&data.settings, provider) {
+            Ok(client) => client,
+            Err(err) => {
+                failover_chain.push(format!("{provider_name}(代理初始化失败)"));
+                last_error_message = err;
+                continue;
+            }
+        };
+
+        let url = resolve_upstream_url(&provider.identity.base_url, protocol);
+        let upstream_headers = build_upstream_headers(&incoming_headers, protocol, &api_key);
+        let payload = rewrite_request_model(&body, &requested_model, &candidate.target_model);
+
+        let response = match client
+            .post(&url)
+            .headers(upstream_headers)
+            .body(payload)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                let reason = format!("网络异常: {err}");
+                state.cooldowns.record_failure(
+                    &provider_id,
+                    data.settings.gateway.failover.cooldown_5xx_secs,
+                    reason.clone(),
+                );
+                failover_chain.push(format!("{provider_name}(连接异常)"));
+                last_status = StatusCode::BAD_GATEWAY;
+                last_error_message = reason;
+                last_error_body = None;
+                continue;
+            }
+        };
+
+        let status_u16 = response.status().as_u16();
+        let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY);
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
+
+        if should_failover_status(status_u16) {
+            let cooldown_secs = if status_u16 == 429 {
+                data.settings.gateway.failover.cooldown_429_secs
+            } else {
+                data.settings.gateway.failover.cooldown_5xx_secs
+            };
+            let err_bytes = response.bytes().await.unwrap_or_default();
+            let reason = format!("HTTP {status_u16}");
+            state
+                .cooldowns
+                .record_failure(&provider_id, cooldown_secs, reason.clone());
+            failover_chain.push(format!("{provider_name}({status_u16})"));
+            last_status = status;
+            last_error_message = format!("{provider_name} 返回 {reason}");
+            last_error_body = Some(err_bytes);
+            last_error_content_type = content_type;
+            continue;
+        }
+
+        // 成功命中上游（或收到 400 等客户端参数错误，不适合切换节点），直接回传。
+        if status.is_success() {
+            state.cooldowns.record_success(&provider_id);
+        }
+
+        let ttft_ms = started.elapsed().as_millis() as u64;
+        let failover_count = attempt_idx as u8;
+        let response_is_stream = is_stream
+            || content_type
+                .as_ref()
+                .and_then(|v| v.to_str().ok())
+                .map(|ct| ct.contains("text/event-stream"))
+                .unwrap_or(false);
+
+        let mut builder = Response::builder().status(status);
+        if let Some(ct) = content_type {
+            builder = builder.header("content-type", ct);
+        }
+        if let Ok(v) = HeaderValue::from_str(&provider_name) {
+            builder = builder.header("x-balancehub-provider", v);
+        }
+        if failover_count > 0 {
+            if let Ok(v) = HeaderValue::from_str(&failover_count.to_string()) {
+                builder = builder.header("x-balancehub-failovers", v);
+            }
+        }
+
+        if response_is_stream {
+            // 流式透传：边读边吐，在流结束时落盘耗时指标。
+            let telemetry = Arc::clone(&state.telemetry);
+            let record_base = GatewayRequestRecord {
+                id: request_id,
+                timestamp_ms,
+                protocol: protocol.as_str().to_string(),
+                requested_model: plan.requested_model,
+                resolved_model: candidate.target_model.clone(),
+                group_id: plan.group_id,
+                group_name: plan.group_name,
+                provider_id: Some(provider_id),
+                provider_name: Some(provider_name),
+                status_code: status_u16,
+                ttft_ms: Some(ttft_ms),
+                duration_ms: ttft_ms,
+                failover_count,
+                failover_chain,
+                stream: true,
+                error: None,
+            };
+
+            let body_stream = stream::unfold(
+                (response, Some(record_base), telemetry, started),
+                |(mut resp, mut record_opt, telemetry, started)| async move {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => Some((
+                            Ok::<Bytes, std::io::Error>(chunk),
+                            (resp, record_opt, telemetry, started),
+                        )),
+                        Ok(None) => {
+                            if let Some(mut rec) = record_opt.take() {
+                                rec.duration_ms = started.elapsed().as_millis() as u64;
+                                telemetry.record(rec);
+                            }
+                            None
+                        }
+                        Err(err) => {
+                            if let Some(mut rec) = record_opt.take() {
+                                rec.duration_ms = started.elapsed().as_millis() as u64;
+                                rec.error = Some(format!("流式读取中断: {err}"));
+                                telemetry.record(rec);
+                            }
+                            Some((
+                                Err(std::io::Error::other(err)),
+                                (resp, None, telemetry, started),
+                            ))
+                        }
+                    }
+                },
+            );
+
+            return builder
+                .body(Body::from_stream(body_stream))
+                .unwrap_or_else(|_| {
+                    json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建流式响应失败")
+                });
+        }
+
+        let bytes = match response.bytes().await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let err_msg = format!("读取上游响应体失败: {err}");
+                state.telemetry.record(GatewayRequestRecord {
+                    id: request_id,
+                    timestamp_ms,
+                    protocol: protocol.as_str().to_string(),
+                    requested_model: plan.requested_model,
+                    resolved_model: candidate.target_model.clone(),
+                    group_id: plan.group_id,
+                    group_name: plan.group_name,
+                    provider_id: Some(provider_id),
+                    provider_name: Some(provider_name),
+                    status_code: StatusCode::BAD_GATEWAY.as_u16(),
+                    ttft_ms: Some(ttft_ms),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    failover_count,
+                    failover_chain,
+                    stream: false,
+                    error: Some(err_msg.clone()),
+                });
+                return json_error(StatusCode::BAD_GATEWAY, &err_msg);
+            }
+        };
+
+        state.telemetry.record(GatewayRequestRecord {
+            id: request_id,
+            timestamp_ms,
+            protocol: protocol.as_str().to_string(),
+            requested_model: plan.requested_model,
+            resolved_model: candidate.target_model.clone(),
+            group_id: plan.group_id,
+            group_name: plan.group_name,
+            provider_id: Some(provider_id),
+            provider_name: Some(provider_name),
+            status_code: status_u16,
+            ttft_ms: Some(ttft_ms),
+            duration_ms: started.elapsed().as_millis() as u64,
+            failover_count,
+            failover_chain,
+            stream: false,
+            error: if status.is_success() {
+                None
+            } else {
+                Some(format!("上游返回 HTTP {status_u16}"))
+            },
+        });
+
+        return builder
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败"));
+    }
+
+    // 所有候选节点均尝试失败。
+    state.telemetry.record(GatewayRequestRecord {
+        id: request_id,
+        timestamp_ms,
+        protocol: protocol.as_str().to_string(),
+        requested_model: plan.requested_model,
+        resolved_model: last_target_model,
+        group_id: plan.group_id,
+        group_name: plan.group_name,
+        provider_id: last_provider_id,
+        provider_name: last_provider_name,
+        status_code: last_status.as_u16(),
+        ttft_ms: None,
+        duration_ms: started.elapsed().as_millis() as u64,
+        failover_count: failover_chain.len().saturating_sub(1) as u8,
+        failover_chain,
+        stream: is_stream,
+        error: Some(last_error_message.clone()),
+    });
+
+    if let Some(body) = last_error_body {
+        let mut builder = Response::builder().status(last_status);
+        if let Some(ct) = last_error_content_type {
+            builder = builder.header("content-type", ct);
+        }
+        return builder
+            .body(Body::from(body))
+            .unwrap_or_else(|_| json_error(last_status, &last_error_message));
+    }
+    json_error(last_status, &last_error_message)
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        Json(json!({
+            "error": {
+                "message": message,
+                "type": "balancehub_gateway_error",
+            }
+        })),
+    )
+        .into_response()
+}

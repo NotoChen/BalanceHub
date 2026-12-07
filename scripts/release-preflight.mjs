@@ -47,6 +47,7 @@ function checkVersionFiles() {
     ["src-tauri/Cargo.toml", (value) => cargoPackageVersion(value)],
     ["crates/core/Cargo.toml", (value) => cargoPackageVersion(value)],
     ["crates/agent/Cargo.toml", (value) => cargoPackageVersion(value)],
+    ["crates/gateway/Cargo.toml", (value) => cargoPackageVersion(value)],
     ["crates/server/Cargo.toml", (value) => cargoPackageVersion(value)],
     ["src-tauri/tauri.conf.json", (value) => value.version],
   ];

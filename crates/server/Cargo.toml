@@ -10,6 +10,7 @@ license-file = "../../LICENSE"
 [dependencies]
 balancehub-agent = { path = "../agent" }
 balancehub-core = { path = "../core" }
+balancehub-gateway = { path = "../gateway" }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time", "signal"] }

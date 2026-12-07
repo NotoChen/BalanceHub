@@ -1,0 +1,328 @@
+use balancehub_core::models::{
+    AppData, GatewayConfig, GatewayMember, GatewayRoutingGroup, GatewayRoutingStrategy, Provider,
+    ProviderStatus,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::telemetry::CooldownStore;
+
+#[derive(Debug, Clone)]
+pub struct RoutedCandidate {
+    pub provider: Provider,
+    pub api_key_local_id: Option<String>,
+    pub target_model: String,
+    pub cooled_remaining_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoutingPlan {
+    pub requested_model: String,
+    pub resolved_model: String,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub candidates: Vec<RoutedCandidate>,
+}
+
+/// 匹配模型规则：支持 `*` 全匹配、前缀通配 `claude-*`、后缀通配 `*-mini` 或大小写不敏感精确匹配。
+pub fn matches_model_pattern(pattern: &str, model: &str) -> bool {
+    let pat = pattern.trim().to_ascii_lowercase();
+    let target = model.trim().to_ascii_lowercase();
+    if pat.is_empty() {
+        return false;
+    }
+    if pat == "*" {
+        return true;
+    }
+    if let Some(prefix) = pat.strip_suffix('*') {
+        return target.starts_with(prefix);
+    }
+    if let Some(suffix) = pat.strip_prefix('*') {
+        return target.ends_with(suffix);
+    }
+    pat == target
+}
+
+pub fn resolve_model_alias(config: &GatewayConfig, requested_model: &str) -> String {
+    let trimmed = requested_model.trim();
+    for alias in &config.model_aliases {
+        if alias.from.eq_ignore_ascii_case(trimmed) && !alias.to.trim().is_empty() {
+            return alias.to.trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn provider_has_usable_credential(provider: &Provider, api_key_local_id: Option<&str>) -> bool {
+    if let Some(local_id) = api_key_local_id {
+        if provider
+            .auth
+            .api_key_options
+            .iter()
+            .any(|opt| opt.local_id == local_id && opt.key_available && !opt.key.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    if !provider.auth.api_key.trim().is_empty() {
+        return true;
+    }
+    if provider
+        .auth
+        .api_key_options
+        .iter()
+        .any(|opt| opt.key_available && !opt.key.trim().is_empty())
+    {
+        return true;
+    }
+    if provider.auth.oauth.is_some() && !provider.auth.access_token.trim().is_empty() {
+        return true;
+    }
+    false
+}
+
+pub fn provider_is_zero_balance(provider: &Provider) -> bool {
+    if let Some(exhausted) = provider.quota.windows_exhausted() {
+        return exhausted;
+    }
+    provider.quota.known && !provider.quota.unlimited && provider.quota.available <= 0.0
+}
+
+fn provider_health_score(provider: &Provider, model: &str) -> i64 {
+    let mut score: i64 = 1000;
+    match provider.runtime.status {
+        ProviderStatus::Ok => score += 200,
+        ProviderStatus::Syncing => score += 50,
+        ProviderStatus::Warning => score -= 120,
+        ProviderStatus::Error => score -= 600,
+    }
+    if provider.runtime.credential_rejected {
+        score -= 800;
+    }
+    score -= (provider.runtime.consecutive_failures as i64) * 150;
+    if let Some(perf) = provider.capabilities.performance.models.get(model) {
+        if let Some(rate) = perf.success_rate {
+            score += (rate * 3.0) as i64;
+        }
+        if let Some(latency_ms) = perf.avg_latency_ms {
+            score -= (latency_ms / 50.0) as i64;
+        }
+    }
+    if provider
+        .capabilities
+        .available_models
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(model))
+    {
+        score += 180;
+    }
+    score
+}
+
+fn provider_model_price_rank(provider: &Provider, model: &str) -> f64 {
+    if let Some(price) = provider.capabilities.pricing.model(model) {
+        let input = price.input.unwrap_or(0.0);
+        let output = price.output.unwrap_or(0.0);
+        if input > 0.0 || output > 0.0 {
+            return input + output;
+        }
+    }
+    f64::INFINITY
+}
+
+fn match_routing_group<'a>(
+    config: &'a GatewayConfig,
+    resolved_model: &str,
+) -> Option<&'a GatewayRoutingGroup> {
+    // 1. 优先匹配显式声明了模型规则的启用路由组（更具体的模式优先于通配 `*`）。
+    let mut wildcard_match: Option<&GatewayRoutingGroup> = None;
+    for group in &config.routing_groups {
+        if !group.enabled || group.members.is_empty() {
+            continue;
+        }
+        for pattern in &group.model_patterns {
+            if pattern.trim() == "*" {
+                if wildcard_match.is_none() {
+                    wildcard_match = Some(group);
+                }
+            } else if matches_model_pattern(pattern, resolved_model) {
+                return Some(group);
+            }
+        }
+    }
+    if let Some(group) = wildcard_match {
+        return Some(group);
+    }
+    // 2. 回落到用户指定的默认路由组。
+    if let Some(default_id) = config.default_group_id.as_deref() {
+        if let Some(group) = config
+            .routing_groups
+            .iter()
+            .find(|g| g.enabled && g.id == default_id && !g.members.is_empty())
+        {
+            return Some(group);
+        }
+    }
+    None
+}
+
+struct RawCandidateMember {
+    provider: Provider,
+    api_key_local_id: Option<String>,
+    target_model: String,
+}
+
+struct MatchedPool {
+    group_id: Option<String>,
+    group_name: Option<String>,
+    strategy: GatewayRoutingStrategy,
+    members: Vec<RawCandidateMember>,
+}
+
+/// 根据当前中转站池、路由组策略、余额与冷却表计算有序候选链路。
+pub fn select_candidates(
+    data: &AppData,
+    requested_model: &str,
+    cooldowns: &CooldownStore,
+    rr_counter: &AtomicU64,
+) -> RoutingPlan {
+    let config = &data.settings.gateway;
+    let resolved_model = resolve_model_alias(config, requested_model);
+    let matched_group = match_routing_group(config, &resolved_model);
+
+    let pool = if let Some(group) = matched_group {
+        let members = group
+            .members
+            .iter()
+            .filter(|member| member.enabled)
+            .filter_map(|member: &GatewayMember| {
+                let provider = data
+                    .providers
+                    .iter()
+                    .find(|p| p.identity.id == member.provider_id)?;
+                if !provider.runtime.enabled {
+                    return None;
+                }
+                if provider.identity.base_url.trim().is_empty() {
+                    return None;
+                }
+                if !provider_has_usable_credential(provider, member.api_key_local_id.as_deref()) {
+                    return None;
+                }
+                if config.failover.skip_zero_balance && provider_is_zero_balance(provider) {
+                    return None;
+                }
+                let target_model = member
+                    .model_override
+                    .clone()
+                    .unwrap_or_else(|| resolved_model.clone());
+                Some(RawCandidateMember {
+                    provider: provider.clone(),
+                    api_key_local_id: member.api_key_local_id.clone(),
+                    target_model,
+                })
+            })
+            .collect();
+        MatchedPool {
+            group_id: Some(group.id.clone()),
+            group_name: Some(group.name.clone()),
+            strategy: group.strategy,
+            members,
+        }
+    } else {
+        // 零配置兜底池：未配置路由组时自动汇聚全部启用且有可用凭据与余额的中转站，
+        // 优先命中声明了该模型且状态健康的站点，开箱即用。
+        let members = data
+            .providers
+            .iter()
+            .filter(|provider| {
+                provider.runtime.enabled
+                    && !provider.identity.base_url.trim().is_empty()
+                    && provider_has_usable_credential(provider, None)
+                    && (!config.failover.skip_zero_balance || !provider_is_zero_balance(provider))
+            })
+            .map(|provider| RawCandidateMember {
+                provider: provider.clone(),
+                api_key_local_id: None,
+                target_model: resolved_model.clone(),
+            })
+            .collect();
+        MatchedPool {
+            group_id: None,
+            group_name: None,
+            strategy: GatewayRoutingStrategy::HealthFirst,
+            members,
+        }
+    };
+
+    let mut active: Vec<RoutedCandidate> = Vec::new();
+    let mut cooled: Vec<RoutedCandidate> = Vec::new();
+
+    for member in pool.members {
+        let cooled_remaining_ms = cooldowns.remaining_ms(&member.provider.identity.id);
+        let candidate = RoutedCandidate {
+            provider: member.provider,
+            api_key_local_id: member.api_key_local_id,
+            target_model: member.target_model,
+            cooled_remaining_ms,
+        };
+        if cooled_remaining_ms.is_some() {
+            cooled.push(candidate);
+        } else {
+            active.push(candidate);
+        }
+    }
+
+    match pool.strategy {
+        GatewayRoutingStrategy::Priority => {}
+        GatewayRoutingStrategy::HealthFirst => {
+            active.sort_by(|left, right| {
+                let ls = provider_health_score(&left.provider, &left.target_model);
+                let rs = provider_health_score(&right.provider, &right.target_model);
+                rs.cmp(&ls)
+            });
+        }
+        GatewayRoutingStrategy::Cheapest => {
+            active.sort_by(|left, right| {
+                let lp = provider_model_price_rank(&left.provider, &left.target_model);
+                let rp = provider_model_price_rank(&right.provider, &right.target_model);
+                lp.total_cmp(&rp).then_with(|| {
+                    let ls = provider_health_score(&left.provider, &left.target_model);
+                    let rs = provider_health_score(&right.provider, &right.target_model);
+                    rs.cmp(&ls)
+                })
+            });
+        }
+        GatewayRoutingStrategy::RoundRobin => {
+            if active.len() > 1 {
+                let offset = (rr_counter.fetch_add(1, Ordering::Relaxed) as usize) % active.len();
+                active.rotate_left(offset);
+            }
+        }
+    }
+
+    // 冷却中的节点按剩余冷却时间升序附在末尾作为最后兜底，避免全员冷却时彻底无路可走。
+    cooled.sort_by_key(|item| item.cooled_remaining_ms.unwrap_or(i64::MAX));
+    active.extend(cooled);
+
+    RoutingPlan {
+        requested_model: requested_model.to_string(),
+        resolved_model,
+        group_id: pool.group_id,
+        group_name: pool.group_name,
+        candidates: active,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_pattern_matching_supports_exact_prefix_suffix_and_wildcard() {
+        assert!(matches_model_pattern("*", "claude-sonnet-4-5"));
+        assert!(matches_model_pattern("claude-*", "Claude-Sonnet-4-5"));
+        assert!(!matches_model_pattern("claude-*", "gpt-5"));
+        assert!(matches_model_pattern("*-mini", "gpt-4o-mini"));
+        assert!(matches_model_pattern("gpt-5", "GPT-5"));
+    }
+}

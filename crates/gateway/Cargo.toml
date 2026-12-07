@@ -1,0 +1,18 @@
+[package]
+name = "balancehub-gateway"
+version = "0.6.17"
+description = "BalanceHub 内置本地智能路由与自动故障转移网关（参考 Magpie）。"
+authors = ["NotoChen <46807914+NotoChen@users.noreply.github.com>"]
+edition = "2021"
+repository = "https://github.com/NotoChen/BalanceHub"
+license-file = "../../LICENSE"
+
+[dependencies]
+balancehub-core = { path = "../core" }
+axum = { version = "0.8" }
+futures-util = "0.3"
+log = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "gzip", "brotli", "deflate", "system-proxy", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }

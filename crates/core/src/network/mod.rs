@@ -18,8 +18,9 @@ use macos as platform;
 use windows as platform;
 
 pub use client::{
-    build_download_client, build_mcp_client, build_provider_client_with_proxy, build_sync_client,
-    build_webhook_client, proxy_plan, ProxyKind, ProxyPlan,
+    build_download_client, build_gateway_client_with_proxy, build_mcp_client,
+    build_provider_client_with_proxy, build_sync_client, build_webhook_client, proxy_plan,
+    ProxyKind, ProxyPlan,
 };
 use proxy::SystemProxyConfig;
 pub use proxy::{

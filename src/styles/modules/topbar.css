@@ -451,6 +451,48 @@
   background: #e11d48;
 }
 
+.topbar-gateway-pill {
+  display: inline-flex;
+  height: 30px;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--surface-line);
+  border-radius: 999px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--surface-ink-soft);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.topbar-gateway-pill:hover {
+  border-color: var(--surface-accent);
+  color: var(--surface-accent);
+}
+
+.topbar-gateway-pill.is-running {
+  border-color: rgba(0, 168, 112, 0.36);
+  background: rgba(0, 168, 112, 0.1);
+  color: #008f67;
+}
+
+.topbar-gateway-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.topbar-gateway-pill.is-running .topbar-gateway-dot {
+  opacity: 1;
+  box-shadow: 0 0 0 2px rgba(0, 168, 112, 0.22);
+}
+
 .topbar-action-badge {
   position: absolute;
   top: -3px;

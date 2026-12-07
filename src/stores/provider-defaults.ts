@@ -72,4 +72,21 @@ export const defaultSettings = (): AppSettings => ({
   proxyBypass: "",
   logLevel: "info",
   logRetentionDays: 7,
+  gateway: {
+    enabled: false,
+    bindHost: "127.0.0.1",
+    port: 18765,
+    apiKey: "",
+    defaultGroupId: null,
+    routingGroups: [],
+    modelAliases: [],
+    failover: {
+      maxAttempts: 3,
+      cooldown429Secs: 60,
+      cooldown5xxSecs: 30,
+      connectTimeoutSecs: 15,
+      readTimeoutSecs: 180,
+      skipZeroBalance: true,
+    },
+  },
 });

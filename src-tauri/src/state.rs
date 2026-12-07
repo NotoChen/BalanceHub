@@ -31,6 +31,7 @@ impl ExitGuardState {
 /// `Deref` 让现有 `state.data`、`state.next_revision()` 之类的写法继续成立。
 pub struct AppState {
     pub core: Arc<CoreState>,
+    pub gateway: Arc<balancehub_gateway::GatewayManager>,
 }
 
 impl Deref for AppState {
@@ -47,15 +48,15 @@ impl AppState {
     }
 
     pub fn with_load_error(data: AppData, load_error: Option<String>) -> Self {
-        Self {
-            core: Arc::new(CoreState::with_load_error(data, load_error)),
-        }
+        let core = Arc::new(CoreState::with_load_error(data, load_error));
+        let gateway = Arc::new(balancehub_gateway::GatewayManager::new(Arc::clone(&core)));
+        Self { core, gateway }
     }
 
     /// 启动恢复流程失败：磁盘上仍有未完成事务，必须重启重走恢复。
     pub fn with_storage_block(error: String) -> Self {
-        Self {
-            core: Arc::new(CoreState::with_storage_block(error)),
-        }
+        let core = Arc::new(CoreState::with_storage_block(error));
+        let gateway = Arc::new(balancehub_gateway::GatewayManager::new(Arc::clone(&core)));
+        Self { core, gateway }
     }
 }

@@ -26,6 +26,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 balancehub-agent = { path = "../crates/agent" }
 balancehub-core = { path = "../crates/core" }
+balancehub-gateway = { path = "../crates/gateway" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "gzip", "brotli", "deflate", "system-proxy", "socks"] }
 # updater 目前使用 reqwest 0.13；显式合并 SOCKS 与系统代理 feature，
 # 并由 tauri-plugin-updater 的 native-tls feature 使用系统证书存储。

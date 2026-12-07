@@ -1,0 +1,307 @@
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_GATEWAY_BIND_HOST: &str = "127.0.0.1";
+pub const DEFAULT_GATEWAY_PORT: u16 = 18765;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_bind_host() -> String {
+    DEFAULT_GATEWAY_BIND_HOST.to_string()
+}
+
+fn default_port() -> u16 {
+    DEFAULT_GATEWAY_PORT
+}
+
+fn default_max_attempts() -> u8 {
+    3
+}
+
+fn default_cooldown_429_secs() -> u64 {
+    60
+}
+
+fn default_cooldown_5xx_secs() -> u64 {
+    30
+}
+
+fn default_connect_timeout_secs() -> u64 {
+    15
+}
+
+fn default_read_timeout_secs() -> u64 {
+    180
+}
+
+/// 生成随机本机网关访问密钥（`bh-gw-` 前缀 + 32 位十六进制），防止本机无关进程误调。
+pub fn generate_gateway_api_key() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    let mut hex = String::with_capacity(6 + bytes.len() * 2);
+    hex.push_str("bh-gw-");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GatewayRoutingStrategy {
+    /// 严格按成员列表顺序优先，前节点故障或冷却时切换下一节点。
+    #[default]
+    Priority,
+    /// 按测活与站点健康度优先排序，避开近期异常或高延迟节点。
+    HealthFirst,
+    /// 按已采集的模型价目表优先挑选成本最低的健康节点。
+    Cheapest,
+    /// 在全部健康成员间轮询分摊负载。
+    RoundRobin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GatewayFailoverPolicy {
+    #[serde(default = "default_max_attempts")]
+    pub max_attempts: u8,
+    #[serde(default = "default_cooldown_429_secs")]
+    pub cooldown_429_secs: u64,
+    #[serde(default = "default_cooldown_5xx_secs")]
+    pub cooldown_5xx_secs: u64,
+    #[serde(default = "default_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+    #[serde(default = "default_read_timeout_secs")]
+    pub read_timeout_secs: u64,
+    #[serde(default = "default_true")]
+    pub skip_zero_balance: bool,
+}
+
+impl Default for GatewayFailoverPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: default_max_attempts(),
+            cooldown_429_secs: default_cooldown_429_secs(),
+            cooldown_5xx_secs: default_cooldown_5xx_secs(),
+            connect_timeout_secs: default_connect_timeout_secs(),
+            read_timeout_secs: default_read_timeout_secs(),
+            skip_zero_balance: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GatewayMember {
+    pub provider_id: String,
+    #[serde(default)]
+    pub api_key_local_id: Option<String>,
+    #[serde(default)]
+    pub model_override: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for GatewayMember {
+    fn default() -> Self {
+        Self {
+            provider_id: String::new(),
+            api_key_local_id: None,
+            model_override: None,
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GatewayRoutingGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub strategy: GatewayRoutingStrategy,
+    /// 支持精确匹配或通配符前缀匹配（如 `claude-*`、`gpt-*`、`*`）。
+    #[serde(default)]
+    pub model_patterns: Vec<String>,
+    #[serde(default)]
+    pub members: Vec<GatewayMember>,
+}
+
+impl Default for GatewayRoutingGroup {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: Vec::new(),
+            members: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GatewayModelAlias {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GatewayConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_bind_host")]
+    pub bind_host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub default_group_id: Option<String>,
+    #[serde(default)]
+    pub routing_groups: Vec<GatewayRoutingGroup>,
+    #[serde(default)]
+    pub model_aliases: Vec<GatewayModelAlias>,
+    #[serde(default)]
+    pub failover: GatewayFailoverPolicy,
+}
+
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_host: default_bind_host(),
+            port: default_port(),
+            api_key: String::new(),
+            default_group_id: None,
+            routing_groups: Vec::new(),
+            model_aliases: Vec::new(),
+            failover: GatewayFailoverPolicy::default(),
+        }
+    }
+}
+
+impl GatewayConfig {
+    pub fn normalize(&mut self) {
+        let host = self.bind_host.trim();
+        if host.is_empty() {
+            self.bind_host = DEFAULT_GATEWAY_BIND_HOST.to_string();
+        } else {
+            self.bind_host = host.to_string();
+        }
+        if self.port < 1024 {
+            self.port = DEFAULT_GATEWAY_PORT;
+        }
+        self.api_key = self.api_key.trim().to_string();
+        self.failover.max_attempts = self.failover.max_attempts.clamp(1, 8);
+        self.failover.cooldown_429_secs = self.failover.cooldown_429_secs.clamp(5, 3600);
+        self.failover.cooldown_5xx_secs = self.failover.cooldown_5xx_secs.clamp(5, 3600);
+        self.failover.connect_timeout_secs = self.failover.connect_timeout_secs.clamp(3, 120);
+        self.failover.read_timeout_secs = self.failover.read_timeout_secs.clamp(10, 900);
+        for group in &mut self.routing_groups {
+            group.id = group.id.trim().to_string();
+            group.name = group.name.trim().to_string();
+            group.model_patterns = group
+                .model_patterns
+                .iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect();
+            for member in &mut group.members {
+                member.provider_id = member.provider_id.trim().to_string();
+                member.api_key_local_id = member
+                    .api_key_local_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(ToOwned::to_owned);
+                member.model_override = member
+                    .model_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(ToOwned::to_owned);
+            }
+            group.members.retain(|m| !m.provider_id.is_empty());
+        }
+        self.routing_groups.retain(|g| !g.id.is_empty());
+        self.model_aliases
+            .retain(|a| !a.from.trim().is_empty() && !a.to.trim().is_empty());
+        for alias in &mut self.model_aliases {
+            alias.from = alias.from.trim().to_string();
+            alias.to = alias.to.trim().to_string();
+        }
+    }
+
+    pub fn ensure_api_key(&mut self) -> bool {
+        if self.api_key.trim().is_empty() {
+            self.api_key = generate_gateway_api_key();
+            return true;
+        }
+        false
+    }
+
+    pub fn base_url(&self) -> String {
+        let host = if self.bind_host.contains(':') && !self.bind_host.starts_with('[') {
+            format!("[{}]", self.bind_host)
+        } else {
+            self.bind_host.clone()
+        };
+        format!("http://{host}:{}", self.port)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayCooldownInfo {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub reason: String,
+    pub remaining_secs: u64,
+    pub until_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayStatus {
+    pub running: bool,
+    pub enabled: bool,
+    pub bind_host: String,
+    pub port: u16,
+    pub base_url: String,
+    pub api_key: String,
+    pub started_at_ms: Option<i64>,
+    pub last_error: Option<String>,
+    pub total_requests: u64,
+    pub success_requests: u64,
+    pub failover_requests: u64,
+    pub failed_requests: u64,
+    pub active_cooldowns: Vec<GatewayCooldownInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayRequestRecord {
+    pub id: String,
+    pub timestamp_ms: i64,
+    pub protocol: String,
+    pub requested_model: String,
+    pub resolved_model: String,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub status_code: u16,
+    pub ttft_ms: Option<u64>,
+    pub duration_ms: u64,
+    pub failover_count: u8,
+    pub failover_chain: Vec<String>,
+    pub stream: bool,
+    pub error: Option<String>,
+}

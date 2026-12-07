@@ -9,6 +9,7 @@ import {
   Inbox,
   LoaderCircle,
   Megaphone,
+  Radio,
   RefreshCw,
   Search,
   ServerPlus,
@@ -46,6 +47,8 @@ const props = withDefaults(defineProps<{
   announcementErrorCount: number;
   inboxAttentionCount?: number;
   inboxErrorCount?: number;
+  gatewayRunning?: boolean;
+  gatewayPort?: number | null;
   backgroundTasks: BackgroundTask[];
   recentBackgroundTasks: BackgroundTask[];
   backgroundTaskCount: number;
@@ -75,6 +78,7 @@ const emit = defineEmits<{
   settings: [];
   openCommandPalette: [];
   openActionInbox: [];
+  openGateway: [];
   startDrag: [event: MouseEvent];
   setSearchQuery: [value: string];
   setWorkspaceView: [value: AppWorkspaceView];
@@ -403,6 +407,19 @@ const announcementTooltip = computed(() => {
             {{ announcementUnreadCount > 99 ? "99+" : announcementUnreadCount }}
           </span>
         </span>
+      </a-tooltip>
+      <a-tooltip :content="gatewayRunning ? `本地智能路由网关运行中 (:${gatewayPort ?? 18765})` : '打开本地智能路由网关'">
+        <button
+          type="button"
+          class="topbar-gateway-pill"
+          :class="{ 'is-running': gatewayRunning }"
+          aria-label="打开本地智能路由网关"
+          @click="emit('openGateway')"
+        >
+          <span class="topbar-gateway-dot" aria-hidden="true" />
+          <Radio :size="14" aria-hidden="true" />
+          <span>{{ gatewayRunning ? `:${gatewayPort ?? 18765}` : "网关" }}</span>
+        </button>
       </a-tooltip>
       <a-tooltip :content="inboxAttentionCount > 0 ? `待处理与异常中心（${inboxAttentionCount} 项待处理）` : '待处理与异常中心（当前正常）'">
         <span class="topbar-action-anchor">

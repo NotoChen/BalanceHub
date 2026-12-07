@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch, type CSSProperties } from "vue";
+import { computed, defineAsyncComponent, onMounted, ref, watch, type CSSProperties } from "vue";
+import { getGatewayStatus, isGatewayAvailable } from "../api/gateway";
+import type { GatewayStatus } from "../stores/provider-types";
 import OAuthWorkspace from "./oauth/OAuthWorkspace.vue";
 import { useOAuthAccountStore } from "../stores/oauth-accounts";
 import type { ProviderProtocol } from "../stores/provider-types";
@@ -88,11 +90,21 @@ const agentRefreshing = ref(false);
 const AgentDashboard = defineAsyncComponent(() => import("./agent-workspace/AgentDashboard.vue"));
 const AppCommandPalette = defineAsyncComponent(() => import("./AppCommandPalette.vue"));
 const AppActionInboxDrawer = defineAsyncComponent(() => import("./AppActionInboxDrawer.vue"));
+const LocalGatewayDrawer = defineAsyncComponent(() => import("./LocalGatewayDrawer.vue"));
 const lifecycleStore = useAgentLifecycleStore();
 const commandPaletteVisible = ref(false);
 const commandPaletteOpened = useFirstOpenLatch(() => commandPaletteVisible.value);
 const actionInboxVisible = ref(false);
 const actionInboxOpened = useFirstOpenLatch(() => actionInboxVisible.value);
+const gatewayVisible = ref(false);
+const gatewayOpened = useFirstOpenLatch(() => gatewayVisible.value);
+const gatewayStatus = ref<GatewayStatus | null>(null);
+onMounted(() => {
+  if (!isGatewayAvailable()) return;
+  void getGatewayStatus()
+    .then((value) => { gatewayStatus.value = value; })
+    .catch(() => {});
+});
 const inboxErrorCount = computed(() =>
   props.providers.filter((provider) => providerCardStatusTone(provider) === "error").length,
 );
@@ -152,6 +164,9 @@ function executeCommandPaletteAction(action: import("./AppCommandPalette.vue").C
       break;
     case "openActionInbox":
       actionInboxVisible.value = true;
+      break;
+    case "openGateway":
+      gatewayVisible.value = true;
       break;
     case "checkForUpdate":
       emit("checkForUpdate");
@@ -265,6 +280,8 @@ const emit = defineEmits<{
     :announcement-error-count="announcementErrorCount"
     :inbox-attention-count="inboxAttentionCount"
     :inbox-error-count="inboxErrorCount"
+    :gateway-running="Boolean(gatewayStatus?.running)"
+    :gateway-port="gatewayStatus?.port ?? null"
     :background-tasks="backgroundTasks"
     :recent-background-tasks="recentBackgroundTasks"
     :background-task-count="backgroundTaskCount"
@@ -287,6 +304,7 @@ const emit = defineEmits<{
     @clear-background-tasks="emit('clearBackgroundTasks')"
     @open-command-palette="commandPaletteVisible = !commandPaletteVisible"
     @open-action-inbox="actionInboxVisible = true"
+    @open-gateway="gatewayVisible = true"
     @settings="emit('settings')"
   />
 
@@ -389,5 +407,12 @@ const emit = defineEmits<{
     @toggle-provider="emit('toggle', $event)"
     @edit-provider="openProvider($event, true)"
     @open-agent="(kind) => { agentWorkspace.setView('agents'); agentWorkspace.openPage('overview'); agentWorkspace.agentFilter = kind; }"
+  />
+  <LocalGatewayDrawer
+    v-if="gatewayOpened"
+    :visible="gatewayVisible"
+    :providers="providers"
+    @close="gatewayVisible = false"
+    @status-change="gatewayStatus = $event"
   />
 </template>

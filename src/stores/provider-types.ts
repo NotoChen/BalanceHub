@@ -2136,6 +2136,97 @@ export interface AppSettings {
   proxyBypass: string;
   logLevel: LogLevel;
   logRetentionDays: number;
+  gateway?: GatewayConfig;
+}
+
+export type GatewayRoutingStrategy =
+  | "priority"
+  | "healthFirst"
+  | "cheapest"
+  | "roundRobin";
+
+export interface GatewayFailoverPolicy {
+  maxAttempts: number;
+  cooldown429Secs: number;
+  cooldown5xxSecs: number;
+  connectTimeoutSecs: number;
+  readTimeoutSecs: number;
+  skipZeroBalance: boolean;
+}
+
+export interface GatewayMember {
+  providerId: string;
+  apiKeyLocalId?: string | null;
+  modelOverride?: string | null;
+  enabled: boolean;
+}
+
+export interface GatewayRoutingGroup {
+  id: string;
+  name: string;
+  enabled: boolean;
+  strategy: GatewayRoutingStrategy;
+  modelPatterns: string[];
+  members: GatewayMember[];
+}
+
+export interface GatewayModelAlias {
+  from: string;
+  to: string;
+}
+
+export interface GatewayConfig {
+  enabled: boolean;
+  bindHost: string;
+  port: number;
+  apiKey: string;
+  defaultGroupId?: string | null;
+  routingGroups: GatewayRoutingGroup[];
+  modelAliases: GatewayModelAlias[];
+  failover: GatewayFailoverPolicy;
+}
+
+export interface GatewayCooldownInfo {
+  providerId: string;
+  providerName: string;
+  reason: string;
+  remainingSecs: number;
+  untilMs: number;
+}
+
+export interface GatewayStatus {
+  running: boolean;
+  enabled: boolean;
+  bindHost: string;
+  port: number;
+  baseUrl: string;
+  apiKey: string;
+  startedAtMs: number | null;
+  lastError: string | null;
+  totalRequests: number;
+  successRequests: number;
+  failoverRequests: number;
+  failedRequests: number;
+  activeCooldowns: GatewayCooldownInfo[];
+}
+
+export interface GatewayRequestRecord {
+  id: string;
+  timestampMs: number;
+  protocol: string;
+  requestedModel: string;
+  resolvedModel: string;
+  groupId: string | null;
+  groupName: string | null;
+  providerId: string | null;
+  providerName: string | null;
+  statusCode: number;
+  ttftMs: number | null;
+  durationMs: number;
+  failoverCount: number;
+  failoverChain: string[];
+  stream: boolean;
+  error: string | null;
 }
 
 export interface LivenessPlaceholderPool {

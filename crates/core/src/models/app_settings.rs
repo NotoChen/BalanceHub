@@ -135,6 +135,9 @@ pub struct AppSettings {
     pub log_level: LogLevel,
     #[serde(default = "default_log_retention_days")]
     pub log_retention_days: u64,
+    /// 内置本机智能路由与故障转移网关配置（参考 Magpie）。
+    #[serde(default)]
+    pub gateway: super::gateway::GatewayConfig,
 }
 
 impl Default for AppSettings {
@@ -192,6 +195,7 @@ impl Default for AppSettings {
             proxy_bypass: String::new(),
             log_level: LogLevel::default(),
             log_retention_days: default_log_retention_days(),
+            gateway: super::gateway::GatewayConfig::default(),
         }
     }
 }

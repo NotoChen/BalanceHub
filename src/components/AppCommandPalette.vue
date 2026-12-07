@@ -43,6 +43,7 @@ export type CommandPaletteAction =
   | { type: "openUsageSummary" }
   | { type: "openAnnouncements" }
   | { type: "openActionInbox" }
+  | { type: "openGateway" }
   | { type: "checkForUpdate" }
   | { type: "settings" };
 
@@ -126,6 +127,15 @@ const allEntries = computed<PaletteEntry[]>(() => {
       keywords: "usage 用量 趋势 统计",
       icon: "usage",
       action: { type: "openUsageSummary" },
+    },
+    {
+      id: "action:gateway",
+      group: "快捷动作",
+      label: "打开本地智能路由网关",
+      subtitle: "多协议路由组、429/5xx 自动故障转移与实时请求流",
+      keywords: "gateway proxy router magpie 网关 路由 故障转移 代理",
+      icon: "action",
+      action: { type: "openGateway" },
     },
     {
       id: "action:inbox",

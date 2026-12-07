@@ -114,6 +114,13 @@ pub fn has_desktop_session() -> bool {
 
 static SHARED: OnceLock<Arc<dyn Host>> = OnceLock::new();
 
+/// 若宿主已安装则发送事件，未安装宿主时（如独立测试或初始化早期）静默跳过。
+pub fn try_emit(event: &str, payload: serde_json::Value) {
+    if let Some(host) = SHARED.get() {
+        host.emit(event, payload);
+    }
+}
+
 /// 进程级宿主。核心服务在启动后通过它取得数据目录、事件和系统集成能力，
 /// 因此不再把宿主句柄一路传进每个函数。
 pub fn current() -> &'static dyn Host {

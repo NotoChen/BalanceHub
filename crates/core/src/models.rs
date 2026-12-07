@@ -63,6 +63,9 @@ pub use session_usage::*;
 mod cloud_sync;
 #[path = "models/enums.rs"]
 mod enums;
+#[path = "models/gateway.rs"]
+mod gateway;
+pub use gateway::*;
 #[path = "models/liveness.rs"]
 mod liveness;
 #[path = "models/login_account.rs"]

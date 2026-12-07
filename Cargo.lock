@@ -362,6 +362,7 @@ version = "0.6.17"
 dependencies = [
  "balancehub-agent",
  "balancehub-core",
+ "balancehub-gateway",
  "chrono",
  "log",
  "reqwest 0.12.28",
@@ -452,12 +453,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "balancehub-gateway"
+version = "0.6.17"
+dependencies = [
+ "axum",
+ "balancehub-core",
+ "futures-util",
+ "log",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "balancehub-server"
 version = "0.6.17"
 dependencies = [
  "axum",
  "balancehub-agent",
  "balancehub-core",
+ "balancehub-gateway",
  "chrono",
  "futures-util",
  "log",

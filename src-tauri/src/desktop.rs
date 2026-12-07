@@ -1,7 +1,8 @@
 use crate::{
     commands::{
-        agent::*, app::*, browser_runtime::*, cloud_sync::*, login_accounts::*, model_catalog::*,
-        oauth_accounts::*, provider::*, provider_app_import::*, provider_browser_login::*,
+        agent::*, app::*, browser_runtime::*, cloud_sync::*, gateway::*, login_accounts::*,
+        model_catalog::*, oauth_accounts::*, provider::*, provider_app_import::*,
+        provider_browser_login::*,
     },
     models::{AppData, TrayClickAction, WindowCloseAction},
     services::{self, app_updater::AppUpdaterState, provider_service::ProviderService},
@@ -78,6 +79,13 @@ pub(crate) fn run() {
             open_data_directory,
             open_config_directory,
             open_local_directory,
+            get_gateway_status,
+            start_gateway,
+            stop_gateway,
+            save_gateway_config,
+            regenerate_gateway_api_key,
+            list_gateway_logs,
+            clear_gateway_cooldowns,
             launch_temporary_cli,
             preview_temporary_cli_launch,
             get_temporary_cli_settings,
@@ -442,7 +450,15 @@ fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         std::env::args().any(|arg| arg == "--silent-start"),
         startup_settings.launch_at_login_minimized,
     );
+    let startup_gateway = std::sync::Arc::clone(&app_state.gateway);
     app.manage(app_state);
+    if startup_settings.gateway.enabled {
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = startup_gateway.start().await {
+                log::warn!("桌面端内置网关自动启动失败: {err}");
+            }
+        });
+    }
     // 桌面专属执行器：本地测活与导出链接都需要桌面能力，服务端不会安装。
     balancehub_core::contracts::install_app_import_projector(
         services::provider_app_import::options,

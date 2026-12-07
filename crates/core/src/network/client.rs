@@ -87,6 +87,24 @@ pub fn build_mcp_client(settings: &AppSettings) -> Result<Client, String> {
     .map_err(|_| "无法创建 MCP 网络客户端".to_owned())
 }
 
+/// 本地智能网关专用上游客户端：复用统一代理解析结果，使用 connect_timeout 与
+/// read_timeout 保护流式响应，不施加整包 timeout 以免中断长推理流。
+pub fn build_gateway_client_with_proxy(
+    proxy: EffectiveProxy,
+    connect_timeout_secs: u64,
+    read_timeout_secs: u64,
+) -> Result<Client, String> {
+    configure_reqwest_builder(
+        Client::builder()
+            .connect_timeout(Duration::from_secs(connect_timeout_secs.clamp(3, 120)))
+            .read_timeout(Duration::from_secs(read_timeout_secs.clamp(10, 900)))
+            .redirect(Policy::none()),
+        &proxy,
+    )?
+    .build()
+    .map_err(|err| format!("无法创建网关上游网络客户端: {err}"))
+}
+
 fn build_cached_client(
     profile: HttpClientProfile,
     proxy: EffectiveProxy,
