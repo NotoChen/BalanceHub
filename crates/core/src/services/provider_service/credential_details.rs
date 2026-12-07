@@ -243,7 +243,15 @@ fn credential_summaries(provider: &Provider) -> Vec<CredentialSummary> {
                 } else {
                     "访问令牌"
                 },
-                "已配置的访问令牌",
+                if provider.identity.protocol == ProviderProtocol::NewApi {
+                    if provider.auth.access_token.trim().starts_with("nap_") {
+                        "新版作用域访问令牌（nap_ 前缀）"
+                    } else {
+                        "旧版访问令牌（若站点已升级 NewAPI v1.0，请在站点安全设置创建新版 nap_ 令牌）"
+                    }
+                } else {
+                    "已配置的访问令牌"
+                },
                 provider.auth.access_token_expires_at,
                 Some("清除本地访问令牌"),
             ),
@@ -256,13 +264,19 @@ fn credential_summaries(provider: &Provider) -> Vec<CredentialSummary> {
             ),
             Password => ("登录密码", "本地保存", None, Some("清除本地密码")),
         };
+        let can_auto_refresh = matches!(kind, DashboardJwt)
+            || (matches!(kind, AccessToken) && !provider.auth.refresh_token.trim().is_empty());
         CredentialSummary {
             kind,
             label: label.into(),
             source: source.into(),
             expires_at: expiry,
             status: if expiry.is_some_and(|t| t <= unix_secs() as i64) {
-                "已到期，验证时尝试续期"
+                if can_auto_refresh {
+                    "已到期，验证时尝试续期"
+                } else {
+                    "已过期，请重新登录或更换令牌"
+                }
             } else if expiry.is_some() {
                 "有效期内，待验证"
             } else {
@@ -293,6 +307,9 @@ fn clear_credential_value(provider: &mut Provider, kind: CredentialKind) -> Resu
     provider.auth.session_updated_at = Some(crate::util::unix_millis() as i64);
     provider.runtime.status = ProviderStatus::Warning;
     provider.runtime.error_message = Some("本地凭据已清除，请验证剩余凭据或重新登录".into());
+    provider.runtime.cooldown_until = None;
+    provider.runtime.cooldown_reason = None;
+    provider.runtime.consecutive_failures = 0;
     provider.automation.last_synced_at = None;
     Ok(())
 }
@@ -336,5 +353,45 @@ mod tests {
         let json = serde_json::to_string(&credential_summaries(&provider)).unwrap();
         assert!(!json.contains("\"pat\""));
         assert!(!json.contains("\"key\""));
+    }
+
+    #[test]
+    fn summaries_distinguish_newapi_pat_and_non_renewable_expired_tokens() {
+        let mut provider = Provider::from_input(ProviderInput::default(), "fixture".into());
+        provider.identity.protocol = ProviderProtocol::NewApi;
+        provider.auth.access_token = "nap_example_token".into();
+        let entries = credential_summaries(&provider);
+        assert!(entries[0].source.contains("新版作用域访问令牌"));
+
+        provider.auth.access_token = "legacy_hex_token".into();
+        let legacy_entries = credential_summaries(&provider);
+        assert!(legacy_entries[0].source.contains("旧版访问令牌"));
+
+        provider.identity.protocol = ProviderProtocol::Sub2Api;
+        provider.auth.access_token = "sub2-jwt".into();
+        provider.auth.access_token_expires_at = Some(1);
+        let expired_without_refresh = credential_summaries(&provider);
+        assert_eq!(
+            expired_without_refresh[0].status,
+            "已过期，请重新登录或更换令牌"
+        );
+
+        provider.auth.refresh_token = "sub2-rt".into();
+        let expired_with_refresh = credential_summaries(&provider);
+        assert_eq!(expired_with_refresh[0].status, "已到期，验证时尝试续期");
+    }
+
+    #[test]
+    fn clearing_credential_resets_stale_cooldown_state() {
+        let mut provider = Provider::from_input(ProviderInput::default(), "fixture".into());
+        provider.auth.access_token = "legacy".into();
+        provider.runtime.cooldown_until = Some(9_999_999_999);
+        provider.runtime.cooldown_reason = Some("凭据被拒".into());
+        provider.runtime.consecutive_failures = 3;
+
+        clear_credential_value(&mut provider, CredentialKind::AccessToken).unwrap();
+        assert!(provider.runtime.cooldown_until.is_none());
+        assert!(provider.runtime.cooldown_reason.is_none());
+        assert_eq!(provider.runtime.consecutive_failures, 0);
     }
 }

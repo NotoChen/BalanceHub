@@ -45,6 +45,12 @@
   white-space: nowrap;
 }
 
+.provider-detail-endpoint-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--surface-warning);
+}
+
 .provider-detail-actions {
   display: flex;
   flex-wrap: wrap;
@@ -85,6 +91,32 @@
 
 .provider-detail-error {
   color: var(--surface-danger);
+}
+
+.provider-detail-notices {
+  display: grid;
+  gap: 8px;
+}
+
+.provider-detail-callout {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-panel-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.provider-detail-callout.is-error {
+  border-color: color-mix(in srgb, var(--surface-danger) 32%, var(--surface-line));
+  color: var(--surface-danger);
+}
+
+.provider-detail-callout.is-warning {
+  border-color: color-mix(in srgb, var(--surface-warning) 32%, var(--surface-line));
+  color: var(--surface-warning);
 }
 
 .provider-detail-facts {

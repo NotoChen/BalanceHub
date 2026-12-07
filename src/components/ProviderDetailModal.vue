@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import {
   IconCalendar,
   IconCloud,
   IconEdit,
+  IconLock,
   IconRefresh,
 } from "@arco-design/web-vue/es/icon";
 import AccountQuotaBar from "./oauth/AccountQuotaBar.vue";
 import AgentCliIcon from "./AgentCliIcon.vue";
+import { PROVIDER_CREDENTIALS_CONTEXT } from "../composables/useProviderCredentials";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
 import type {
   AgentCliKind,
@@ -28,8 +30,10 @@ import {
   providerCardStatusLabel,
   providerCardStatusTitle,
   providerCardStatusTone,
+  providerCooldownNote,
   providerDefaultApiKeyOption,
   providerDisplayLabel,
+  providerEndpointNote,
   providerModelScopeLabel,
   providerQuotaBarWindow,
   providerQuotaHeadline,
@@ -72,6 +76,7 @@ const emit = defineEmits<{
 }>();
 
 const store = useCliRuntimeStore();
+const providerCredentials = inject(PROVIDER_CREDENTIALS_CONTEXT, null);
 
 const scopeNoun = computed(() =>
   props.provider ? providerScopeNoun(props.provider.identity.protocol) : "中转站",
@@ -315,7 +320,15 @@ const automationFacts = computed(() => {
   return facts;
 });
 
+const cooldownNote = computed(() =>
+  props.provider ? providerCooldownNote(props.provider) : { text: "", title: "" },
+);
+const endpointNote = computed(() =>
+  props.provider ? providerEndpointNote(props.provider) : { text: "", title: "" },
+);
+
 const cooldownLabel = computed(() => {
+  if (!cooldownNote.value.text) return "";
   const until = props.provider?.runtime.cooldownUntil;
   if (!until) return "";
   const date = new Date(until * 1000);
@@ -323,6 +336,12 @@ const cooldownLabel = computed(() => {
     ? ""
     : date.toLocaleString("zh-CN", { hour12: false });
 });
+
+function openCredentials() {
+  if (props.provider?.identity.id && providerCredentials) {
+    providerCredentials.open(props.provider.identity.id);
+  }
+}
 
 function run(action: (provider: Provider) => void) {
   if (props.provider) action(props.provider);
@@ -369,6 +388,13 @@ function runWithModel(
         <p class="provider-detail-endpoint" :title="provider.identity.baseUrl">
           {{ provider.identity.baseUrl }}
         </p>
+        <p
+          v-if="endpointNote.text"
+          class="provider-detail-endpoint-note"
+          :title="endpointNote.title"
+        >
+          当前走{{ endpointNote.text }}（主地址暂不可用）
+        </p>
         <div class="provider-detail-actions">
           <a-button size="small" type="primary" @click="run((item) => emit('edit', item))">
             <template #icon><IconEdit /></template>
@@ -384,6 +410,14 @@ function runWithModel(
             刷新
           </a-button>
           <a-button
+            v-if="providerCredentials && provider.identity.id"
+            size="small"
+            @click="openCredentials"
+          >
+            <template #icon><IconLock /></template>
+            凭据详情
+          </a-button>
+          <a-button
             v-if="provider.actions.temporaryCli"
             size="small"
             @click="run((item) => emit('launchTemporaryCli', item))"
@@ -394,8 +428,19 @@ function runWithModel(
       <section class="provider-detail-section">
         <header class="provider-detail-section-head">
           <h3>当前状态</h3>
-          <span v-if="statusTitle" class="provider-detail-error">{{ statusTitle }}</span>
         </header>
+        <div v-if="statusTitle || cooldownNote.text" class="provider-detail-notices">
+          <p v-if="statusTitle" class="provider-detail-callout is-error">
+            {{ statusTitle }}
+          </p>
+          <p v-if="cooldownNote.text" class="provider-detail-callout is-warning" :title="cooldownNote.title">
+            <strong>{{ cooldownNote.text }}</strong>
+            <span v-if="provider.runtime.cooldownReason?.trim()">
+              · {{ provider.runtime.cooldownReason.trim() }}
+            </span>
+            <span>（手动刷新不受冷却限制）</span>
+          </p>
+        </div>
         <dl class="provider-detail-facts">
           <div>
             <dt>可用额度</dt>
@@ -500,7 +545,7 @@ function runWithModel(
       <section class="provider-detail-section">
         <header class="provider-detail-section-head">
           <h3>自动化</h3>
-          <span v-if="provider.runtime.cooldownUntil" class="provider-detail-error">
+          <span v-if="cooldownLabel" class="provider-detail-error">
             冷却至 {{ cooldownLabel }}
           </span>
         </header>

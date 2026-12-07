@@ -51,6 +51,11 @@ test("详情面收口状态、绑定、能力台账和自动化事实", () => {
   assert.match(modal, /store\.cliRuntime\.configs/);
   assert.match(modal, /provider\.cli\.agentModels/);
   assert.match(modal, /provider\.cli\.preferredModel/);
+  // 冷却、备用地址和凭据详情入口与卡片共用同一份口径。
+  assert.match(modal, /providerCooldownNote\(props\.provider\)/);
+  assert.match(modal, /providerEndpointNote\(props\.provider\)/);
+  assert.match(modal, /PROVIDER_CREDENTIALS_CONTEXT/);
+  assert.match(modal, /凭据详情/);
 });
 
 test("App 挂载详情面并把动作接回现有控制器", () => {
