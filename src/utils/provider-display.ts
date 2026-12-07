@@ -36,8 +36,59 @@ const providerCardToneLabels: Record<Exclude<ProviderCardTone, "warning">, strin
 export function providerCardStatusLabel(
   tone: ProviderCardTone,
   warningLabel = "需关注",
+  errorLabel = "异常",
 ) {
-  return tone === "warning" ? warningLabel : providerCardToneLabels[tone];
+  if (tone === "warning") return warningLabel;
+  if (tone === "error") return errorLabel;
+  return providerCardToneLabels[tone];
+}
+
+/// 异常卡在看板上给出 4 字以内的一眼归因，不必逐个悬停才知道是该立刻修凭据，
+/// 还是站点限流 / 临时故障等一会儿就好。完整原因仍留在悬停提示和详情页里。
+export function providerCardErrorLabel(provider: Provider): string {
+  const message = provider.runtime.errorMessage?.trim() ?? "";
+  const reason = provider.runtime.cooldownReason?.trim() ?? "";
+  const combined = `${message} ${reason}`.trim();
+  if (!combined) return "异常";
+  const lower = combined.toLowerCase();
+  if (
+    lower.includes("access_token_scope_denied")
+    || lower.includes("access_token_route_undeclared")
+    || combined.includes("缺少该操作权限")
+    || combined.includes("不支持访问令牌调用")
+  ) {
+    return "权限不足";
+  }
+  if (
+    lower.includes("http 429")
+    || lower.includes("too many requests")
+    || lower.includes("rate limit")
+    || combined.includes("限流")
+    || combined.includes("请求过于频繁")
+  ) {
+    return "限流冷却";
+  }
+  if (
+    combined.includes("凭据")
+    || combined.includes("旧版访问令牌已退役")
+    || combined.includes("访问令牌已过期")
+    || combined.includes("访问令牌无效")
+    || combined.includes("登录会话已过期")
+    || combined.includes("登录已过期")
+    || combined.includes("未登录")
+    || combined.includes("请先登录")
+    || combined.includes("认证无效")
+    || combined.includes("登录失败")
+    || lower.includes("http 401")
+    || lower.includes("http 403")
+    || lower.includes("unauthorized")
+    || lower.includes("token_expired")
+    || lower.includes("token expired")
+    || lower.includes("invalid token")
+  ) {
+    return "凭据失效";
+  }
+  return "站点异常";
 }
 
 /// 状态标悬停时只说卡片本身没写出来的事：异常消息。正常、已停用这些词

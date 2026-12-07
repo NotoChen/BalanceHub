@@ -238,7 +238,12 @@ async function requestClose() {
 
     <div class="provider-editor-layout">
       <div class="provider-editor-workspace">
-        <ProviderEditorNav :items="navItems" :active="activeSection" @select="activate" />
+        <ProviderEditorNav
+          :items="navItems"
+          :active="activeSection"
+          :creating="!draft.id"
+          @select="activate"
+        />
         <main class="provider-editor-panel">
           <div ref="panelScroll" class="provider-editor-scroll">
             <div class="provider-editor-panel-content">

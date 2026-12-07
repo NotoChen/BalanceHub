@@ -7,6 +7,7 @@ import {
   providerApiKeySecondaryName,
   providerApiKeyRemark,
   providerAuthModeDescription,
+  providerCardErrorLabel,
   providerCardTitle,
   providerCardScopeNoun,
   providerCardStatusTone,
@@ -530,6 +531,25 @@ test("refresh token suffix only applies to protocols that support rotating refre
     providerAuthModeDescription(sub2WithRefresh),
     "使用站点访问令牌（包含刷新令牌，可自动续期）",
   );
+});
+
+test("error cards derive concise 4-char diagnosis labels for credential, scope, rate-limit, and transient failures", () => {
+  const card = provider("accessToken");
+  card.runtime = {
+    enabled: true,
+    status: "error",
+    errorMessage: "旧版访问令牌已退役，请到站点安全设置创建新版访问令牌（HTTP 401）",
+  } as Provider["runtime"];
+  assert.equal(providerCardErrorLabel(card), "凭据失效");
+
+  card.runtime.errorMessage = "当前访问令牌缺少该操作权限（ACCESS_TOKEN_SCOPE_DENIED）";
+  assert.equal(providerCardErrorLabel(card), "权限不足");
+
+  card.runtime.errorMessage = "HTTP 429: Too Many Requests";
+  assert.equal(providerCardErrorLabel(card), "限流冷却");
+
+  card.runtime.errorMessage = "HTTP 502: Bad Gateway";
+  assert.equal(providerCardErrorLabel(card), "站点异常");
 });
 
 test("a failed-over card names the backup endpoint it is actually using", () => {

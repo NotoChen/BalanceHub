@@ -5,6 +5,7 @@ import { useCliRuntimeStore } from "../../stores/cli-runtime";
 import type { AgentCliKind, Provider } from "../../stores/providers";
 import { agentCliLabel } from "../../utils/cli-environment";
 import {
+  providerCardErrorLabel,
   providerCardStatusLabel,
   providerCardStatusTitle,
   type ProviderCardTone,
@@ -47,7 +48,11 @@ const activeCliSignals = computed(() =>
 const statusLabel = computed(() =>
   props.refreshQueued
     ? "排队中"
-    : providerCardStatusLabel(props.tone, props.warningLabel),
+    : providerCardStatusLabel(
+        props.tone,
+        props.warningLabel,
+        providerCardErrorLabel(props.provider),
+      ),
 );
 /// 悬停说明只补卡片没写出来的异常消息，重复状态词属于噪音。
 const statusTitle = computed(() => providerCardStatusTitle(props.provider));

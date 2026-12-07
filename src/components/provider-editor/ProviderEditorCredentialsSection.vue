@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, useId } from "vue";
+import { computed, inject, ref, useId, watch } from "vue";
 import { LOGIN_ACCOUNTS_CONTEXT } from "../../composables/useLoginAccounts";
 import { PROVIDER_CREDENTIALS_CONTEXT } from "../../composables/useProviderCredentials";
 import { IconCheckCircle, IconLock, IconUser } from "@arco-design/web-vue/es/icon";
@@ -101,6 +101,41 @@ const credentialSections = computed(() => {
 const showCredentialPanel = computed(() =>
   credentialSections.value.length > 0 || currentProtocol.value?.browserLoginSupported,
 );
+
+/// 非当前选中的认证方式默认收起为单行摘要，避免多凭据共存时把表单拉得很长；
+/// 用户点击「展开」或切换选中该方式时立即展开输入项。
+const expandedModes = ref<AuthMode[]>([]);
+watch(
+  () => props.draft.identity.protocol,
+  () => {
+    expandedModes.value = [];
+  },
+);
+
+function isModeExpanded(mode: AuthMode) {
+  return (
+    credentialSections.value.length <= 1
+    || props.draft.auth.mode === mode
+    || expandedModes.value.includes(mode)
+  );
+}
+
+function toggleModeExpanded(mode: AuthMode) {
+  if (props.draft.auth.mode === mode) return;
+  if (expandedModes.value.includes(mode)) {
+    expandedModes.value = expandedModes.value.filter((item) => item !== mode);
+  } else {
+    expandedModes.value = [...expandedModes.value, mode];
+  }
+}
+
+function modeHasConfiguredValue(mode: AuthMode, fields: ProviderAuthFieldDescriptor[]) {
+  if (mode === "session" && props.draft.auth.newApiSession) return true;
+  return fields.some((field) => {
+    const value = props.draft.auth[field.field as keyof ProviderInput["auth"]];
+    return typeof value === "string" && Boolean(value.trim());
+  });
+}
 
 /// 当前认证方式还缺哪些字段。助手、字段红框和聚焦使用同一份缺口结论，
 /// 不在界面上各算一套。
@@ -206,7 +241,10 @@ function syncApiKeySelection() {
             v-for="mode in credentialSections"
             :key="mode.mode"
             class="provider-auth-section"
-            :class="{ 'is-active': draft.auth.mode === mode.mode }"
+            :class="{
+              'is-active': draft.auth.mode === mode.mode,
+              'is-collapsed': !isModeExpanded(mode.mode),
+            }"
             :aria-label="mode.label"
           >
             <header class="provider-auth-section-heading">
@@ -214,6 +252,22 @@ function syncApiKeySelection() {
                 <ProviderAuthIcon :mode="mode.mode" :size="18" :decorative="true" />
               </span>
               <strong>{{ mode.label }}</strong>
+              <span
+                v-if="!isModeExpanded(mode.mode)"
+                class="provider-auth-section-badge"
+                :class="{ 'is-filled': modeHasConfiguredValue(mode.mode, mode.fields) }"
+              >
+                {{ modeHasConfiguredValue(mode.mode, mode.fields) ? "已配置" : "未填写" }}
+              </span>
+              <button
+                v-if="draft.auth.mode !== mode.mode && credentialSections.length > 1"
+                type="button"
+                class="provider-auth-section-expand"
+                :aria-expanded="isModeExpanded(mode.mode)"
+                @click="toggleModeExpanded(mode.mode)"
+              >
+                {{ isModeExpanded(mode.mode) ? "收起" : "展开" }}
+              </button>
               <label
                 v-if="showAuthModePicker"
                 class="provider-auth-section-choice"
@@ -231,7 +285,7 @@ function syncApiKeySelection() {
                 <span>{{ draft.auth.mode === mode.mode ? '当前使用' : '用于连接' }}</span>
               </label>
             </header>
-            <div class="provider-field-grid">
+            <div v-if="isModeExpanded(mode.mode)" class="provider-field-grid">
               <p v-if="draft.auth.newApiSession && mode.mode === 'session'" class="provider-credential-inline-note provider-field-wide">
                 <IconCheckCircle /> 已登录 {{ draft.auth.loginUsername || draft.auth.apiUser }}，会话自动续期。JWT 和 Cookie 可在“凭据详情”中查看和管理。
               </p>

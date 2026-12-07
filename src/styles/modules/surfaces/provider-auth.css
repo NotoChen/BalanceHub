@@ -41,6 +41,40 @@
   color: var(--surface-accent);
 }
 
+.provider-auth-section.is-collapsed {
+  gap: 0;
+}
+
+.provider-auth-section-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-panel-soft);
+  color: var(--surface-muted);
+  font-size: 11px;
+}
+
+.provider-auth-section-badge.is-filled {
+  background: var(--surface-accent-soft);
+  color: var(--surface-accent);
+}
+
+.provider-auth-section-expand {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 2px 6px;
+  color: var(--surface-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.provider-auth-section-expand:hover {
+  background: var(--surface-panel-soft);
+  color: var(--surface-ink);
+}
+
 .provider-auth-section-choice {
   display: inline-flex;
   flex: 0 0 auto;

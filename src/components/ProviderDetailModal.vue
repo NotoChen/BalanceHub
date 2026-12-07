@@ -27,6 +27,7 @@ import {
   formatProviderSyncTime,
   providerApiKeyDisplayName,
   providerAuthModeDescription,
+  providerCardErrorLabel,
   providerCardStatusLabel,
   providerCardStatusTitle,
   providerCardStatusTone,
@@ -95,6 +96,7 @@ const statusLabel = computed(() =>
   providerCardStatusLabel(
     tone.value,
     props.provider?.runtime.errorMessage ? "需关注" : "待签到",
+    props.provider ? providerCardErrorLabel(props.provider) : "异常",
   ),
 );
 const statusTitle = computed(() =>
@@ -339,8 +341,18 @@ const cooldownLabel = computed(() => {
 
 function openCredentials() {
   if (props.provider?.identity.id && providerCredentials) {
+    // 切换进凭据详情前收起当前详情弹窗，避免 2~3 层弹窗叠层。
+    emit("update:visible", false);
     providerCredentials.open(props.provider.identity.id);
   }
+}
+
+function editFromDetail() {
+  if (!props.provider) return;
+  const target = props.provider;
+  // 从详情进入编辑时关闭详情弹窗，避免详情与编辑两层大弹窗重叠。
+  emit("update:visible", false);
+  emit("edit", target);
 }
 
 function run(action: (provider: Provider) => void) {
@@ -396,7 +408,7 @@ function runWithModel(
           当前走{{ endpointNote.text }}（主地址暂不可用）
         </p>
         <div class="provider-detail-actions">
-          <a-button size="small" type="primary" @click="run((item) => emit('edit', item))">
+          <a-button size="small" type="primary" @click="editFromDetail">
             <template #icon><IconEdit /></template>
             编辑
           </a-button>

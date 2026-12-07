@@ -146,6 +146,8 @@ test("status filters exclude disabled stations and distinguish unavailable, unli
   assert.equal(providerMatchesFilter(disabled, "checkIn"), false);
   assert.equal(providerMatchesFilter(pending, "attention"), true);
   assert.equal(providerMatchesFilter(failed, "attention"), true);
+  assert.equal(providerMatchesFilter(failed, "error"), true);
+  assert.equal(providerMatchesFilter(empty, "error"), false);
   assert.equal(providerMatchesFilter(failed, "checkIn"), false);
   assert.equal(providerMatchesFilter(empty, "attention"), true);
   assert.equal(providerMatchesFilter(unlimited, "attention"), false);
@@ -164,6 +166,7 @@ test("status filters exclude disabled stations and distinguish unavailable, unli
     {
       all: 8,
       checkIn: 1,
+      error: 1,
       attention: 3,
       newApi: 8,
       sub2Api: 0,
@@ -203,6 +206,7 @@ test("attention includes exhausted balances even when the card prioritizes pendi
   assert.deepEqual(countProviderFilters([dueAndEmpty]), {
     all: 1,
     checkIn: 1,
+    error: 0,
     attention: 1,
     newApi: 1,
     sub2Api: 0,
@@ -251,6 +255,7 @@ test("protocol presets keep API Key credentials under their declared protocol an
   assert.deepEqual(countProviderFilters(values), {
     all: 6,
     checkIn: 0,
+    error: 0,
     attention: 0,
     newApi: 2,
     sub2Api: 2,
@@ -284,6 +289,7 @@ test("one preset combines with search while counts describe every available pres
   assert.deepEqual(countProviderFilters(scoped), {
     all: 2,
     checkIn: 1,
+    error: 0,
     attention: 1,
     newApi: 1,
     sub2Api: 0,

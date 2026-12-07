@@ -204,12 +204,32 @@ const announcementTooltip = computed(() => {
           <span>添加</span><ChevronDown :size="13" />
         </a-button>
         <template #content>
-          <a-doption @click="emit('add')">中转站 / API Key</a-doption>
+          <a-doption @click="emit('add')">
+            <div class="topbar-add-option">
+              <strong>中转站 / API Key</strong>
+              <small>NewAPI、Sub2API 或通用 API Key</small>
+            </div>
+          </a-doption>
           <template v-if="oauthAvailable">
-            <a-doption @click="emit('addOauth')">OAuth 账号</a-doption>
-            <a-doption @click="emit('importOauth')">导入授权文件</a-doption>
+            <a-doption @click="emit('addOauth')">
+              <div class="topbar-add-option">
+                <strong>OAuth 账号</strong>
+                <small>官方订阅账号浏览器登录授权</small>
+              </div>
+            </a-doption>
+            <a-doption @click="emit('importOauth')">
+              <div class="topbar-add-option">
+                <strong>导入授权文件</strong>
+                <small>从本地导入已有 OAuth 凭据</small>
+              </div>
+            </a-doption>
           </template>
-          <a-doption v-if="cpaAvailable" @click="emit('addCpa')">CPA 网关</a-doption>
+          <a-doption v-if="cpaAvailable" @click="emit('addCpa')">
+            <div class="topbar-add-option">
+              <strong>CPA 网关</strong>
+              <small>本地 CLIProxyAPI 代理网关</small>
+            </div>
+          </a-doption>
         </template>
       </a-dropdown>
       <span v-if="workspaceView === 'providers'" class="topbar-action-divider" aria-hidden="true" />

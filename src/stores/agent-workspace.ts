@@ -5,6 +5,7 @@ import type { AgentSessionRoleFilter } from "./agent-session-types";
 
 export type AppWorkspaceView = "providers" | "agents";
 export type AgentWorkspacePage = "overview" | "projects" | "library" | "instructions" | "environments" | "skill" | "mcp" | "extension" | "hook" | "sessions";
+export type AgentWorkspaceGroupId = "overview" | "sessions" | "assets" | "workspace";
 export type AgentSessionView = "active" | "history";
 export interface AgentOperationSelection { kind: "catalog" | "lifecycle" | "native" | "maintenance"; id: string }
 type AgentSearchScope = Exclude<AgentWorkspacePage, "sessions"> | `sessions:${AgentSessionView}`;
@@ -20,6 +21,24 @@ export const agentWorkspacePages: { value: AgentWorkspacePage; label: string; se
   { value: "extension", label: "插件", searchPlaceholder: "搜索插件名称或来源" },
   { value: "hook", label: "Hook", searchPlaceholder: "搜索 Hook 名称或来源" },
   { value: "sessions", label: "会话", searchPlaceholder: "搜索会话标题、ID 或正文" },
+];
+
+/// 把 10 个细分页面收敛成 4 组一级视角，减少顶部导航压迫感，同时保持每个子页直达。
+export const agentWorkspaceGroups: {
+  id: AgentWorkspaceGroupId;
+  label: string;
+  iconPage: AgentWorkspacePage;
+  pages: AgentWorkspacePage[];
+}[] = [
+  { id: "overview", label: "总览", iconPage: "overview", pages: ["overview"] },
+  { id: "sessions", label: "会话", iconPage: "sessions", pages: ["sessions"] },
+  {
+    id: "assets",
+    label: "资产配置",
+    iconPage: "library",
+    pages: ["library", "skill", "mcp", "extension", "hook", "instructions"],
+  },
+  { id: "workspace", label: "项目与环境", iconPage: "projects", pages: ["projects", "environments"] },
 ];
 
 /** Navigation only. Native identities, capabilities and operations remain in their domain stores. */

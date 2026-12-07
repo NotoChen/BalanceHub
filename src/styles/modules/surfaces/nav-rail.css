@@ -69,6 +69,35 @@
   color: var(--surface-accent);
 }
 
+.surface-nav-group-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-top: 1px solid var(--surface-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--surface-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.surface-nav-group-toggle:hover {
+  background: var(--surface-panel-soft);
+  color: var(--surface-ink);
+}
+
+.surface-nav-group-toggle small {
+  font-size: 11px;
+  color: var(--surface-accent);
+}
+
 .surface-nav-copy > small {
   overflow: hidden;
   color: var(--surface-muted);

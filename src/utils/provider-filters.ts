@@ -10,6 +10,7 @@ import { planLabel } from "./oauth-display.ts";
 export const providerFilters = [
   { value: "all", label: "全部", description: "全部中转站" },
   { value: "checkIn", label: "待签到", description: "尚未完成今日签到" },
+  { value: "error", label: "异常", description: "同步或认证失败的中转站" },
   { value: "attention", label: "需关注", description: "异常、待同步或无余额" },
   {
     value: "newApi",
@@ -44,6 +45,8 @@ export function providerMatchesFilter(
       return provider.identity.protocol === filter;
     case "checkIn":
       return providerCardStatusTone(provider) === "warning" && providerNeedsCheckIn(provider);
+    case "error":
+      return providerCardStatusTone(provider) === "error";
     case "attention": {
       const tone = providerCardStatusTone(provider);
       // 待签到和需关注可以重叠，不能让卡片的签到提示掩盖无余额。
@@ -64,6 +67,7 @@ export function countProviderFilters(
   const counts: ProviderFilterCounts = {
     all: providers.length,
     checkIn: 0,
+    error: 0,
     attention: 0,
     newApi: 0,
     sub2Api: 0,

@@ -9,7 +9,12 @@ import { Message } from "@arco-design/web-vue";
 import { useAgentDashboard } from "../../composables/useAgentDashboard";
 import { useCardDragSort } from "../../composables/useCardDragSort";
 import { useFirstOpenLatch } from "../../composables/useFirstOpenLatch";
-import { agentWorkspacePages, type AgentWorkspacePage } from "../../stores/agent-workspace";
+import {
+  agentWorkspaceGroups,
+  agentWorkspacePages,
+  type AgentWorkspaceGroupId,
+  type AgentWorkspacePage,
+} from "../../stores/agent-workspace";
 import { useAgentWslStore } from "../../stores/agent-wsl";
 import type { AgentCatalogOperation } from "../../stores/agent-catalog-types";
 import type { AgentCliKind, AgentRuntimeSession, AgentRuntimeSnapshot, CliRuntimeSnapshot, Provider, TemporaryCliLaunchContext } from "../../stores/provider-types";
@@ -119,6 +124,44 @@ const content = ref<HTMLElement | null>(null);
 const model = reactive(useAgentDashboard({ active: toRef(props, "active"), cliRuntime: toRef(props, "cliRuntime"), runtime: toRef(props, "runtimeSnapshot") }));
 const wsl = useAgentWslStore();
 const visiblePages = computed(() => agentWorkspacePages.filter((page) => page.value !== "environments" || wsl.supported === true));
+const visiblePageMap = computed(() => new Map(visiblePages.value.map((page) => [page.value, page])));
+const lastGroupPage = reactive<Partial<Record<AgentWorkspaceGroupId, AgentWorkspacePage>>>({});
+const visibleGroups = computed(() =>
+  agentWorkspaceGroups
+    .map((group) => {
+      const pages = group.pages
+        .map((id) => visiblePageMap.value.get(id))
+        .filter((page): page is (typeof agentWorkspacePages)[number] => Boolean(page));
+      return {
+        ...group,
+        label: pages.length === 1 ? pages[0]!.label : group.label,
+        pages,
+      };
+    })
+    .filter((group) => group.pages.length > 0),
+);
+const activeGroup = computed(
+  () => visibleGroups.value.find((group) => group.pages.some((page) => page.value === model.navigation.page))
+    ?? visibleGroups.value[0]
+    ?? null,
+);
+watch(
+  () => model.navigation.page,
+  (page) => {
+    const group = visibleGroups.value.find((item) => item.pages.some((candidate) => candidate.value === page));
+    if (group) lastGroupPage[group.id] = page;
+  },
+  { immediate: true },
+);
+function openGroup(groupId: AgentWorkspaceGroupId) {
+  const group = visibleGroups.value.find((item) => item.id === groupId);
+  if (!group || !group.pages.length) return;
+  const preferred = lastGroupPage[groupId];
+  const target = group.pages.some((page) => page.value === preferred)
+    ? preferred!
+    : group.pages[0]!.value;
+  openPage(target);
+}
 watch([() => wsl.supported, () => model.navigation.page, () => model.navigation.sessionEnvironment?.kind, () => props.active], ([supported, page, environment, active]) => {
   if (supported !== false) return;
   if (active && page === "environments") model.navigation.openPage("overview");
@@ -234,11 +277,11 @@ function recoverTasks() { void Promise.allSettled([model.catalogStore.recover(),
 function openCatalogNative(id: string) { model.catalog.management.close(); model.openNative(id); }
 function selectAgent(value: unknown) { model.navigation.selectAgent(props.cliRuntime.agents.find((agent) => agent.kind === value)?.kind ?? null); }
 function openLibrary(id: string | null = null) {
-  catalogPanel.value?.clearFilters();
+  catalogPanel.value?.clearFilters?.();
   model.navigation.openLibrary(id);
   const revision = model.navigation.navigationRevision;
   if (id) void nextTick(() => {
-    if (model.navigation.navigationRevision === revision) catalogPanel.value?.revealAsset(id);
+    if (model.navigation.navigationRevision === revision) catalogPanel.value?.revealAsset?.(id);
   });
 }
 function openPage(page: AgentWorkspacePage) {
@@ -262,7 +305,19 @@ defineExpose({ refresh });
 <template>
   <main class="agent-dashboard" aria-label="Agent 工作台">
     <header class="agent-dashboard-navigation">
-      <nav aria-label="Agent 管理分类"><button v-for="page in visiblePages" :key="page.value" type="button" :class="{ active: model.navigation.page === page.value }" :aria-current="model.navigation.page === page.value ? 'page' : undefined" @click="openPage(page.value)"><AgentWorkspaceIcon :page="page.value" /><span>{{ page.label }}</span></button></nav>
+      <nav aria-label="Agent 管理分类">
+        <button
+          v-for="group in visibleGroups"
+          :key="group.id"
+          type="button"
+          :class="{ active: activeGroup?.id === group.id }"
+          :aria-current="activeGroup?.id === group.id ? 'page' : undefined"
+          @click="openGroup(group.id)"
+        >
+          <AgentWorkspaceIcon :page="group.iconPage" />
+          <span>{{ group.label }}</span>
+        </button>
+      </nav>
       <div class="agent-workspace-context">
         <a-button type="text" size="small" @click="historyVisible = true"><template #icon><History :size="16" /></template>配置历史</a-button>
         <a-select v-if="!['instructions', 'environments'].includes(model.navigation.page)" :model-value="model.navigation.agentFilter || ''" size="small" class="agent-workspace-agent-select" aria-label="筛选 Agent" @change="selectAgent">
@@ -271,6 +326,23 @@ defineExpose({ refresh });
         <div v-if="!['sessions', 'projects', 'environments'].includes(model.navigation.page)" class="agent-workspace-scope"><AgentWorkspaceScopeSelect :model-value="model.navigation.workspacePath || ''" :options="model.workspaceOptions" @update:model-value="model.navigation.selectWorkspace($event || undefined)" /></div>
       </div>
     </header>
+    <nav
+      v-if="activeGroup && activeGroup.pages.length > 1"
+      class="agent-dashboard-subnav"
+      :aria-label="`${activeGroup.label}子分类`"
+    >
+      <button
+        v-for="page in activeGroup.pages"
+        :key="page.value"
+        type="button"
+        :class="{ active: model.navigation.page === page.value }"
+        :aria-current="model.navigation.page === page.value ? 'page' : undefined"
+        @click="openPage(page.value)"
+      >
+        <AgentWorkspaceIcon :page="page.value" />
+        <span>{{ page.label }}</span>
+      </button>
+    </nav>
     <div ref="content" class="agent-dashboard-content" :class="{ 'has-catalog': !['overview', 'projects', 'sessions'].includes(model.navigation.page), 'has-project-wall': model.navigation.page === 'projects', 'has-sessions': model.navigation.page === 'sessions' }" @scroll="cancelCardDrag">
       <p v-if="taskRecoveryError" class="agent-workspace-error" role="alert">{{ taskRecoveryError }}<a-button type="text" size="small" :loading="model.catalogStore.recovering || model.lifecycleStore.recovering || maintenance.recovering" @click="recoverTasks">重新读取任务状态</a-button></p>
       <template v-if="model.navigation.page === 'overview'">
