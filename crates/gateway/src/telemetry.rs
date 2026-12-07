@@ -395,6 +395,18 @@ impl TelemetryStore {
         guard.iter().take(limit.clamp(1, 500)).cloned().collect()
     }
 
+    /// 统计近 24 小时滚动窗口内的累计估算消费（USD），用于日消费预算护栏判断。
+    pub fn rolling_24h_cost_usd(&self) -> f64 {
+        let cutoff_ms = (unix_millis() as i64) - 24 * 3_600_000;
+        let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .take_while(|rec| rec.timestamp_ms >= cutoff_ms)
+            .filter_map(|rec| rec.estimated_cost_usd)
+            .filter(|cost| cost.is_finite() && *cost > 0.0)
+            .sum()
+    }
+
     /// 按时间窗口聚合并生成多维度统计报表（模型 / 中转站 / 路由组 / 时序趋势）。
     pub fn analytics(&self, window_hours: Option<u32>) -> GatewayAnalytics {
         let now_ms = unix_millis() as i64;

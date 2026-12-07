@@ -11,6 +11,7 @@ import { planLabel } from "./oauth-display.ts";
 export const providerFilters = [
   { value: "all", label: "全部", description: "全部中转站" },
   { value: "pinned", label: "已置顶", description: "手动置顶的常用中转站" },
+  { value: "gateway", label: "网关节点", description: "已加入本地路由网关或处于网关冷却的中转站" },
   { value: "checkIn", label: "待签到", description: "尚未完成今日签到" },
   { value: "error", label: "异常", description: "同步或认证失败的中转站" },
   { value: "attention", label: "需关注", description: "异常、待同步或无余额" },
@@ -35,12 +36,15 @@ export function providerMatchesFilter(
   provider: Provider,
   filter: ProviderFilter,
   pinnedIds?: ReadonlySet<string>,
+  gatewayIds?: ReadonlySet<string>,
 ) {
   switch (filter) {
     case "all":
       return true;
     case "pinned":
       return Boolean(pinnedIds?.has(provider.identity.id));
+    case "gateway":
+      return Boolean(gatewayIds?.has(provider.identity.id));
     case "newApi":
     case "sub2Api":
     case "api":
@@ -67,10 +71,12 @@ export function providerMatchesFilter(
 export function countProviderFilters(
   providers: Provider[],
   pinnedIds?: ReadonlySet<string>,
+  gatewayIds?: ReadonlySet<string>,
 ): ProviderFilterCounts {
   const counts: ProviderFilterCounts = {
     all: providers.length,
     pinned: 0,
+    gateway: 0,
     checkIn: 0,
     error: 0,
     attention: 0,
@@ -83,7 +89,7 @@ export function countProviderFilters(
     for (const filter of providerFilters) {
       if (
         filter.value !== "all" &&
-        providerMatchesFilter(provider, filter.value, pinnedIds)
+        providerMatchesFilter(provider, filter.value, pinnedIds, gatewayIds)
       ) {
         counts[filter.value]++;
       }

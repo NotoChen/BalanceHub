@@ -9,12 +9,15 @@ import {
   Trash2,
 } from "@lucide/vue";
 import type {
+  GatewayBudgetAction,
   GatewayConfig,
   GatewayRoutePreview,
   GatewayRoutingGroup,
   GatewayUpstreamProtocol,
   Provider,
+  ProviderApiKeyOption,
 } from "../../stores/provider-types";
+import { providerApiKeyDisplayName } from "../../utils/provider-display";
 import {
   GATEWAY_STRATEGY_OPTIONS,
   providerDisplayName,
@@ -112,6 +115,12 @@ function addModelAlias() {
 function removeModelAlias(index: number) {
   props.draft.modelAliases.splice(index, 1);
 }
+
+function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
+  const found = props.providers.find((item) => item.identity.id === providerId);
+  if (!found) return [];
+  return (found.auth.apiKeyOptions ?? []).filter((opt) => opt.keyAvailable !== false);
+}
 </script>
 
 <template>
@@ -183,6 +192,23 @@ function removeModelAlias(index: number) {
             >
               {{ providerSummaryBadge(providers, member.providerId)?.text }}
             </span>
+            <a-select
+              v-if="providerKeyOptions(member.providerId).length > 0"
+              :model-value="member.apiKeyLocalId ?? ''"
+              size="mini"
+              style="max-width: 118px"
+              title="指定此节点路由使用的具体 API Key（适配同一站点多分组/多令牌）"
+              @update:model-value="member.apiKeyLocalId = String($event).trim() || null"
+            >
+              <a-option value="">默认 Key</a-option>
+              <a-option
+                v-for="keyOpt in providerKeyOptions(member.providerId)"
+                :key="keyOpt.localId"
+                :value="keyOpt.localId"
+              >
+                {{ providerApiKeyDisplayName(keyOpt) }}
+              </a-option>
+            </a-select>
             <a-select
               :model-value="member.upstreamProtocol ?? 'passthrough'"
               size="mini"
@@ -361,6 +387,29 @@ function removeModelAlias(index: number) {
         <label class="gateway-field">
           <span>读超时（秒）</span>
           <a-input-number v-model="draft.failover.readTimeoutSecs" size="small" :min="10" :max="900" />
+        </label>
+        <label class="gateway-field">
+          <span>24 小时消费预算上限（USD，0 为不限）</span>
+          <a-input-number
+            :model-value="draft.failover.dailyBudgetUsd ?? 0"
+            size="small"
+            :min="0"
+            :max="10000"
+            :step="1"
+            :precision="2"
+            @update:model-value="draft.failover.dailyBudgetUsd = (Number($event) || 0) > 0 ? Number($event) : null"
+          />
+        </label>
+        <label class="gateway-field">
+          <span>预算超限动作</span>
+          <a-select
+            :model-value="draft.failover.budgetAction ?? 'warnOnly'"
+            size="small"
+            @update:model-value="draft.failover.budgetAction = $event as GatewayBudgetAction"
+          >
+            <a-option value="warnOnly">仅告警提醒（放行请求）</a-option>
+            <a-option value="block">熔断拦截（返回 HTTP 429）</a-option>
+          </a-select>
         </label>
       </div>
       <label class="gateway-switch-row">

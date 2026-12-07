@@ -4,8 +4,9 @@ use crate::{
         GatewayRoutePreview, GatewayRoutingGroup, GatewayStatus,
     },
     state::AppState,
+    tray,
 };
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[tauri::command]
 pub(crate) async fn get_gateway_status(
@@ -15,13 +16,23 @@ pub(crate) async fn get_gateway_status(
 }
 
 #[tauri::command]
-pub(crate) async fn start_gateway(state: State<'_, AppState>) -> Result<GatewayStatus, String> {
-    balancehub_gateway::api::start(&state.gateway).await
+pub(crate) async fn start_gateway(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GatewayStatus, String> {
+    let status = balancehub_gateway::api::start(&state.gateway).await?;
+    tray::refresh_from_state(&app);
+    Ok(status)
 }
 
 #[tauri::command]
-pub(crate) async fn stop_gateway(state: State<'_, AppState>) -> Result<GatewayStatus, String> {
-    balancehub_gateway::api::stop(&state.gateway).await
+pub(crate) async fn stop_gateway(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GatewayStatus, String> {
+    let status = balancehub_gateway::api::stop(&state.gateway).await?;
+    tray::refresh_from_state(&app);
+    Ok(status)
 }
 
 #[tauri::command]

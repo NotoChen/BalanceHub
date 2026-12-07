@@ -23,6 +23,8 @@ import {
 import { providerApiKeyDisplayName, providerDefaultApiKeyOption } from "../utils/provider-display";
 import { agentCliLabel } from "../utils/cli-environment";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
+import { useGatewayStore } from "../stores/gateway";
+import { useSettingsStore } from "../stores/settings";
 import { useWorkspaceLayoutStore } from "../stores/workspace-layout";
 import type { LivenessSettings } from "../utils/provider-liveness";
 import { activeAgentRuntimeSessions, isConfirmedAgentRuntimeSession } from "../utils/agent-runtime";
@@ -143,14 +145,32 @@ const emit = defineEmits<{
   refreshSelected: [ids: string[]];
 }>();
 
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
+const gatewayProviderIds = computed(() => {
+  const ids = new Set<string>();
+  for (const group of settingsStore.settings.gateway?.routingGroups ?? []) {
+    if (!group.enabled) continue;
+    for (const member of group.members) {
+      if (member.enabled && member.providerId) ids.add(member.providerId);
+    }
+  }
+  for (const cool of gatewayStore.status?.activeCooldowns ?? []) {
+    if (cool.providerId) ids.add(cool.providerId);
+  }
+  return ids;
+});
+
 const allBoardProviders = computed(() =>
   props.sections.flatMap((section) => section.providers),
 );
 const boardSummary = computed(() => summarizeProviderBoard(props.providers));
-const filterCounts = computed(() => countProviderFilters(allBoardProviders.value, pinnedProviderIds.value));
+const filterCounts = computed(() =>
+  countProviderFilters(allBoardProviders.value, pinnedProviderIds.value, gatewayProviderIds.value),
+);
 const providerSections = computed(() => props.sections.map((section) => {
   const filtered = section.providers.filter((provider) => {
-    if (!providerMatchesFilter(provider, activeFilter.value, pinnedProviderIds.value)) return false;
+    if (!providerMatchesFilter(provider, activeFilter.value, pinnedProviderIds.value, gatewayProviderIds.value)) return false;
     if (hideDisabled.value && activeFilter.value === "all" && !provider.runtime.enabled) return false;
     return true;
   });
@@ -318,6 +338,13 @@ function providerSwitchingCliKind(provider: Provider) {
           :class="{ active: activeFilter === 'pinned' }"
           @click="activeFilter = activeFilter === 'pinned' ? 'all' : 'pinned'"
         >已置顶 {{ filterCounts.pinned }}</button>
+        <button
+          v-if="filterCounts.gateway > 0"
+          type="button"
+          class="provider-board-summary-chip"
+          :class="{ active: activeFilter === 'gateway' }"
+          @click="activeFilter = activeFilter === 'gateway' ? 'all' : 'gateway'"
+        >网关节点 {{ filterCounts.gateway }}</button>
         <button
           v-if="boardSummary.errorCount > 0"
           type="button"

@@ -193,6 +193,12 @@ impl GatewayManager {
         };
         let active_cooldowns = self.cooldowns.snapshot(&provider_names);
         let counts = self.telemetry.counters();
+        let today_cost_usd = self.telemetry.rolling_24h_cost_usd();
+        let budget_exceeded = config
+            .failover
+            .daily_budget_usd
+            .filter(|limit| limit.is_finite() && *limit > 0.0)
+            .is_some_and(|limit| today_cost_usd >= limit);
         let host_url = if bind_host.contains(':') && !bind_host.starts_with('[') {
             format!("[{bind_host}]")
         } else {
@@ -215,6 +221,8 @@ impl GatewayManager {
             total_output_tokens: counts.output_tokens,
             total_cached_tokens: counts.cached_tokens,
             total_cost_usd: counts.cost_usd,
+            today_cost_usd,
+            budget_exceeded,
             active_sticky_sessions: self.sticky_sessions.active_count(),
             in_flight_requests: self.concurrency.total_in_flight(),
             active_cooldowns,

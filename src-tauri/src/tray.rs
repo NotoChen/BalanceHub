@@ -127,11 +127,20 @@ pub fn refresh_from_state(app: &AppHandle) {
     //
     // 旧实现把读锁一直持有到托盘操作返回，主线程同步命令再等待写锁时会形成锁顺序
     // 反转。现在锁只覆盖纯文案计算，托盘更新也不会阻塞当前线程。
-    let tooltip = {
+    let mut tooltip = {
         let state = app.state::<AppState>();
         let guard = state.data.read().unwrap_or_else(|err| err.into_inner());
         build_tooltip(&guard.providers)
     };
+    let gw_status = app.state::<AppState>().gateway.status();
+    if gw_status.running {
+        tooltip.push_str(&format!(
+            "\n本地网关：运行中 {}（24h {} · 累计 {} 次）",
+            gw_status.base_url,
+            format_usd_full(gw_status.today_cost_usd),
+            gw_status.total_requests,
+        ));
+    }
     apply_tooltip(app, tooltip);
 }
 

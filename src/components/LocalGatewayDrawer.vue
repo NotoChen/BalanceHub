@@ -459,6 +459,8 @@ onBeforeUnmount(() => {
         :probing="probing"
         :probe-result="probeResult"
         :launching-cli="launchingCli"
+        :daily-budget-usd="draft.failover.dailyBudgetUsd"
+        :budget-action="draft.failover.budgetAction"
         @toggle-reveal-key="revealKey = !revealKey"
         @copy="copy"
         @reset-key="resetKey"

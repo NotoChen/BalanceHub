@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ChevronDown, ChevronRight, Copy, RefreshCw, Trash2 } from "@lucide/vue";
+import { ChevronDown, ChevronRight, Copy, Download, RefreshCw, Trash2 } from "@lucide/vue";
 import type { GatewayRequestRecord } from "../../stores/provider-types";
 import {
+  downloadGatewayCsv,
   formatGatewayTime,
   formatGatewayTokens,
   formatGatewayUsd,
@@ -47,6 +48,56 @@ function buildDiagnostics(rec: GatewayRequestRecord): string {
   return lines.join("\n");
 }
 
+function exportLogsCsv() {
+  const list = filteredLogs.value;
+  if (!list.length) return;
+  downloadGatewayCsv(
+    "balancehub-gateway-logs.csv",
+    [
+      "时间",
+      "请求ID",
+      "协议",
+      "请求模型",
+      "实际模型",
+      "路由组",
+      "命中节点",
+      "状态码",
+      "TTFT(ms)",
+      "总耗时(ms)",
+      "故障转移次数",
+      "流式",
+      "跨协议",
+      "粘性命中",
+      "输入Tokens",
+      "输出Tokens",
+      "缓存Tokens",
+      "估算费用USD",
+      "错误信息",
+    ],
+    list.map((rec) => [
+      new Date(rec.timestampMs).toISOString(),
+      rec.id,
+      rec.protocol,
+      rec.requestedModel,
+      rec.resolvedModel,
+      rec.groupName ?? "",
+      rec.providerName ?? "",
+      rec.statusCode,
+      rec.ttftMs ?? "",
+      rec.durationMs,
+      rec.failoverCount,
+      rec.stream ? "1" : "0",
+      rec.translated ? "1" : "0",
+      rec.stickyHit ? "1" : "0",
+      rec.inputTokens ?? "",
+      rec.outputTokens ?? "",
+      rec.cachedTokens ?? "",
+      rec.estimatedCostUsd != null ? rec.estimatedCostUsd.toFixed(6) : "",
+      rec.error ?? "",
+    ]),
+  );
+}
+
 const filteredLogs = computed(() => {
   const q = searchText.value.trim().toLowerCase();
   return props.logs.filter((rec) => {
@@ -86,6 +137,10 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
         allow-clear
         placeholder="按模型、中转站、路由组或错误信息筛选…"
       />
+      <a-button size="mini" type="text" :disabled="filteredLogs.length === 0" @click="exportLogsCsv">
+        <template #icon><Download :size="12" /></template>
+        导出
+      </a-button>
       <a-button size="mini" type="text" :disabled="busy" @click="emit('refresh')">
         <template #icon><RefreshCw :size="12" /></template>
         刷新

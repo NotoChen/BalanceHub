@@ -167,6 +167,7 @@ test("status filters exclude disabled stations and distinguish unavailable, unli
     {
       all: 8,
       pinned: 0,
+      gateway: 0,
       checkIn: 1,
       error: 1,
       attention: 3,
@@ -207,6 +208,7 @@ test("attention includes exhausted balances even when the card prioritizes pendi
   assert.deepEqual(countProviderFilters([dueAndEmpty]), {
     all: 1,
     pinned: 0,
+    gateway: 0,
     checkIn: 1,
     error: 0,
     attention: 1,
@@ -256,6 +258,7 @@ test("protocol presets keep API Key credentials under their declared protocol an
   assert.deepEqual(countProviderFilters(values), {
     all: 6,
     pinned: 0,
+    gateway: 0,
     checkIn: 0,
     error: 0,
     attention: 0,
@@ -300,6 +303,7 @@ test("one preset combines with search while counts describe every available pres
   assert.deepEqual(countProviderFilters(scoped), {
     all: 2,
     pinned: 0,
+    gateway: 0,
     checkIn: 1,
     error: 0,
     attention: 1,
@@ -364,4 +368,16 @@ test("providerMatchesSearch matches protocol labels, disabled state, and error d
   const failed = provider({ name: "BrokenRelay", status: "error" });
   failed.runtime.errorMessage = "401 Unauthorized";
   assert.equal(providerMatchesSearch(failed, "凭据失效"), true);
+});
+
+test("gateway filter matches providers in gateway routing pool or cooldowns", () => {
+  const gwNode = provider({ name: "GwRelay" });
+  gwNode.identity.id = "gw-node-1";
+  const other = provider({ name: "OtherRelay" });
+  other.identity.id = "other-node-2";
+  const gatewayIds = new Set([gwNode.identity.id]);
+  assert.equal(providerMatchesFilter(gwNode, "gateway", undefined, gatewayIds), true);
+  assert.equal(providerMatchesFilter(other, "gateway", undefined, gatewayIds), false);
+  const counts = countProviderFilters([gwNode, other], undefined, gatewayIds);
+  assert.equal(counts.gateway, 1);
 });

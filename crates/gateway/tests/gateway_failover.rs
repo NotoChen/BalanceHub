@@ -1016,5 +1016,80 @@ async fn gateway_weighted_rr_concurrency_limit_and_recommendations() {
     assert_eq!(recommended[1].members.len(), 2);
     assert_eq!(recommended[2].id, "rec-all");
 
+    // 4. 验证日消费预算护栏（先注入一条 $1.50 消费记录，再将日预算设为 $1.00 测试 WarnOnly 与 Block）
+    let mut priced_provider = make_provider("node-price", "计价站", &upstream_b, "sk-p", 20.0);
+    priced_provider.capabilities.pricing.models.insert(
+        "gpt-4o".to_string(),
+        balancehub_core::models::ProviderModelPrice {
+            input: Some(1000.0),
+            output: Some(1000.0),
+            ..Default::default()
+        },
+    );
+    {
+        let mut guard = manager.core().data.write().unwrap();
+        guard.providers.push(priced_provider);
+        guard.settings.gateway.routing_groups[0].members = vec![GatewayMember {
+            provider_id: "node-price".to_string(),
+            enabled: true,
+            ..GatewayMember::default()
+        }];
+        guard.settings.gateway.failover.daily_budget_usd = Some(0.01);
+        guard.settings.gateway.failover.budget_action =
+            balancehub_core::models::GatewayBudgetAction::WarnOnly;
+    }
+
+    // 第一次触发计费（15 tokens * $1000/1M = $0.015 > $0.01 上限）
+    let warm_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-weight")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "spend"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm_resp.status(), StatusCode::OK);
+    assert!(manager.status().budget_exceeded);
+
+    // WarnOnly 模式：放行并附带 x-balancehub-budget-warning: 1
+    let warn_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-weight")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "warn-check"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warn_resp.status(), StatusCode::OK);
+    assert_eq!(
+        warn_resp
+            .headers()
+            .get("x-balancehub-budget-warning")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+
+    // Block 模式：直接返回 HTTP 429 拦截
+    {
+        let mut guard = manager.core().data.write().unwrap();
+        guard.settings.gateway.failover.budget_action =
+            balancehub_core::models::GatewayBudgetAction::Block;
+    }
+    let blocked_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-weight")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "should-block"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
     manager.stop().await;
 }

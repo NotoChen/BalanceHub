@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { RefreshCw } from "@lucide/vue";
+import { Download, RefreshCw } from "@lucide/vue";
 import type {
   GatewayAnalytics,
   GatewayAnalyticsBucket,
 } from "../../stores/provider-types";
 import {
+  downloadGatewayCsv,
   formatBucketLabel,
   formatGatewayTokens,
   formatGatewayUsd,
@@ -65,6 +66,27 @@ const maxSeriesRequests = computed(() => {
   const series = props.analytics?.hourlySeries ?? [];
   return Math.max(...series.map((p) => p.requests), 1);
 });
+
+function exportAnalyticsCsv() {
+  const buckets = activeBuckets.value;
+  if (!buckets.length) return;
+  const dimLabel = dimension.value === "provider" ? "中转站" : dimension.value === "group" ? "路由组" : "模型";
+  downloadGatewayCsv(
+    `balancehub-gateway-analytics-${dimension.value}.csv`,
+    [dimLabel, "请求数", "成功数", "故障转移", "输入Tokens", "输出Tokens", "缓存Tokens", "估算费用USD", "平均耗时ms"],
+    buckets.map((b) => [
+      b.label,
+      b.requests,
+      b.successRequests,
+      b.failoverRequests,
+      b.inputTokens,
+      b.outputTokens,
+      b.cachedTokens,
+      b.costUsd.toFixed(6),
+      b.avgLatencyMs,
+    ]),
+  );
+}
 </script>
 
 <template>
@@ -82,10 +104,21 @@ const maxSeriesRequests = computed(() => {
           {{ opt.label }}
         </button>
       </div>
-      <a-button size="mini" type="text" :loading="loading" @click="emit('refresh')">
-        <template #icon><RefreshCw :size="12" /></template>
-        刷新报表
-      </a-button>
+      <div class="gateway-inline-actions">
+        <a-button
+          size="mini"
+          type="text"
+          :disabled="activeBuckets.length === 0"
+          @click="exportAnalyticsCsv"
+        >
+          <template #icon><Download :size="12" /></template>
+          导出 CSV
+        </a-button>
+        <a-button size="mini" type="text" :loading="loading" @click="emit('refresh')">
+          <template #icon><RefreshCw :size="12" /></template>
+          刷新报表
+        </a-button>
+      </div>
     </div>
 
     <div class="gateway-kpis">
@@ -199,6 +232,12 @@ const maxSeriesRequests = computed(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.gateway-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .gateway-pill-group {

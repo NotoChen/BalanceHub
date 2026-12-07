@@ -38,6 +38,8 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
       skipZeroBalance: true,
       stickySessionTtlSecs: 300,
       notifyOnFailover: true,
+      dailyBudgetUsd: null,
+      budgetAction: "warnOnly",
     },
   };
   const copy = JSON.parse(JSON.stringify(base)) as GatewayConfig;
@@ -46,6 +48,9 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
   }
   if (typeof copy.failover.notifyOnFailover !== "boolean") {
     copy.failover.notifyOnFailover = true;
+  }
+  if (copy.failover.budgetAction !== "block" && copy.failover.budgetAction !== "warnOnly") {
+    copy.failover.budgetAction = "warnOnly";
   }
   for (const group of copy.routingGroups) {
     for (const member of group.members) {
@@ -121,4 +126,34 @@ export function providerSummaryBadge(
     return { text: `${sym}${found.quota.available.toFixed(2)}`, tone };
   }
   return { text: tone === "error" ? "异常" : "可用", tone };
+}
+
+function escapeCsvCell(value: unknown): string {
+  const raw = value == null ? "" : String(value);
+  if (/[",\r\n]/.test(raw)) {
+    return `"${raw.replace(/"/g, "\"\"")}"`;
+  }
+  return raw;
+}
+
+export function downloadGatewayCsv(
+  filename: string,
+  headers: string[],
+  rows: unknown[][],
+): void {
+  const lines = [
+    headers.map(escapeCsvCell).join(","),
+    ...rows.map((row) => row.map(escapeCsvCell).join(",")),
+  ];
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+    type: "text/csv;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

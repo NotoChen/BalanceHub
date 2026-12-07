@@ -72,7 +72,17 @@ pub enum GatewayRoutingStrategy {
     RoundRobin,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GatewayBudgetAction {
+    /// 超过日预算后仅告警并附带响应头提示，不阻断调用。
+    #[default]
+    WarnOnly,
+    /// 超过日预算后返回 HTTP 429 拦截后续请求，防止 Agent 死循环失控消耗。
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GatewayFailoverPolicy {
     #[serde(default = "default_max_attempts")]
@@ -93,6 +103,12 @@ pub struct GatewayFailoverPolicy {
     /// 当所有候选节点失败或节点因 429/5xx 进入冷却时，是否通过全局通知渠道发送节流告警。
     #[serde(default = "default_true")]
     pub notify_on_failover: bool,
+    /// 24 小时滚动日消费预算上限（USD）；`None` 或 `<= 0` 表示不限制。
+    #[serde(default)]
+    pub daily_budget_usd: Option<f64>,
+    /// 超出日消费预算后的处理动作（仅告警或熔断拦截 429）。
+    #[serde(default)]
+    pub budget_action: GatewayBudgetAction,
 }
 
 impl Default for GatewayFailoverPolicy {
@@ -106,6 +122,8 @@ impl Default for GatewayFailoverPolicy {
             skip_zero_balance: true,
             sticky_session_ttl_secs: default_sticky_session_ttl_secs(),
             notify_on_failover: true,
+            daily_budget_usd: None,
+            budget_action: GatewayBudgetAction::WarnOnly,
         }
     }
 }
@@ -194,7 +212,7 @@ pub struct GatewayModelAlias {
     pub to: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GatewayConfig {
     #[serde(default)]
@@ -248,6 +266,11 @@ impl GatewayConfig {
         self.failover.connect_timeout_secs = self.failover.connect_timeout_secs.clamp(3, 120);
         self.failover.read_timeout_secs = self.failover.read_timeout_secs.clamp(10, 900);
         self.failover.sticky_session_ttl_secs = self.failover.sticky_session_ttl_secs.min(3600);
+        self.failover.daily_budget_usd = self
+            .failover
+            .daily_budget_usd
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v * 100.0).round() / 100.0);
         for group in &mut self.routing_groups {
             group.id = group.id.trim().to_string();
             group.name = group.name.trim().to_string();
@@ -332,6 +355,10 @@ pub struct GatewayStatus {
     pub total_output_tokens: u64,
     pub total_cached_tokens: u64,
     pub total_cost_usd: f64,
+    #[serde(default)]
+    pub today_cost_usd: f64,
+    #[serde(default)]
+    pub budget_exceeded: bool,
     #[serde(default)]
     pub active_sticky_sessions: usize,
     #[serde(default)]

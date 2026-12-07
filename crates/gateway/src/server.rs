@@ -7,7 +7,7 @@ use axum::{
     Json, Router,
 };
 use balancehub_core::{
-    models::{GatewayRequestRecord, GatewayUpstreamProtocol},
+    models::{GatewayBudgetAction, GatewayRequestRecord, GatewayUpstreamProtocol},
     state::CoreState,
     util::unix_millis,
 };
@@ -469,6 +469,79 @@ async fn forward_inference(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    // 24 小时滚动日预算护栏：超限时发送节流通知；若策略为 Block 则直接返回 HTTP 429 熔断保护。
+    let mut budget_warning = false;
+    if let Some(daily_limit) = data
+        .settings
+        .gateway
+        .failover
+        .daily_budget_usd
+        .filter(|limit| limit.is_finite() && *limit > 0.0)
+    {
+        let spent_24h = state.telemetry.rolling_24h_cost_usd();
+        if spent_24h >= daily_limit {
+            budget_warning = true;
+            if data.settings.gateway.failover.notify_on_failover {
+                let settings_clone = data.settings.clone();
+                let title = "BalanceHub 本地网关触发日预算上限".to_string();
+                let body = format!(
+                    "近 24 小时估算消费 **${spent_24h:.4}** 已达到日预算上限 **${daily_limit:.2}**（动作：{}）。",
+                    if matches!(
+                        data.settings.gateway.failover.budget_action,
+                        GatewayBudgetAction::Block
+                    ) {
+                        "熔断拦截"
+                    } else {
+                        "仅告警提醒"
+                    }
+                );
+                tokio::spawn(async move {
+                    let _ =
+                        balancehub_core::services::notifications::send_throttled_system_notification(
+                            &settings_clone,
+                            "gateway:daily-budget-exceeded",
+                            title,
+                            body,
+                        )
+                        .await;
+                });
+            }
+            if matches!(
+                data.settings.gateway.failover.budget_action,
+                GatewayBudgetAction::Block
+            ) {
+                let error = format!(
+                    "已触发本地网关 24 小时预算上限（已消费 ${spent_24h:.4} / 上限 ${daily_limit:.2}），可在网关设置中调高预算或切为仅告警"
+                );
+                state.telemetry.record(GatewayRequestRecord {
+                    id: request_id,
+                    timestamp_ms,
+                    protocol: protocol.as_str().to_string(),
+                    requested_model: requested_model.clone(),
+                    resolved_model: resolve_model_alias(&data.settings.gateway, &requested_model),
+                    group_id: None,
+                    group_name: None,
+                    provider_id: None,
+                    provider_name: None,
+                    status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                    ttft_ms: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    failover_count: 0,
+                    failover_chain: Vec::new(),
+                    stream: is_stream,
+                    translated: false,
+                    sticky_hit: false,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    estimated_cost_usd: None,
+                    error: Some(error.clone()),
+                });
+                return json_error(StatusCode::TOO_MANY_REQUESTS, &error);
+            }
+        }
+    }
+
     let sticky_ttl_secs = data.settings.gateway.failover.sticky_session_ttl_secs;
     let resolved_for_session = resolve_model_alias(&data.settings.gateway, &requested_model);
     let session_key = if sticky_ttl_secs > 0 {
@@ -737,6 +810,9 @@ async fn forward_inference(
         }
         if sticky_hit {
             builder = builder.header("x-balancehub-sticky", HeaderValue::from_static("1"));
+        }
+        if budget_warning {
+            builder = builder.header("x-balancehub-budget-warning", HeaderValue::from_static("1"));
         }
         if failover_count > 0 {
             if let Ok(v) = HeaderValue::from_str(&failover_count.to_string()) {

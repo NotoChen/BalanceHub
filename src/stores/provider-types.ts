@@ -2147,6 +2147,8 @@ export type GatewayRoutingStrategy =
   | "cheapest"
   | "roundRobin";
 
+export type GatewayBudgetAction = "warnOnly" | "block";
+
 export interface GatewayFailoverPolicy {
   maxAttempts: number;
   cooldown429Secs: number;
@@ -2156,6 +2158,8 @@ export interface GatewayFailoverPolicy {
   skipZeroBalance: boolean;
   stickySessionTtlSecs?: number;
   notifyOnFailover?: boolean;
+  dailyBudgetUsd?: number | null;
+  budgetAction?: GatewayBudgetAction;
 }
 
 export type GatewayUpstreamProtocol =
@@ -2223,6 +2227,8 @@ export interface GatewayStatus {
   totalOutputTokens: number;
   totalCachedTokens: number;
   totalCostUsd: number;
+  todayCostUsd?: number;
+  budgetExceeded?: boolean;
   activeStickySessions?: number;
   inFlightRequests?: number;
   activeCooldowns: GatewayCooldownInfo[];

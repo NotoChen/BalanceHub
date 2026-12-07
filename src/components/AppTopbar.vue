@@ -173,6 +173,9 @@ function handleGlobalShortcuts(event: KeyboardEvent) {
   } else if (key === "i") {
     event.preventDefault();
     emit("openActionInbox");
+  } else if (key === "g") {
+    event.preventDefault();
+    emit("openGateway");
   } else if (key === "1") {
     event.preventDefault();
     emit("setWorkspaceView", "providers");

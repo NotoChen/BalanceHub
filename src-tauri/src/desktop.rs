@@ -676,6 +676,9 @@ fn build_tray(app: &App) -> tauri::Result<()> {
         // 系统通知无法在桌面端携带点击回调；托盘菜单是回到任务中心的固定入口。
         .text("tasks", "后台任务")
         .separator()
+        .text("gateway", "本地路由网关")
+        .text("toggle-gateway", "启动 / 停止本地网关")
+        .separator()
         .text("quit", "退出")
         .build()?;
 
@@ -688,6 +691,26 @@ fn build_tray(app: &App) -> tauri::Result<()> {
             "tasks" => {
                 tray::show_main_window(app);
                 let _ = app.emit("open-task-center", ());
+            }
+            "gateway" => {
+                tray::show_main_window(app);
+                let _ = app.emit("open-gateway", ());
+            }
+            "toggle-gateway" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let running = state.gateway.status().running;
+                    let result = if running {
+                        balancehub_gateway::api::stop(&state.gateway).await
+                    } else {
+                        balancehub_gateway::api::start(&state.gateway).await
+                    };
+                    if let Ok(next_status) = result {
+                        let _ = handle.emit("gateway-status-changed", &next_status);
+                        tray::refresh_from_state(&handle);
+                    }
+                });
             }
             "quit" => request_app_exit(app),
             _ => {}

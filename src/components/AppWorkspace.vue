@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref, watch, type CSSProperties } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 import { Message } from "@arco-design/web-vue";
+import { listen, type UnlistenFn } from "../api/transport";
 import { getGatewayStatus, isGatewayAvailable, startGateway } from "../api/gateway";
 import type { GatewayStatus } from "../stores/provider-types";
 import { useGatewayStore } from "../stores/gateway";
@@ -116,11 +117,29 @@ const gatewayStatus = computed({
     gatewayStore.setStatus(value);
   },
 });
+let unlistenOpenGateway: UnlistenFn | null = null;
+let unlistenGatewayStatus: UnlistenFn | null = null;
 onMounted(() => {
   if (!isGatewayAvailable()) return;
   void getGatewayStatus()
     .then((value) => { gatewayStore.setStatus(value); })
     .catch(() => {});
+  void listen("open-gateway", () => {
+    gatewayStore.openDrawer("overview");
+  }).then((fn) => {
+    unlistenOpenGateway = fn;
+  }).catch(() => {});
+  void listen<GatewayStatus>("gateway-status-changed", (event) => {
+    gatewayStore.setStatus(event.payload);
+  }).then((fn) => {
+    unlistenGatewayStatus = fn;
+  }).catch(() => {});
+});
+onBeforeUnmount(() => {
+  unlistenOpenGateway?.();
+  unlistenOpenGateway = null;
+  unlistenGatewayStatus?.();
+  unlistenGatewayStatus = null;
 });
 const inboxErrorCount = computed(() =>
   props.providers.filter((provider) => providerCardStatusTone(provider) === "error").length,

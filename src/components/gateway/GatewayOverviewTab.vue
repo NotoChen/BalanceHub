@@ -12,6 +12,7 @@ import {
 } from "@lucide/vue";
 import type {
   AgentCliKind,
+  GatewayBudgetAction,
   GatewayHealthProbeResult,
   GatewayStatus,
 } from "../../stores/provider-types";
@@ -29,6 +30,8 @@ const props = defineProps<{
   probing: boolean;
   probeResult: GatewayHealthProbeResult | null;
   launchingCli: boolean;
+  dailyBudgetUsd?: number | null;
+  budgetAction?: GatewayBudgetAction;
 }>();
 
 const emit = defineEmits<{
@@ -71,6 +74,26 @@ const cliButtons: { kind: AgentCliKind; label: string; hint: string }[] = [
   { kind: "codex", label: "Codex CLI", hint: "OpenAI Responses / Chat 路由" },
   { kind: "opencode", label: "OpenCode", hint: "多模型别名与故障转移" },
 ];
+
+const budgetLimit = computed(() => {
+  const val = props.dailyBudgetUsd;
+  return typeof val === "number" && Number.isFinite(val) && val > 0 ? val : null;
+});
+
+const todaySpend = computed(() => props.status?.todayCostUsd ?? 0);
+
+const budgetPercent = computed(() => {
+  if (!budgetLimit.value) return 0;
+  return Math.min(100, Math.round((todaySpend.value / budgetLimit.value) * 100));
+});
+
+const budgetTone = computed<"ok" | "warn" | "err">(() => {
+  if (!budgetLimit.value) return "ok";
+  const ratio = todaySpend.value / budgetLimit.value;
+  if (ratio >= 1) return "err";
+  if (ratio >= 0.8) return "warn";
+  return "ok";
+});
 </script>
 
 <template>
@@ -101,6 +124,16 @@ const cliButtons: { kind: AgentCliKind; label: string; hint: string }[] = [
           入 {{ formatGatewayTokens(status?.totalInputTokens) }} · 出 {{ formatGatewayTokens(status?.totalOutputTokens) }}
           <template v-if="(status?.totalCachedTokens ?? 0) > 0"> · 缓存 {{ formatGatewayTokens(status?.totalCachedTokens) }}</template>
         </small>
+      </div>
+    </div>
+
+    <div v-if="budgetLimit" class="gateway-budget-card" :class="`is-${budgetTone}`">
+      <div class="gateway-budget-head">
+        <span>24 小时预算护栏（{{ budgetAction === 'block' ? '超限熔断 429' : '超限仅告警' }}）</span>
+        <strong>{{ formatGatewayUsd(todaySpend) }} / ${{ budgetLimit.toFixed(2) }}（{{ budgetPercent }}%）</strong>
+      </div>
+      <div class="gateway-budget-track">
+        <div class="gateway-budget-fill" :class="`is-${budgetTone}`" :style="{ width: `${budgetPercent}%` }" />
       </div>
     </div>
 
@@ -267,6 +300,65 @@ const cliButtons: { kind: AgentCliKind; label: string; hint: string }[] = [
   font-size: 10.5px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
+}
+
+.gateway-budget-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gateway-budget-card.is-warn {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.06);
+}
+
+.gateway-budget-card.is-err {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.gateway-budget-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gateway-budget-head strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.gateway-budget-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.gateway-budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.gateway-budget-fill.is-ok {
+  background: #10b981;
+}
+
+.gateway-budget-fill.is-warn {
+  background: #f59e0b;
+}
+
+.gateway-budget-fill.is-err {
+  background: #ef4444;
 }
 
 .gateway-card {
