@@ -14,28 +14,62 @@ pub(super) fn candidates() -> Vec<(String, PathBuf)> {
                 "chromium.exe",
                 "vivaldi.exe",
                 "opera.exe",
+                "launcher.exe",
+                "browser.exe",
+                "whale.exe",
+                "qqbrowser.exe",
+                "quark.exe",
+                "360chrome.exe",
+                "360chromex.exe",
+                "360se.exe",
+                "centbrowser.exe",
+                "sogouexplorer.exe",
+                "slbrowser.exe",
+                "twinkstar.exe",
+                "thorium.exe",
+                "supermium.exe",
+                "cromite.exe",
                 "arc.exe",
                 "dia.exe",
                 "comet.exe",
-                "thorium.exe",
+                "atlas.exe",
             ] {
                 let key =
                     format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executable}");
-                if let Some(path) = RegistryKey::open(root, &key, view)
+                let Some(path) = RegistryKey::open(root, &key, view)
                     .and_then(|key| key.string(""))
                     .and_then(|value| registry_executable(&value))
-                {
-                    let name = browser_name(&path).unwrap_or_else(|| {
-                        path.file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned()
-                    });
-                    result.push((name, path));
+                else {
+                    continue;
+                };
+                // launcher.exe / browser.exe 等通用文件名必须确认确实是 Chromium 内核再纳入。
+                let engine = detect_engine_near_executable(&path);
+                let known = browser_name(&path);
+                if matches!(
+                    engine,
+                    DetectedEngine::Gecko | DetectedEngine::WebKit | DetectedEngine::Electron
+                ) {
+                    continue;
                 }
+                if matches!(executable, "launcher.exe" | "browser.exe")
+                    && !matches!(
+                        engine,
+                        DetectedEngine::Chromium | DetectedEngine::ChromiumShell
+                    )
+                    && known.is_none()
+                {
+                    continue;
+                }
+                let name = known.unwrap_or_else(|| {
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                });
+                result.push((name, path));
             }
-            // StartMenuInternet 列出本机所有已注册浏览器：不再按少数白名单过滤，
-            // 改为依据可执行文件目录的 Chromium 内核指纹自动纳入兼容浏览器。
+            // StartMenuInternet 列出本机所有已注册浏览器：不靠白名单过滤，
+            // 直接按可执行文件及版本子目录的 Chromium 内核指纹自动纳入全部兼容浏览器。
             let clients = r"SOFTWARE\Clients\StartMenuInternet";
             if let Some(key) = RegistryKey::open(root, clients, view) {
                 for child in key.children() {

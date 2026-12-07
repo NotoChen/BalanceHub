@@ -174,13 +174,18 @@ pub fn inspect(path: &Path) -> Result<BrowserInfo, String> {
 fn is_custom_shell_browser(path: &Path, name: &str) -> bool {
     let lower_name = name.to_lowercase();
     let lower_path = path.to_string_lossy().to_lowercase();
-    matches!(lower_name.as_str(), "arc" | "dia" | "comet")
-        || lower_path.contains("/arc.app/")
+    matches!(
+        lower_name.as_str(),
+        "arc" | "dia" | "comet" | "perplexity comet" | "chatgpt atlas" | "atlas"
+    ) || lower_path.contains("/arc.app/")
         || lower_path.contains("/dia.app/")
         || lower_path.contains("/comet.app/")
+        || lower_path.contains("/perplexity comet.app/")
+        || lower_path.contains("/chatgpt atlas.app/")
         || lower_path.ends_with("\\arc.exe")
         || lower_path.ends_with("\\dia.exe")
         || lower_path.ends_with("\\comet.exe")
+        || lower_path.ends_with("\\atlas.exe")
 }
 
 fn browser_priority(name: &str, experimental: bool) -> u8 {
@@ -198,12 +203,18 @@ fn browser_priority(name: &str, experimental: bool) -> u8 {
         3
     } else if lower == "vivaldi" {
         4
-    } else if lower.starts_with("opera") {
+    } else if lower == "opera" || lower == "opera gx" || lower == "opera air" {
         5
-    } else if lower.contains("chrome") || lower.contains("edge") {
+    } else if lower.contains("chrome") || lower.contains("edge") || lower.contains("brave") {
         6
+    } else if matches!(
+        lower.as_str(),
+        "thorium" | "helium" | "cromite" | "supermium"
+    ) {
+        8
     } else {
-        10
+        // Yandex / Naver Whale / Cent Browser / QQ 浏览器 / 夸克 / 360 极速 / 其他内核扫描发现的 Chromium
+        12
     }
 }
 
@@ -276,7 +287,7 @@ fn detect_macos_bundle_engine(bundle: &Path) -> DetectedEngine {
         return detect_engine_from_name(bundle);
     };
     let mut found_arc_core = false;
-    let mut found_chromium_framework = false;
+    let mut found_chromium_framework = dir_has_chromium_marker(&contents.join("Resources"));
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let lower = name.to_lowercase();
@@ -298,6 +309,12 @@ fn detect_macos_bundle_engine(bundle: &Path) -> DetectedEngine {
             || lower.contains("opera")
             || lower.contains("thorium")
             || lower.contains("helium")
+            || lower.contains("yandex")
+            || lower.contains("whale")
+            || lower.contains("qqbrowser")
+            || lower.contains("quark")
+            || lower.contains("supermium")
+            || lower.contains("cromite")
             || framework_has_chromium_resources(&entry.path())
         {
             found_chromium_framework = true;
@@ -326,8 +343,14 @@ fn framework_has_chromium_resources(framework: &Path) -> bool {
     let Ok(versions) = fs::read_dir(framework.join("Versions")) else {
         return false;
     };
-    for version in versions.flatten().take(4) {
-        if dir_has_chromium_marker(&version.path().join("Resources")) {
+    for version in versions
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .take(16)
+    {
+        if dir_has_chromium_marker(&version.path().join("Resources"))
+            || dir_has_chromium_marker(&version.path())
+        {
             return true;
         }
     }
@@ -356,16 +379,38 @@ pub(super) fn detect_engine_near_executable(path: &Path) -> DetectedEngine {
             DetectedEngine::Chromium
         };
     }
-    // Windows Chrome / Edge / Brave / Vivaldi 等把 pak 和 dll 放在同级版本号目录（如 132.0.xxxx.xx/）。
+    // Windows Chrome / Edge / Brave / Vivaldi / Opera / QQ / 360 极速等把 pak 和 dll
+    // 放在同级版本号目录（如 132.0.xxxx.xx/ 或 Core/）。先只筛选子目录，避免同级大量
+    // DLL 文件截断版本目录扫描。
     if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten().take(12) {
+        for entry in entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .take(24)
+        {
             let child = entry.path();
-            if child.is_dir() && dir_has_chromium_marker(&child) {
+            if dir_has_chromium_marker(&child) {
                 return if is_custom_shell_browser(&resolved, "") {
                     DetectedEngine::ChromiumShell
                 } else {
                     DetectedEngine::Chromium
                 };
+            }
+            // 部分双核/套壳浏览器（如 360 极速 X / QQ 浏览器）把 Chromium 放在二级版本子目录中。
+            if let Ok(sub_entries) = fs::read_dir(&child) {
+                for sub in sub_entries
+                    .flatten()
+                    .filter(|entry| entry.path().is_dir())
+                    .take(8)
+                {
+                    if dir_has_chromium_marker(&sub.path()) {
+                        return if is_custom_shell_browser(&resolved, "") {
+                            DetectedEngine::ChromiumShell
+                        } else {
+                            DetectedEngine::Chromium
+                        };
+                    }
+                }
             }
         }
     }
@@ -377,6 +422,7 @@ fn dir_has_chromium_marker(dir: &Path) -> bool {
         return false;
     }
     if dir.join("chrome_100_percent.pak").is_file()
+        || dir.join("chrome_200_percent.pak").is_file()
         || dir.join("chrome_elf.dll").is_file()
         || dir.join("v8_context_snapshot.bin").is_file()
         || dir.join("v8_context_snapshot.arm64.bin").is_file()
@@ -437,8 +483,9 @@ fn bundle_handles_http(bundle: &Path) -> bool {
     let plist = bundle.join("Contents/Info.plist");
     if let Ok(bytes) = fs::read(&plist) {
         if let Ok(text) = std::str::from_utf8(&bytes) {
-            return text.contains("<string>http</string>")
-                || text.contains("<string>https</string>");
+            let lower = text.to_lowercase();
+            return lower.contains("<string>http</string>")
+                || lower.contains("<string>https</string>");
         }
     }
     let mut command = std::process::Command::new("/usr/bin/plutil");
@@ -450,10 +497,11 @@ fn bundle_handles_http(bundle: &Path) -> bool {
     else {
         return false;
     };
-    !output.timed_out
-        && output.status.is_some_and(|status| status.success())
-        && (output.stdout.contains("<string>http</string>")
-            || output.stdout.contains("<string>https</string>"))
+    if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+        return false;
+    }
+    let lower = output.stdout.to_lowercase();
+    lower.contains("<string>http</string>") || lower.contains("<string>https</string>")
 }
 
 #[cfg(target_os = "macos")]
@@ -499,7 +547,13 @@ fn scan_macos_bundles(roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
 pub(super) fn browser_name(path: &Path) -> Option<String> {
     let value = path.to_string_lossy().to_lowercase();
     let name = if value.contains("brave") {
-        "Brave"
+        if value.contains("nightly") {
+            "Brave Nightly"
+        } else if value.contains("beta") {
+            "Brave Beta"
+        } else {
+            "Brave"
+        }
     } else if value.contains("msedge")
         || value.contains("microsoft edge")
         || value.contains("microsoft-edge")
@@ -513,8 +567,34 @@ pub(super) fn browser_name(path: &Path) -> Option<String> {
         } else {
             "Microsoft Edge"
         }
+    } else if value.contains("360chromex") {
+        "360 极速浏览器 X"
+    } else if value.contains("360chrome") {
+        "360 极速浏览器"
+    } else if value.contains("360se") {
+        "360 安全浏览器"
+    } else if value.contains("centbrowser") {
+        "Cent Browser"
+    } else if value.contains("qqbrowser") {
+        "QQ 浏览器"
+    } else if value.contains("quark") {
+        "夸克浏览器"
+    } else if value.contains("sogouexplorer") {
+        "搜狗高速浏览器"
+    } else if value.contains("slbrowser") {
+        "联想浏览器"
+    } else if value.contains("twinkstar") {
+        "星愿浏览器"
+    } else if value.contains("yandex") {
+        "Yandex Browser"
+    } else if value.contains("whale") {
+        "Naver Whale"
     } else if value.contains("ungoogled") {
         "Ungoogled Chromium"
+    } else if value.contains("cromite") {
+        "Cromite"
+    } else if value.contains("supermium") {
+        "Supermium"
     } else if value.contains("chromium") {
         "Chromium"
     } else if value.contains("chrome") {
@@ -528,7 +608,13 @@ pub(super) fn browser_name(path: &Path) -> Option<String> {
             "Google Chrome"
         }
     } else if value.contains("vivaldi") {
-        "Vivaldi"
+        if value.contains("snapshot") {
+            "Vivaldi Snapshot"
+        } else {
+            "Vivaldi"
+        }
+    } else if value.contains("opera air") || value.contains("opera-air") {
+        "Opera Air"
     } else if value.contains("opera gx") || value.contains("opera-gx") {
         "Opera GX"
     } else if value.contains("opera") {
@@ -537,11 +623,16 @@ pub(super) fn browser_name(path: &Path) -> Option<String> {
         "Thorium"
     } else if value.contains("helium") {
         "Helium"
+    } else if value.contains("chatgpt atlas") || value.ends_with("\\atlas.exe") {
+        "ChatGPT Atlas"
     } else if value.contains("/arc.app/") || value.ends_with("\\arc.exe") {
         "Arc"
     } else if value.contains("/dia.app/") || value.ends_with("\\dia.exe") {
         "Dia"
-    } else if value.contains("/comet.app/") || value.ends_with("\\comet.exe") {
+    } else if value.contains("/comet.app/")
+        || value.contains("/perplexity comet.app/")
+        || value.ends_with("\\comet.exe")
+    {
         "Comet"
     } else {
         return None;
@@ -579,17 +670,53 @@ fn candidates() -> Vec<(String, PathBuf)> {
                     "Google Chrome Canary",
                     "Google/Chrome SxS/Application/chrome.exe",
                 ),
+                (
+                    "Google Chrome Beta",
+                    "Google/Chrome Beta/Application/chrome.exe",
+                ),
                 ("Microsoft Edge", "Microsoft/Edge/Application/msedge.exe"),
                 (
                     "Microsoft Edge Beta",
                     "Microsoft/Edge Beta/Application/msedge.exe",
                 ),
+                (
+                    "Microsoft Edge Dev",
+                    "Microsoft/Edge Dev/Application/msedge.exe",
+                ),
                 ("Brave", "BraveSoftware/Brave-Browser/Application/brave.exe"),
+                (
+                    "Brave Beta",
+                    "BraveSoftware/Brave-Browser-Beta/Application/brave.exe",
+                ),
+                (
+                    "Brave Nightly",
+                    "BraveSoftware/Brave-Browser-Nightly/Application/brave.exe",
+                ),
                 ("Chromium", "Chromium/Application/chrome.exe"),
                 ("Vivaldi", "Vivaldi/Application/vivaldi.exe"),
                 ("Opera", "Programs/Opera/opera.exe"),
+                ("Opera", "Opera/opera.exe"),
                 ("Opera GX", "Programs/Opera GX/opera.exe"),
+                ("Opera GX", "Opera GX/opera.exe"),
+                ("Opera Air", "Programs/Opera Air/opera.exe"),
+                (
+                    "Yandex Browser",
+                    "Yandex/YandexBrowser/Application/browser.exe",
+                ),
+                ("Naver Whale", "Naver/Naver Whale/Application/whale.exe"),
+                ("Cent Browser", "CentBrowser/Application/chrome.exe"),
+                (
+                    "360 极速浏览器 X",
+                    "360ChromeX/Chrome/Application/360ChromeX.exe",
+                ),
+                (
+                    "360 极速浏览器",
+                    "360Chrome/Chrome/Application/360chrome.exe",
+                ),
+                ("QQ 浏览器", "Tencent/QQBrowser/QQBrowser.exe"),
+                ("夸克浏览器", "Quark/quark.exe"),
                 ("Thorium", "Thorium/Application/thorium.exe"),
+                ("Supermium", "Supermium/Application/chrome.exe"),
             ] {
                 result.push((name.to_string(), PathBuf::from(&root).join(relative)));
             }
@@ -628,11 +755,21 @@ fn candidates() -> Vec<(String, PathBuf)> {
             ("Ungoogled Chromium", "ungoogled-chromium"),
             ("Brave", "brave-browser"),
             ("Brave", "brave-browser-stable"),
+            ("Brave Beta", "brave-browser-beta"),
+            ("Brave Nightly", "brave-browser-nightly"),
             ("Vivaldi", "vivaldi"),
             ("Vivaldi", "vivaldi-stable"),
+            ("Vivaldi Snapshot", "vivaldi-snapshot"),
             ("Opera", "opera"),
+            ("Opera GX", "opera-gx"),
+            ("Yandex Browser", "yandex-browser"),
+            ("Yandex Browser", "yandex-browser-stable"),
+            ("Naver Whale", "naver-whale"),
+            ("Naver Whale", "naver-whale-stable"),
             ("Thorium", "thorium-browser"),
             ("Helium", "helium-browser"),
+            ("Cromite", "cromite"),
+            ("Supermium", "supermium"),
         ] {
             for root in &path_roots {
                 result.push((name.to_string(), root.join(bin)));
@@ -1034,5 +1171,98 @@ Categories=Development;IDE;
         assert!(names.contains(&"Dia"));
         assert!(names.contains(&"Custom Browser"));
         assert!(!names.contains(&"DesktopPlayer"));
+    }
+
+    #[test]
+    fn nested_version_and_many_sibling_files_still_detect_chromium_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let app_dir = root.path().join("360ChromeX/Chrome/Application");
+        fs::create_dir_all(&app_dir).unwrap();
+        let exe = app_dir.join("360ChromeX.exe");
+        fs::write(&exe, b"bin").unwrap();
+        // 模拟大量同级 DLL 文件，确保子目录扫描不会被文件数截断。
+        for i in 0..20 {
+            fs::write(app_dir.join(format!("a_{i:02}.dll")), b"dll").unwrap();
+        }
+        let nested = app_dir.join("Core/22.3.1000.0");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("chrome_100_percent.pak"), b"pak").unwrap();
+        assert_eq!(
+            detect_engine_near_executable(&exe),
+            DetectedEngine::Chromium
+        );
+        assert_eq!(browser_name(&exe).as_deref(), Some("360 极速浏览器 X"));
+    }
+
+    #[test]
+    fn broad_chromium_browser_names_and_custom_shells_classify_accurately() {
+        assert_eq!(
+            browser_name(Path::new(
+                "/Applications/Opera Air.app/Contents/MacOS/Opera Air"
+            ))
+            .as_deref(),
+            Some("Opera Air")
+        );
+        assert_eq!(
+            browser_name(Path::new(
+                "/Applications/ChatGPT Atlas.app/Contents/MacOS/ChatGPT Atlas"
+            ))
+            .as_deref(),
+            Some("ChatGPT Atlas")
+        );
+        assert_eq!(
+            browser_name(Path::new(
+                "/Applications/QQBrowser.app/Contents/MacOS/QQBrowser"
+            ))
+            .as_deref(),
+            Some("QQ 浏览器")
+        );
+        assert_eq!(
+            browser_name(Path::new("/Applications/Quark.app/Contents/MacOS/Quark")).as_deref(),
+            Some("夸克浏览器")
+        );
+        assert_eq!(
+            browser_name(Path::new("/Applications/Yandex.app/Contents/MacOS/Yandex")).as_deref(),
+            Some("Yandex Browser")
+        );
+        assert_eq!(
+            browser_name(Path::new("/Applications/Whale.app/Contents/MacOS/Whale")).as_deref(),
+            Some("Naver Whale")
+        );
+        assert!(is_custom_shell_browser(
+            Path::new("/Applications/ChatGPT Atlas.app/Contents/MacOS/ChatGPT Atlas"),
+            "ChatGPT Atlas"
+        ));
+        assert!(!is_custom_shell_browser(
+            Path::new("/Applications/Opera Air.app/Contents/MacOS/Opera Air"),
+            "Opera Air"
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_bundle_scanner_handles_uppercase_http_scheme_and_contents_resources_pak() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Quark.app");
+        let bin = app.join("Contents/MacOS/Quark");
+        let res = app.join("Contents/Resources");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(&res).unwrap();
+        fs::create_dir_all(app.join("Contents/Frameworks")).unwrap();
+        fs::write(res.join("chrome_100_percent.pak"), b"pak").unwrap();
+        fs::write(&bin, b"bin").unwrap();
+        make_executable(&bin);
+        fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>Quark</string>
+  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>HTTPS</string></array></dict></array>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let found = scan_macos_bundles(&[root.path().to_path_buf()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "夸克浏览器");
     }
 }

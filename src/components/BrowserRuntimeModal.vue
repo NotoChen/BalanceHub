@@ -36,6 +36,16 @@ const managedOptionVisible = computed(() =>
   || Boolean(state.value?.browser?.managed)
   || state.value?.phase === "failed",
 );
+const fallbackBrowser = computed(() =>
+  state.value?.phase === "failed" && selected.value.mode === "system"
+    ? browsers.value.find((item) => item.path !== selectedPath.value) ?? null
+    : null,
+);
+function switchAndApply(next: BrowserSelection) {
+  touched.value = true;
+  selected.value = next;
+  apply();
+}
 const choice = computed({
   get: () => selected.value.mode === "managed" ? "managed" : selected.value.path,
   set: (value: string) => { touched.value = true; selected.value = value === "managed" ? { mode: "managed" } : { mode: "system", path: value }; },
@@ -180,10 +190,22 @@ function remove() {
       <div v-else-if="state?.canInstall" class="browser-component-operation">
         <p v-if="downloadBytes > 0" class="browser-component-note">{{ downloadSummary }}</p>
         <p v-else class="browser-component-note">使用现有辅助组件，以独立临时环境验证浏览器启动。</p>
-        <a-button type="primary" :disabled="busy || picking" @click="apply">
-          <template #icon><Download v-if="needsInstall" :size="15" /><Play v-else :size="15" /></template>
-          {{ primaryLabel }}
-        </a-button>
+        <div class="browser-component-operation-actions">
+          <a-button type="primary" :disabled="busy || picking" @click="apply">
+            <template #icon><Download v-if="needsInstall" :size="15" /><Play v-else :size="15" /></template>
+            {{ primaryLabel }}
+          </a-button>
+          <a-button
+            v-if="fallbackBrowser"
+            :disabled="busy || picking"
+            @click="switchAndApply({ mode: 'system', path: fallbackBrowser.path })"
+          >改用 {{ fallbackBrowser.name }} 重试</a-button>
+          <a-button
+            v-else-if="state?.phase === 'failed' && selected.mode === 'system'"
+            :disabled="busy || picking"
+            @click="switchAndApply({ mode: 'managed' })"
+          >改用独立 Chromium</a-button>
+        </div>
       </div>
       <a-alert v-if="pickerError || runtime.error.value" type="error">{{ pickerError || runtime.error.value }}</a-alert>
       <div class="browser-component-footer">
@@ -194,8 +216,8 @@ function remove() {
       <ContextDetails label="下载内容与使用说明">
         <p>默认优先复用本机已安装的 Chromium 内核浏览器，仅下载轻量辅助组件（Node.js 与 Playwright）；仅在本机无可用 Chromium 或启动验证失败时，才推荐下载独立 Chromium。</p>
         <p>各账号使用独立登录环境；通过「登录账号管理」登录一次 GitHub / Linux DO 后，多个中转站可自动复用。若已在常用浏览器（含 Dia / Arc / Zen / Safari 等）登录，也可在编辑中转站时直接「从 cURL 导入」复用当前会话，无需重复认证。</p>
-        <p>自动按 Chromium 内核特征发现本机浏览器（覆盖 Chrome、Edge、Brave、Vivaldi、Opera、Thorium、Helium 以及 Dia / Arc 等），不局限于固定名称，非默认位置也可手动指定。</p>
-        <p>Dia / Arc 等深度定制外壳浏览器会自动识别并在启用时做独立启动验证；若外壳限制无头或调试管道导致验证失败，可一键换用其他 Chromium 浏览器或独立 Chromium。Zen / Firefox（Gecko 内核）与 Safari（WebKit 内核）无法直接复用。</p>
+        <p>自动按 Chromium 内核特征发现本机浏览器（覆盖 Chrome、Edge、Brave、Vivaldi、Opera / GX / Air、Yandex、Naver Whale、Cent、QQ 浏览器、夸克、360 极速、Thorium、Helium、Cromite、Supermium 以及 Dia / Arc / Comet / ChatGPT Atlas 等），不局限于固定名称，非默认位置也可手动指定。</p>
+        <p>Dia / Arc / Comet / ChatGPT Atlas 等深度定制外壳浏览器会自动识别并在启用时做独立启动验证；若外壳限制无头或调试管道导致验证失败，可一键换用其他 Chromium 浏览器或独立 Chromium。Zen / Firefox（Gecko 内核）与 Safari（WebKit 内核）无法直接复用。</p>
         <p>Linux 需要 Chromium 系统依赖，无桌面环境时以无头模式运行；Windows ARM64 的独立浏览器依赖系统的 x64 兼容支持。</p>
         <p>安装和切换均通过启动验证后生效，失败或取消保留原有选择。验证码要求人工操作时由你完成，App 会显示验证错误原因。</p>
       </ContextDetails>
@@ -220,5 +242,6 @@ function remove() {
 .browser-component-note { color: var(--color-text-3); font-size: 12px; }
 .browser-component-operation { display: grid; justify-items: start; gap: 12px; }
 .browser-component-operation > :deep(.arco-progress) { width: 100%; }
+.browser-component-operation-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .browser-component-footer { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>
