@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Compass,
   Plus,
+  Sparkles,
   Trash2,
 } from "@lucide/vue";
 import type {
@@ -25,12 +26,14 @@ const props = defineProps<{
   draft: GatewayConfig;
   providers: Provider[];
   saving: boolean;
+  recommending: boolean;
   previewLoading: boolean;
   routePreview: GatewayRoutePreview | null;
 }>();
 
 const emit = defineEmits<{
   save: [];
+  recommendGroups: [];
   previewRoute: [model: string, protocol: "anthropicMessages" | "openaiChat"];
 }>();
 
@@ -55,6 +58,8 @@ function addRoutingGroup() {
       apiKeyLocalId: null,
       modelOverride: null,
       upstreamProtocol: "passthrough",
+      weight: 1,
+      maxConcurrency: 0,
       enabled: true,
     })),
   });
@@ -83,6 +88,8 @@ function addMemberToGroup(group: GatewayRoutingGroup, providerId: string) {
     apiKeyLocalId: null,
     modelOverride: null,
     upstreamProtocol: "passthrough",
+    weight: 1,
+    maxConcurrency: 0,
     enabled: true,
   });
 }
@@ -126,10 +133,16 @@ function removeModelAlias(index: number) {
     <div class="gateway-card">
       <div class="gateway-card-head">
         <h4>路由组与候选池</h4>
-        <a-button size="mini" type="outline" @click="addRoutingGroup">
-          <template #icon><Plus :size="12" /></template>
-          新建路由组
-        </a-button>
+        <div class="gateway-inline-actions">
+          <a-button size="mini" type="outline" :loading="recommending" @click="emit('recommendGroups')">
+            <template #icon><Sparkles :size="12" /></template>
+            智能推荐路由组
+          </a-button>
+          <a-button size="mini" type="outline" @click="addRoutingGroup">
+            <template #icon><Plus :size="12" /></template>
+            新建路由组
+          </a-button>
+        </div>
       </div>
 
       <p v-if="draft.routingGroups.length === 0" class="gateway-muted-note">
@@ -184,10 +197,34 @@ function removeModelAlias(index: number) {
             <a-input
               :model-value="member.modelOverride ?? ''"
               size="mini"
-              placeholder="可选：覆写模型名"
-              style="max-width: 130px"
+              placeholder="覆写模型"
+              style="max-width: 108px"
               @update:model-value="member.modelOverride = String($event).trim() || null"
             />
+            <label class="gateway-mini-num" title="轮询策略下的流量权重（1-100）">
+              <span>权</span>
+              <a-input-number
+                :model-value="member.weight ?? 1"
+                size="mini"
+                :min="1"
+                :max="100"
+                hide-button
+                style="width: 42px"
+                @update:model-value="member.weight = Number($event) || 1"
+              />
+            </label>
+            <label class="gateway-mini-num" title="单节点最大并发请求数（0 表示不限）">
+              <span>并发</span>
+              <a-input-number
+                :model-value="member.maxConcurrency ?? 0"
+                size="mini"
+                :min="0"
+                :max="256"
+                hide-button
+                style="width: 42px"
+                @update:model-value="member.maxConcurrency = Math.max(0, Number($event) || 0)"
+              />
+            </label>
             <div class="gateway-member-ops">
               <button type="button" :disabled="mIdx === 0" title="上移" @click="moveMember(group, mIdx, -1)">
                 <ArrowUp :size="12" />
@@ -285,6 +322,10 @@ function removeModelAlias(index: number) {
             <span class="gateway-member-rank">{{ idx + 1 }}</span>
             <strong>{{ cand.providerName }}</strong>
             <code class="gateway-preview-model">{{ cand.targetModel }}</code>
+            <span v-if="(cand.weight ?? 1) > 1" class="gateway-tag is-meta">权重 {{ cand.weight }}</span>
+            <span v-if="(cand.maxConcurrency ?? 0) > 0" class="gateway-tag is-meta">
+              并发 {{ cand.activeInFlight ?? 0 }}/{{ cand.maxConcurrency }}
+            </span>
             <span v-if="cand.willTranslate" class="gateway-tag is-translate">跨协议互转</span>
             <span v-if="cand.cooledRemainingSecs != null" class="gateway-tag is-warn">
               冷却 {{ cand.cooledRemainingSecs }}s
@@ -326,6 +367,10 @@ function removeModelAlias(index: number) {
         <a-switch v-model="draft.failover.skipZeroBalance" size="small" />
         <span>自动跳过已确认余额为 0 的中转站</span>
       </label>
+      <label class="gateway-switch-row">
+        <a-switch v-model="draft.failover.notifyOnFailover" size="small" />
+        <span>节点限流冷却或全链路失败时通过全局通知渠道发送节流告警</span>
+      </label>
       <p class="gateway-muted-note">
         粘性会话可让 Claude Code / Codex 同一对话的多轮请求优先留在同一健康节点，大幅提升 Prompt Cache 命中率；节点一旦限流或故障将自动解除粘性并无缝切换。
       </p>
@@ -366,6 +411,26 @@ function removeModelAlias(index: number) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.gateway-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gateway-mini-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.gateway-tag.is-meta {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
 }
 
 .gateway-form-grid {

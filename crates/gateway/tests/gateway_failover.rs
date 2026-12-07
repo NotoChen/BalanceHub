@@ -211,6 +211,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
                     model_override: None,
                     upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
+                    ..GatewayMember::default()
                 },
                 GatewayMember {
                     provider_id: "p-zero".to_string(),
@@ -218,6 +219,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
                     model_override: None,
                     upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
+                    ..GatewayMember::default()
                 },
                 GatewayMember {
                     provider_id: "p-ok".to_string(),
@@ -225,6 +227,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
                     model_override: None,
                     upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
+                    ..GatewayMember::default()
                 },
             ],
         }],
@@ -401,6 +404,7 @@ async fn gateway_translates_anthropic_messages_to_openai_chat_streaming_and_non_
                 model_override: Some("deepseek-reasoner".to_string()),
                 upstream_protocol: GatewayUpstreamProtocol::OpenAiChat,
                 enabled: true,
+                ..GatewayMember::default()
             }],
         }],
         model_aliases: Vec::new(),
@@ -550,6 +554,7 @@ async fn gateway_translates_openai_chat_to_anthropic_messages_and_previews_route
                 model_override: None,
                 upstream_protocol: GatewayUpstreamProtocol::AnthropicMessages,
                 enabled: true,
+                ..GatewayMember::default()
             }],
         }],
         model_aliases: vec![balancehub_core::models::GatewayModelAlias {
@@ -700,6 +705,7 @@ async fn gateway_sticky_session_count_tokens_and_analytics_persistence() {
                     model_override: None,
                     upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
+                    ..GatewayMember::default()
                 },
                 GatewayMember {
                     provider_id: "node-b".to_string(),
@@ -707,6 +713,7 @@ async fn gateway_sticky_session_count_tokens_and_analytics_persistence() {
                     model_override: None,
                     upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
+                    ..GatewayMember::default()
                 },
             ],
         }],
@@ -808,6 +815,206 @@ async fn gateway_sticky_session_count_tokens_and_analytics_persistence() {
         assert_eq!(reloaded.counters().total, 0);
         assert!(!temp_jsonl.exists());
     }
+
+    manager.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_weighted_rr_concurrency_limit_and_recommendations() {
+    use tokio::sync::Notify;
+
+    let release_slow = Arc::new(Notify::new());
+    let release_slow_handler = Arc::clone(&release_slow);
+    let entered_slow = Arc::new(Notify::new());
+    let entered_slow_handler = Arc::clone(&entered_slow);
+
+    let upstream_a = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let release = Arc::clone(&release_slow_handler);
+            let entered = Arc::clone(&entered_slow_handler);
+            async move {
+                if body["messages"][0]["content"] == "hold-slot" {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                Json(json!({
+                    "id": "cmpl_a",
+                    "object": "chat.completion",
+                    "model": "gpt-4o",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "from-a"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                }))
+            }
+        }),
+    ))
+    .await;
+
+    let upstream_b = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "id": "cmpl_b",
+                "object": "chat.completion",
+                "model": "gpt-4o",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "from-b"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+            }))
+        }),
+    ))
+    .await;
+
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut provider_a = make_provider("node-a", "节点A", &upstream_a, "sk-a", 60.0);
+    provider_a.capabilities.available_models =
+        vec!["claude-sonnet-4-5".to_string(), "gpt-4o".to_string()];
+    let mut provider_b = make_provider("node-b", "节点B", &upstream_b, "sk-b", 12.0);
+    provider_b.capabilities.available_models = vec!["gpt-4o".to_string()];
+
+    let data = AppData {
+        providers: vec![provider_a, provider_b],
+        settings: balancehub_core::models::AppSettings {
+            gateway: GatewayConfig {
+                enabled: true,
+                bind_host: "127.0.0.1".to_string(),
+                port: gw_port,
+                api_key: "bh-gw-weight".to_string(),
+                default_group_id: Some("weighted".to_string()),
+                routing_groups: vec![GatewayRoutingGroup {
+                    id: "weighted".to_string(),
+                    name: "加权限流组".to_string(),
+                    enabled: true,
+                    strategy: GatewayRoutingStrategy::RoundRobin,
+                    model_patterns: vec!["gpt-*".to_string()],
+                    members: vec![
+                        GatewayMember {
+                            provider_id: "node-a".to_string(),
+                            api_key_local_id: None,
+                            model_override: None,
+                            upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+                            weight: 3,
+                            max_concurrency: 1,
+                            enabled: true,
+                        },
+                        GatewayMember {
+                            provider_id: "node-b".to_string(),
+                            api_key_local_id: None,
+                            model_override: None,
+                            upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+                            weight: 1,
+                            max_concurrency: 4,
+                            enabled: true,
+                        },
+                    ],
+                }],
+                model_aliases: Vec::new(),
+                failover: GatewayFailoverPolicy {
+                    sticky_session_ttl_secs: 0,
+                    notify_on_failover: false,
+                    ..GatewayFailoverPolicy::default()
+                },
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 验证加权轮询（weight 3:1 -> 4 次请求精确命中 3 次 node-a、1 次 node-b）
+    let mut hits_a = 0usize;
+    let mut hits_b = 0usize;
+    for idx in 0..4 {
+        let resp = client
+            .post(format!("{}/v1/chat/completions", status.base_url))
+            .header("authorization", "Bearer bh-gw-weight")
+            .json(&json!({
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": format!("req-{idx}")}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let hit = resp
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        if hit == "node-a" {
+            hits_a += 1;
+        } else if hit == "node-b" {
+            hits_b += 1;
+        }
+    }
+    assert_eq!((hits_a, hits_b), (3, 1));
+
+    // 2. 验证单节点并发限流：node-a (max_concurrency=1) 被慢请求占用时，并发请求自动溢出至 node-b
+    let base_url = status.base_url.clone();
+    let slow_client = client.clone();
+    let slow_task = tokio::spawn(async move {
+        let resp = slow_client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .header("authorization", "Bearer bh-gw-weight")
+            .json(&json!({
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "hold-slot"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    });
+
+    entered_slow.notified().await;
+    assert_eq!(manager.status().in_flight_requests, 1);
+
+    let overflow_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-weight")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "concurrent-overflow"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overflow_resp.status(), StatusCode::OK);
+    assert_eq!(
+        overflow_resp
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-b")
+    );
+
+    release_slow.notify_one();
+    slow_task.await.unwrap();
+    assert_eq!(manager.status().in_flight_requests, 0);
+
+    // 3. 验证智能推荐路由组生成（Claude 池 + OpenAI 池 + 全局兜底池，且按余额赋予权重）
+    let recommended = manager.recommend_groups();
+    assert_eq!(recommended.len(), 3);
+    assert_eq!(recommended[0].id, "rec-claude");
+    assert_eq!(recommended[0].members.len(), 1);
+    assert_eq!(recommended[0].members[0].weight, 3);
+    assert_eq!(recommended[1].id, "rec-openai");
+    assert_eq!(recommended[1].members.len(), 2);
+    assert_eq!(recommended[2].id, "rec-all");
 
     manager.stop().await;
 }

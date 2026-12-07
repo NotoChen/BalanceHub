@@ -1,7 +1,7 @@
 use crate::{
     models::{
         GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord,
-        GatewayRoutePreview, GatewayStatus,
+        GatewayRoutePreview, GatewayRoutingGroup, GatewayStatus,
     },
     state::AppState,
 };
@@ -83,4 +83,11 @@ pub(crate) async fn probe_gateway_health(
     state: State<'_, AppState>,
 ) -> Result<GatewayHealthProbeResult, String> {
     balancehub_gateway::api::probe_health(&state.gateway).await
+}
+
+#[tauri::command]
+pub(crate) fn recommend_gateway_groups(
+    state: State<'_, AppState>,
+) -> Result<Vec<GatewayRoutingGroup>, String> {
+    balancehub_gateway::api::recommend_groups(&state.gateway)
 }

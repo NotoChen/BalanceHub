@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onMounted, ref, watch, type CSSProperti
 import { Message } from "@arco-design/web-vue";
 import { getGatewayStatus, isGatewayAvailable, startGateway } from "../api/gateway";
 import type { GatewayStatus } from "../stores/provider-types";
+import { useGatewayStore } from "../stores/gateway";
 import { useSettingsStore } from "../stores/settings";
 import { createVirtualGatewayProvider } from "../utils/gatewayProvider";
 import OAuthWorkspace from "./oauth/OAuthWorkspace.vue";
@@ -79,6 +80,7 @@ const props = defineProps<{
 }>();
 
 const oauth = useOAuthAccountStore();
+const gatewayStore = useGatewayStore();
 const settingsStore = useSettingsStore();
 const searchQuery = ref("");
 const agentWorkspace = useAgentWorkspaceStore();
@@ -100,13 +102,24 @@ const commandPaletteVisible = ref(false);
 const commandPaletteOpened = useFirstOpenLatch(() => commandPaletteVisible.value);
 const actionInboxVisible = ref(false);
 const actionInboxOpened = useFirstOpenLatch(() => actionInboxVisible.value);
-const gatewayVisible = ref(false);
+const gatewayVisible = computed({
+  get: () => gatewayStore.drawerVisible,
+  set: (value: boolean) => {
+    if (value) gatewayStore.openDrawer();
+    else gatewayStore.closeDrawer();
+  },
+});
 const gatewayOpened = useFirstOpenLatch(() => gatewayVisible.value);
-const gatewayStatus = ref<GatewayStatus | null>(null);
+const gatewayStatus = computed({
+  get: () => gatewayStore.status,
+  set: (value: GatewayStatus | null) => {
+    gatewayStore.setStatus(value);
+  },
+});
 onMounted(() => {
   if (!isGatewayAvailable()) return;
   void getGatewayStatus()
-    .then((value) => { gatewayStatus.value = value; })
+    .then((value) => { gatewayStore.setStatus(value); })
     .catch(() => {});
 });
 const inboxErrorCount = computed(() =>

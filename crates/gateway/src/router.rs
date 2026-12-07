@@ -4,7 +4,7 @@ use balancehub_core::models::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::telemetry::CooldownStore;
+use crate::telemetry::{ConcurrencyTracker, CooldownStore};
 
 #[derive(Debug, Clone)]
 pub struct RoutedCandidate {
@@ -12,6 +12,9 @@ pub struct RoutedCandidate {
     pub api_key_local_id: Option<String>,
     pub target_model: String,
     pub upstream_protocol: GatewayUpstreamProtocol,
+    pub weight: u16,
+    pub max_concurrency: u16,
+    pub active_in_flight: usize,
     pub cooled_remaining_ms: Option<i64>,
 }
 
@@ -173,6 +176,8 @@ struct RawCandidateMember {
     api_key_local_id: Option<String>,
     target_model: String,
     upstream_protocol: GatewayUpstreamProtocol,
+    weight: u16,
+    max_concurrency: u16,
 }
 
 struct MatchedPool {
@@ -187,16 +192,25 @@ pub fn preview_candidates(
     data: &AppData,
     requested_model: &str,
     cooldowns: &CooldownStore,
+    concurrency: Option<&ConcurrencyTracker>,
 ) -> RoutingPlan {
     let dummy_rr = AtomicU64::new(0);
-    select_candidates(data, requested_model, cooldowns, &dummy_rr, None)
+    select_candidates(
+        data,
+        requested_model,
+        cooldowns,
+        concurrency,
+        &dummy_rr,
+        None,
+    )
 }
 
-/// 根据当前中转站池、路由组策略、余额、冷却表与粘性会话偏好计算有序候选链路。
+/// 根据当前中转站池、路由组策略、余额、冷却表、在途并发与粘性会话偏好计算有序候选链路。
 pub fn select_candidates(
     data: &AppData,
     requested_model: &str,
     cooldowns: &CooldownStore,
+    concurrency: Option<&ConcurrencyTracker>,
     rr_counter: &AtomicU64,
     sticky_provider_id: Option<&str>,
 ) -> RoutingPlan {
@@ -235,6 +249,8 @@ pub fn select_candidates(
                     api_key_local_id: member.api_key_local_id.clone(),
                     target_model,
                     upstream_protocol: member.upstream_protocol,
+                    weight: member.weight.clamp(1, 100),
+                    max_concurrency: member.max_concurrency,
                 })
             })
             .collect();
@@ -261,6 +277,8 @@ pub fn select_candidates(
                 api_key_local_id: None,
                 target_model: resolved_model.clone(),
                 upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+                weight: 1,
+                max_concurrency: 0,
             })
             .collect();
         MatchedPool {
@@ -272,19 +290,30 @@ pub fn select_candidates(
     };
 
     let mut active: Vec<RoutedCandidate> = Vec::new();
+    let mut saturated: Vec<RoutedCandidate> = Vec::new();
     let mut cooled: Vec<RoutedCandidate> = Vec::new();
 
     for member in pool.members {
         let cooled_remaining_ms = cooldowns.remaining_ms(&member.provider.identity.id);
+        let active_in_flight = concurrency
+            .map(|tracker| tracker.active_for(&member.provider.identity.id))
+            .unwrap_or(0);
         let candidate = RoutedCandidate {
             provider: member.provider,
             api_key_local_id: member.api_key_local_id,
             target_model: member.target_model,
             upstream_protocol: member.upstream_protocol,
+            weight: member.weight,
+            max_concurrency: member.max_concurrency,
+            active_in_flight,
             cooled_remaining_ms,
         };
         if cooled_remaining_ms.is_some() {
             cooled.push(candidate);
+        } else if candidate.max_concurrency > 0
+            && candidate.active_in_flight >= candidate.max_concurrency as usize
+        {
+            saturated.push(candidate);
         } else {
             active.push(candidate);
         }
@@ -312,14 +341,27 @@ pub fn select_candidates(
         }
         GatewayRoutingStrategy::RoundRobin => {
             if active.len() > 1 {
-                let offset = (rr_counter.fetch_add(1, Ordering::Relaxed) as usize) % active.len();
-                active.rotate_left(offset);
+                // 加权轮询：按成员 weight 累加环决定首命中节点，再保留其余节点作为有序故障转移链。
+                let total_weight: usize = active.iter().map(|c| c.weight.max(1) as usize).sum();
+                if total_weight > 0 {
+                    let slot = (rr_counter.fetch_add(1, Ordering::Relaxed) as usize) % total_weight;
+                    let mut acc = 0usize;
+                    let mut pick_idx = 0usize;
+                    for (idx, item) in active.iter().enumerate() {
+                        acc += item.weight.max(1) as usize;
+                        if slot < acc {
+                            pick_idx = idx;
+                            break;
+                        }
+                    }
+                    active.rotate_left(pick_idx);
+                }
             }
         }
     }
 
-    // 若命中粘性会话且目标节点仍处于健康活跃池，将其置顶以最大化 Prompt Cache 命中率；
-    // 若节点已进入冷却或余额耗尽，则自然按策略回退并在成功后重新绑定新节点。
+    // 若命中粘性会话且目标节点仍处于健康未满载活跃池，将其置顶以最大化 Prompt Cache 命中率；
+    // 若节点已进入冷却、并发满载或余额耗尽，则自然按策略回退并在成功后重新绑定新节点。
     let mut sticky_hit = false;
     if let Some(pinned_id) = sticky_provider_id.filter(|id| !id.is_empty()) {
         if let Some(pos) = active
@@ -334,6 +376,8 @@ pub fn select_candidates(
         }
     }
 
+    // 并发已满载的节点排在健康活跃节点之后、冷却节点之前。
+    active.extend(saturated);
     // 冷却中的节点按剩余冷却时间升序附在末尾作为最后兜底，避免全员冷却时彻底无路可走。
     cooled.sort_by_key(|item| item.cooled_remaining_ms.unwrap_or(i64::MAX));
     active.extend(cooled);
@@ -347,6 +391,115 @@ pub fn select_candidates(
         sticky_hit,
         candidates: active,
     }
+}
+
+/// 根据当前中转站池的模型目录、健康度与余额自动生成推荐路由组，辅助用户零门槛配置多节点容灾。
+pub fn recommend_routing_groups(data: &AppData) -> Vec<GatewayRoutingGroup> {
+    let eligible: Vec<&Provider> = data
+        .providers
+        .iter()
+        .filter(|provider| {
+            provider.runtime.enabled
+                && !provider.identity.base_url.trim().is_empty()
+                && provider_has_usable_credential(provider, None)
+                && !provider_is_zero_balance(provider)
+        })
+        .collect();
+
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+
+    let make_member = |provider: &Provider| -> GatewayMember {
+        let weight = if provider.quota.unlimited
+            || (provider.quota.known && provider.quota.available >= 50.0)
+        {
+            3
+        } else if provider.quota.known && provider.quota.available >= 10.0 {
+            2
+        } else {
+            1
+        };
+        GatewayMember {
+            provider_id: provider.identity.id.clone(),
+            api_key_local_id: None,
+            model_override: None,
+            upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+            weight,
+            max_concurrency: 0,
+            enabled: true,
+        }
+    };
+
+    let mut groups: Vec<GatewayRoutingGroup> = Vec::new();
+
+    let mut claude_providers: Vec<&Provider> = eligible
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.capabilities
+                .available_models
+                .iter()
+                .any(|m| m.to_ascii_lowercase().contains("claude"))
+        })
+        .collect();
+    if !claude_providers.is_empty() {
+        claude_providers
+            .sort_by_key(|p| std::cmp::Reverse(provider_health_score(p, "claude-sonnet-4-5")));
+        groups.push(GatewayRoutingGroup {
+            id: "rec-claude".to_string(),
+            name: "Claude 主力池（推荐）".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::HealthFirst,
+            model_patterns: vec!["claude-*".to_string()],
+            members: claude_providers.into_iter().map(make_member).collect(),
+        });
+    }
+
+    let mut openai_providers: Vec<&Provider> = eligible
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.capabilities.available_models.iter().any(|m| {
+                let lower = m.to_ascii_lowercase();
+                lower.starts_with("gpt-")
+                    || lower.starts_with("o1")
+                    || lower.starts_with("o3")
+                    || lower.starts_with("o4")
+                    || lower.contains("codex")
+            })
+        })
+        .collect();
+    if !openai_providers.is_empty() {
+        openai_providers.sort_by_key(|p| std::cmp::Reverse(provider_health_score(p, "gpt-5")));
+        groups.push(GatewayRoutingGroup {
+            id: "rec-openai".to_string(),
+            name: "OpenAI / Codex 池（推荐）".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::HealthFirst,
+            model_patterns: vec![
+                "gpt-*".to_string(),
+                "o1*".to_string(),
+                "o3*".to_string(),
+                "o4*".to_string(),
+                "*codex*".to_string(),
+            ],
+            members: openai_providers.into_iter().map(make_member).collect(),
+        });
+    }
+
+    let mut fallback_providers = eligible;
+    fallback_providers.sort_by_key(|p| std::cmp::Reverse(provider_health_score(p, "")));
+    groups.push(GatewayRoutingGroup {
+        id: "rec-all".to_string(),
+        name: "全模型性价比兜底池（推荐）".to_string(),
+        enabled: true,
+        strategy: GatewayRoutingStrategy::Cheapest,
+        model_patterns: vec!["*".to_string()],
+        members: fallback_providers.into_iter().map(make_member).collect(),
+    });
+
+    groups
 }
 
 #[cfg(test)]

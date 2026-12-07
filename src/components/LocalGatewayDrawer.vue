@@ -17,6 +17,7 @@ import type {
   GatewayStatus,
   Provider,
 } from "../stores/provider-types";
+import { useGatewayStore } from "../stores/gateway";
 import { useSettingsStore } from "../stores/settings";
 import {
   clearGatewayCooldowns,
@@ -27,6 +28,7 @@ import {
   listGatewayLogs,
   previewGatewayRoute,
   probeGatewayHealth,
+  recommendGatewayGroups,
   regenerateGatewayApiKey,
   saveGatewayConfig,
   startGateway,
@@ -51,6 +53,7 @@ const emit = defineEmits<{
   launchCli: [cliKind: AgentCliKind, status: GatewayStatus];
 }>();
 
+const gatewayStore = useGatewayStore();
 const settingsStore = useSettingsStore();
 const activeTab = ref<"overview" | "routing" | "analytics" | "logs">("overview");
 const status = ref<GatewayStatus | null>(null);
@@ -60,6 +63,7 @@ const analyticsWindowHours = ref<number | null>(24);
 const analyticsLoading = ref(false);
 const busy = ref(false);
 const saving = ref(false);
+const recommending = ref(false);
 const launchingCli = ref(false);
 const revealKey = ref(false);
 const errorMessage = ref("");
@@ -280,6 +284,25 @@ async function runRoutePreview(model: string, protocol: "anthropicMessages" | "o
   }
 }
 
+async function runRecommendGroups() {
+  if (recommending.value) return;
+  recommending.value = true;
+  try {
+    const groups = await withTimeout(recommendGatewayGroups(), 8_000, "生成智能推荐路由组超时");
+    if (groups.length === 0) {
+      Message.warning("当前没有具备可用 API Key 与余额的中转站，无法生成推荐");
+      return;
+    }
+    draft.value.routingGroups = groups;
+    draft.value.defaultGroupId = groups[groups.length - 1]?.id ?? null;
+    Message.success(`已生成 ${groups.length} 个推荐路由组草稿，确认后点击「保存配置并热更新」生效`);
+  } catch (err) {
+    Message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    recommending.value = false;
+  }
+}
+
 async function copy(text: string, label: string) {
   try {
     await copyText(text);
@@ -338,6 +361,7 @@ watch(
   () => props.visible,
   (open) => {
     if (open) {
+      activeTab.value = gatewayStore.drawerInitialTab;
       draft.value = cloneGatewayConfig(settingsStore.settings.gateway);
       void refreshAll();
       void attachListener();
@@ -448,9 +472,11 @@ onBeforeUnmount(() => {
         :draft="draft"
         :providers="providers"
         :saving="saving"
+        :recommending="recommending"
         :preview-loading="previewLoading"
         :route-preview="routePreview"
         @save="saveConfig"
+        @recommend-groups="runRecommendGroups"
         @preview-route="runRoutePreview"
       />
 
@@ -469,6 +495,7 @@ onBeforeUnmount(() => {
         :busy="busy"
         @refresh="refreshAll"
         @clear-logs="handleClearLogs"
+        @copy="copy"
       />
     </div>
   </a-drawer>

@@ -2155,6 +2155,7 @@ export interface GatewayFailoverPolicy {
   readTimeoutSecs: number;
   skipZeroBalance: boolean;
   stickySessionTtlSecs?: number;
+  notifyOnFailover?: boolean;
 }
 
 export type GatewayUpstreamProtocol =
@@ -2167,6 +2168,8 @@ export interface GatewayMember {
   apiKeyLocalId?: string | null;
   modelOverride?: string | null;
   upstreamProtocol?: GatewayUpstreamProtocol;
+  weight?: number;
+  maxConcurrency?: number;
   enabled: boolean;
 }
 
@@ -2221,6 +2224,7 @@ export interface GatewayStatus {
   totalCachedTokens: number;
   totalCostUsd: number;
   activeStickySessions?: number;
+  inFlightRequests?: number;
   activeCooldowns: GatewayCooldownInfo[];
 }
 
@@ -2255,6 +2259,9 @@ export interface GatewayRoutePreviewCandidate {
   targetModel: string;
   upstreamProtocol: GatewayUpstreamProtocol;
   willTranslate: boolean;
+  weight?: number;
+  maxConcurrency?: number;
+  activeInFlight?: number;
   availableBalance: number | null;
   unlimited: boolean;
   cooledRemainingSecs: number | null;

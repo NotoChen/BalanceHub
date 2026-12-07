@@ -103,6 +103,28 @@ pub async fn send_configured_notification(
     send_to_channels(settings, &settings.notification_channels, message).await
 }
 
+/// 面向系统级子模块（如本地路由网关故障熔断）的节流通知入口：
+/// 遵循全局通知开关、免打扰时段与合并窗口，复用已配置的全部通知渠道。
+pub async fn send_throttled_system_notification(
+    settings: &AppSettings,
+    throttle_key: &str,
+    title: impl Into<String>,
+    markdown: impl Into<String>,
+) -> NotificationSendResult {
+    if !settings.notification_enabled {
+        return NotificationSendResult::empty();
+    }
+    if quiet_hours_active(settings, chrono::Local::now().time()) {
+        return NotificationSendResult::empty();
+    }
+    let window = Duration::from_secs(settings.notify_merge_window_secs.max(60));
+    if !throttle().allow(throttle_key, window) {
+        return NotificationSendResult::empty();
+    }
+    let message = NotificationMessage::new(title, markdown);
+    send_to_channels(settings, &settings.notification_channels, message).await
+}
+
 pub async fn send_provider_notification(
     settings: &AppSettings,
     provider: &Provider,

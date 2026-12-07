@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { RefreshCw, Trash2 } from "@lucide/vue";
+import { ChevronDown, ChevronRight, Copy, RefreshCw, Trash2 } from "@lucide/vue";
 import type { GatewayRequestRecord } from "../../stores/provider-types";
 import {
   formatGatewayTime,
@@ -17,10 +17,35 @@ const props = defineProps<{
 const emit = defineEmits<{
   refresh: [];
   clearLogs: [];
+  copy: [text: string, label: string];
 }>();
 
 const searchText = ref("");
 const filterMode = ref<"all" | "ok" | "failover" | "error" | "sticky" | "translated">("all");
+const expandedId = ref<string | null>(null);
+
+function toggleExpand(id: string) {
+  expandedId.value = expandedId.value === id ? null : id;
+}
+
+function buildDiagnostics(rec: GatewayRequestRecord): string {
+  const lines = [
+    `Request ID: ${rec.id}`,
+    `Time: ${new Date(rec.timestampMs).toISOString()}`,
+    `Protocol: ${rec.protocol} (stream=${rec.stream}, translated=${rec.translated}, sticky=${Boolean(rec.stickyHit)})`,
+    `Model: ${rec.requestedModel} -> ${rec.resolvedModel}`,
+    `Route: group=${rec.groupName || "默认池"}, provider=${rec.providerName || "未命中"} (${rec.providerId || "-"})`,
+    `Status: HTTP ${rec.statusCode} · TTFT=${rec.ttftMs ?? "-"}ms · Total=${rec.durationMs}ms`,
+    `Tokens: in=${rec.inputTokens ?? 0}, out=${rec.outputTokens ?? 0}, cached=${rec.cachedTokens ?? 0}, estCost=${formatGatewayUsd(rec.estimatedCostUsd)}`,
+  ];
+  if (rec.failoverChain.length > 0) {
+    lines.push(`Failover Chain (${rec.failoverCount}): ${rec.failoverChain.join(" -> ")} -> ${rec.providerName || "FAILED"}`);
+  }
+  if (rec.error) {
+    lines.push(`Error: ${rec.error}`);
+  }
+  return lines.join("\n");
+}
 
 const filteredLogs = computed(() => {
   const q = searchText.value.trim().toLowerCase();
@@ -100,9 +125,15 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
         v-for="rec in filteredLogs"
         :key="rec.id"
         class="gateway-log-row"
-        :class="{ 'is-error': rec.statusCode >= 400 || Boolean(rec.error) }"
+        :class="{
+          'is-error': rec.statusCode >= 400 || Boolean(rec.error),
+          'is-expanded': expandedId === rec.id,
+        }"
+        @click="toggleExpand(rec.id)"
       >
         <div class="gateway-log-top">
+          <ChevronDown v-if="expandedId === rec.id" :size="13" class="gateway-log-chevron" />
+          <ChevronRight v-else :size="13" class="gateway-log-chevron" />
           <span class="gateway-log-status" :class="rec.statusCode < 300 && !rec.error ? 'is-ok' : 'is-err'">
             {{ rec.statusCode }}
           </span>
@@ -131,6 +162,22 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
           切换链路：{{ rec.failoverChain.join(" → ") }} → {{ rec.providerName || "失败" }}
         </div>
         <div v-if="rec.error" class="gateway-log-error">{{ rec.error }}</div>
+        <div v-if="expandedId === rec.id" class="gateway-log-detail" @click.stop>
+          <div class="gateway-log-detail-grid">
+            <div><span>请求 ID</span><code>{{ rec.id }}</code></div>
+            <div><span>原始 → 实际模型</span><code>{{ rec.requestedModel || "—" }} → {{ rec.resolvedModel || "—" }}</code></div>
+            <div><span>命中节点 ID</span><code>{{ rec.providerId || "—" }}</code></div>
+            <div><span>路由组</span><strong>{{ rec.groupName || "全局默认池" }}</strong></div>
+            <div><span>响应模式</span><strong>{{ rec.stream ? "SSE 流式" : "非流式 JSON" }}{{ rec.translated ? " · 跨协议互转" : "" }}</strong></div>
+            <div><span>粘性会话</span><strong>{{ rec.stickyHit ? "命中缓存亲和" : "首次/未命中" }}</strong></div>
+          </div>
+          <div class="gateway-log-detail-actions">
+            <a-button size="mini" type="outline" @click="emit('copy', buildDiagnostics(rec), '请求诊断信息')">
+              <template #icon><Copy :size="11" /></template>
+              复制诊断摘要
+            </a-button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -202,6 +249,63 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
   display: flex;
   flex-direction: column;
   gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.gateway-log-row:hover {
+  border-color: var(--border-strong);
+}
+
+.gateway-log-row.is-expanded {
+  border-color: var(--accent-primary, #3b82f6);
+}
+
+.gateway-log-chevron {
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.gateway-log-detail {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: default;
+}
+
+.gateway-log-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  font-size: 11.5px;
+}
+
+.gateway-log-detail-grid div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gateway-log-detail-grid span {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.gateway-log-detail-grid code {
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-log-detail-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .gateway-log-row.is-error {

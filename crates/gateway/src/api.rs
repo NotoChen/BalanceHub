@@ -3,7 +3,7 @@
 use balancehub_core::{
     models::{
         generate_gateway_api_key, GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult,
-        GatewayRequestRecord, GatewayRoutePreview, GatewayStatus,
+        GatewayRequestRecord, GatewayRoutePreview, GatewayRoutingGroup, GatewayStatus,
     },
     storage,
 };
@@ -25,6 +25,7 @@ pub const COMMANDS: &[&str] = &[
     "clear_gateway_cooldowns",
     "preview_gateway_route",
     "probe_gateway_health",
+    "recommend_gateway_groups",
 ];
 
 static SHARED_GATEWAY: OnceLock<Arc<GatewayManager>> = OnceLock::new();
@@ -162,6 +163,10 @@ pub async fn probe_health(manager: &GatewayManager) -> Result<GatewayHealthProbe
     Ok(manager.probe_health().await)
 }
 
+pub fn recommend_groups(manager: &GatewayManager) -> Result<Vec<GatewayRoutingGroup>, String> {
+    Ok(manager.recommend_groups())
+}
+
 pub async fn dispatch(command: &str, args: Value) -> Result<Value, String> {
     let mgr = manager()?;
     match command {
@@ -191,6 +196,7 @@ pub async fn dispatch(command: &str, args: Value) -> Result<Value, String> {
             to_value(preview_route(mgr, &model, protocol.as_deref())?).map_err(|e| e.to_string())
         }
         "probe_gateway_health" => to_value(probe_health(mgr).await?).map_err(|e| e.to_string()),
+        "recommend_gateway_groups" => to_value(recommend_groups(mgr)?).map_err(|e| e.to_string()),
         _ => Err(format!("未知网关命令: {command}")),
     }
 }

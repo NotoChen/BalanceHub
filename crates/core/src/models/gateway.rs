@@ -41,6 +41,10 @@ fn default_sticky_session_ttl_secs() -> u64 {
     300
 }
 
+fn default_member_weight() -> u16 {
+    1
+}
+
 /// 生成随机本机网关访问密钥（`bh-gw-` 前缀 + 32 位十六进制），防止本机无关进程误调。
 pub fn generate_gateway_api_key() -> String {
     let mut bytes = [0u8; 16];
@@ -86,6 +90,9 @@ pub struct GatewayFailoverPolicy {
     /// Prompt-Cache 粘性会话保持时长（秒）；为 `0` 表示关闭粘性路由。
     #[serde(default = "default_sticky_session_ttl_secs")]
     pub sticky_session_ttl_secs: u64,
+    /// 当所有候选节点失败或节点因 429/5xx 进入冷却时，是否通过全局通知渠道发送节流告警。
+    #[serde(default = "default_true")]
+    pub notify_on_failover: bool,
 }
 
 impl Default for GatewayFailoverPolicy {
@@ -98,6 +105,7 @@ impl Default for GatewayFailoverPolicy {
             read_timeout_secs: default_read_timeout_secs(),
             skip_zero_balance: true,
             sticky_session_ttl_secs: default_sticky_session_ttl_secs(),
+            notify_on_failover: true,
         }
     }
 }
@@ -126,6 +134,12 @@ pub struct GatewayMember {
     pub model_override: Option<String>,
     #[serde(default)]
     pub upstream_protocol: GatewayUpstreamProtocol,
+    /// 加权轮询权重（1..=100，默认 1）；在轮询策略下决定流量分摊比例。
+    #[serde(default = "default_member_weight")]
+    pub weight: u16,
+    /// 单节点最大并发在途请求数（0 表示不限制）；超限时自动切到下一健康节点。
+    #[serde(default)]
+    pub max_concurrency: u16,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -137,6 +151,8 @@ impl Default for GatewayMember {
             api_key_local_id: None,
             model_override: None,
             upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+            weight: default_member_weight(),
+            max_concurrency: 0,
             enabled: true,
         }
     }
@@ -255,6 +271,8 @@ impl GatewayConfig {
                     .map(str::trim)
                     .filter(|v| !v.is_empty())
                     .map(ToOwned::to_owned);
+                member.weight = member.weight.clamp(1, 100);
+                member.max_concurrency = member.max_concurrency.min(256);
             }
             group.members.retain(|m| !m.provider_id.is_empty());
         }
@@ -316,6 +334,8 @@ pub struct GatewayStatus {
     pub total_cost_usd: f64,
     #[serde(default)]
     pub active_sticky_sessions: usize,
+    #[serde(default)]
+    pub in_flight_requests: usize,
     pub active_cooldowns: Vec<GatewayCooldownInfo>,
 }
 
@@ -355,6 +375,12 @@ pub struct GatewayRoutePreviewCandidate {
     pub target_model: String,
     pub upstream_protocol: GatewayUpstreamProtocol,
     pub will_translate: bool,
+    #[serde(default = "default_member_weight")]
+    pub weight: u16,
+    #[serde(default)]
+    pub max_concurrency: u16,
+    #[serde(default)]
+    pub active_in_flight: usize,
     pub available_balance: Option<f64>,
     pub unlimited: bool,
     pub cooled_remaining_secs: Option<u64>,

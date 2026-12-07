@@ -21,7 +21,7 @@ use std::{
 
 use crate::{
     router::{resolve_model_alias, select_candidates},
-    telemetry::{CooldownStore, StickySessionStore, TelemetryStore},
+    telemetry::{ConcurrencyTracker, CooldownStore, StickySessionStore, TelemetryStore},
     translate::{
         translate_anthropic_to_openai_request, translate_anthropic_to_openai_response,
         translate_openai_to_anthropic_request, translate_openai_to_anthropic_response,
@@ -48,6 +48,7 @@ pub struct GatewayAppState {
     pub core: Arc<CoreState>,
     pub cooldowns: Arc<CooldownStore>,
     pub sticky_sessions: Arc<StickySessionStore>,
+    pub concurrency: Arc<ConcurrencyTracker>,
     pub telemetry: Arc<TelemetryStore>,
     pub rr_counter: Arc<AtomicU64>,
 }
@@ -204,6 +205,7 @@ async fn handle_anthropic_count_tokens(
         &data,
         &requested_model,
         &state.cooldowns,
+        Some(&state.concurrency),
         &state.rr_counter,
         None,
     );
@@ -487,6 +489,7 @@ async fn forward_inference(
         &data,
         &requested_model,
         &state.cooldowns,
+        Some(&state.concurrency),
         &state.rr_counter,
         sticky_provider_id.as_deref(),
     );
@@ -539,6 +542,22 @@ async fn forward_inference(
         last_provider_id = Some(provider_id.clone());
         last_provider_name = Some(provider_name.clone());
         last_target_model = candidate.target_model.clone();
+
+        let Some(in_flight_guard) = state
+            .concurrency
+            .try_acquire(&provider_id, candidate.max_concurrency)
+        else {
+            failover_chain.push(format!(
+                "{provider_name}(并发上限 {})",
+                candidate.max_concurrency
+            ));
+            last_status = StatusCode::TOO_MANY_REQUESTS;
+            last_error_message = format!(
+                "中转站 {provider_name} 已达并发上限 {}",
+                candidate.max_concurrency
+            );
+            continue;
+        };
 
         let Some(api_key) =
             resolve_upstream_api_key(provider, candidate.api_key_local_id.as_deref())
@@ -647,6 +666,25 @@ async fn forward_inference(
                 .cooldowns
                 .record_failure(&provider_id, cooldown_secs, reason.clone());
             state.sticky_sessions.invalidate_provider(&provider_id);
+            if data.settings.gateway.failover.notify_on_failover {
+                let settings_clone = data.settings.clone();
+                let throttle_key = format!("gateway:cooldown:{provider_id}");
+                let title = format!("BalanceHub 本地网关节点冷却：{provider_name}");
+                let body = format!(
+                        "节点 **{provider_name}** 在转发模型 `{}` 时返回 **{reason}**，已自动冷却 {} 秒并切换下一健康节点。",
+                        candidate.target_model, cooldown_secs
+                    );
+                tokio::spawn(async move {
+                    let _ =
+                            balancehub_core::services::notifications::send_throttled_system_notification(
+                                &settings_clone,
+                                &throttle_key,
+                                title,
+                                body,
+                            )
+                            .await;
+                });
+            }
             failover_chain.push(format!("{provider_name}({status_u16})"));
             last_status = status;
             last_error_message = format!("{provider_name} 返回 {reason}");
@@ -747,7 +785,7 @@ async fn forward_inference(
                     (
                         response,
                         translator,
-                        Some(record_base),
+                        Some((record_base, in_flight_guard)),
                         telemetry,
                         provider_snapshot,
                         resolved_model_for_cost,
@@ -784,7 +822,7 @@ async fn forward_inference(
                                 }
                                 Ok(None) => {
                                     let (tail, usage) = translator.finish();
-                                    if let Some(mut rec) = record_opt.take() {
+                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
                                         rec.input_tokens = usage.input_tokens;
                                         rec.output_tokens = usage.output_tokens;
@@ -811,7 +849,7 @@ async fn forward_inference(
                                 }
                                 Err(err) => {
                                     let (_, usage) = translator.finish();
-                                    if let Some(mut rec) = record_opt.take() {
+                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
                                         rec.input_tokens = usage.input_tokens;
                                         rec.output_tokens = usage.output_tokens;
@@ -856,7 +894,7 @@ async fn forward_inference(
                     (
                         response,
                         translator,
-                        Some(record_base),
+                        Some((record_base, in_flight_guard)),
                         telemetry,
                         provider_snapshot,
                         resolved_model_for_cost,
@@ -893,7 +931,7 @@ async fn forward_inference(
                                 }
                                 Ok(None) => {
                                     let (tail, usage) = translator.finish();
-                                    if let Some(mut rec) = record_opt.take() {
+                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
                                         rec.input_tokens = usage.input_tokens;
                                         rec.output_tokens = usage.output_tokens;
@@ -920,7 +958,7 @@ async fn forward_inference(
                                 }
                                 Err(err) => {
                                     let (_, usage) = translator.finish();
-                                    if let Some(mut rec) = record_opt.take() {
+                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
                                         rec.input_tokens = usage.input_tokens;
                                         rec.output_tokens = usage.output_tokens;
@@ -959,7 +997,7 @@ async fn forward_inference(
                 (
                     response,
                     tracker,
-                    Some(record_base),
+                    Some((record_base, in_flight_guard)),
                     telemetry,
                     provider_snapshot,
                     resolved_model_for_cost,
@@ -992,7 +1030,7 @@ async fn forward_inference(
                         }
                         Ok(None) => {
                             let usage = tracker.finish();
-                            if let Some(mut rec) = record_opt.take() {
+                            if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                 rec.duration_ms = started.elapsed().as_millis() as u64;
                                 rec.input_tokens = usage.input_tokens;
                                 rec.output_tokens = usage.output_tokens;
@@ -1005,7 +1043,7 @@ async fn forward_inference(
                         }
                         Err(err) => {
                             let usage = tracker.finish();
-                            if let Some(mut rec) = record_opt.take() {
+                            if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                 rec.duration_ms = started.elapsed().as_millis() as u64;
                                 rec.input_tokens = usage.input_tokens;
                                 rec.output_tokens = usage.output_tokens;
@@ -1149,12 +1187,31 @@ async fn forward_inference(
             },
         });
 
+        drop(in_flight_guard);
         return builder
             .body(Body::from(final_bytes))
             .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败"));
     }
 
     // 所有候选节点均尝试失败。
+    if data.settings.gateway.failover.notify_on_failover {
+        let settings_clone = data.settings.clone();
+        let throttle_key = format!("gateway:outage:{last_target_model}");
+        let chain_summary = failover_chain.join(" -> ");
+        let title = format!("BalanceHub 本地网关全部节点失败：{last_target_model}");
+        let body = format!(
+            "模型 `{last_target_model}` 全部候选节点均转发失败。\n\n- 尝试链路：{chain_summary}\n- 最后错误：{last_error_message}"
+        );
+        tokio::spawn(async move {
+            let _ = balancehub_core::services::notifications::send_throttled_system_notification(
+                &settings_clone,
+                &throttle_key,
+                title,
+                body,
+            )
+            .await;
+        });
+    }
     state.telemetry.record(GatewayRequestRecord {
         id: request_id,
         timestamp_ms,

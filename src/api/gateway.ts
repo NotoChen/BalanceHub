@@ -5,6 +5,7 @@ import type {
   GatewayHealthProbeResult,
   GatewayRequestRecord,
   GatewayRoutePreview,
+  GatewayRoutingGroup,
   GatewayStatus,
 } from "../stores/provider-types";
 
@@ -63,4 +64,8 @@ export function previewGatewayRoute(
 
 export function probeGatewayHealth(): Promise<GatewayHealthProbeResult> {
   return invoke<GatewayHealthProbeResult>("probe_gateway_health");
+}
+
+export function recommendGatewayGroups(): Promise<GatewayRoutingGroup[]> {
+  return invoke<GatewayRoutingGroup[]>("recommend_gateway_groups");
 }

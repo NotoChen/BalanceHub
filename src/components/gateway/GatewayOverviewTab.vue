@@ -79,6 +79,7 @@ const cliButtons: { kind: AgentCliKind; label: string; hint: string }[] = [
       <div class="gateway-kpi">
         <span>累计请求</span>
         <strong>{{ status?.totalRequests ?? 0 }}</strong>
+        <small v-if="(status?.inFlightRequests ?? 0) > 0">在途并发 {{ status?.inFlightRequests }}</small>
       </div>
       <div class="gateway-kpi">
         <span>成功率</span>

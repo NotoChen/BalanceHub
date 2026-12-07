@@ -11,8 +11,8 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
     },
 };
 
@@ -164,6 +164,69 @@ impl StickySessionStore {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|_, entry| entry.expires_at_ms > now);
         guard.len()
+    }
+}
+
+/// 单节点在途并发计数器，配合 RAII 守卫在流式结束、异常中断或客户端断开时自动释放名额。
+#[derive(Default)]
+pub struct ConcurrencyTracker {
+    per_provider: Mutex<HashMap<String, usize>>,
+    total: AtomicUsize,
+}
+
+pub struct InFlightGuard {
+    tracker: Arc<ConcurrencyTracker>,
+    provider_id: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.tracker.release(&self.provider_id);
+    }
+}
+
+impl ConcurrencyTracker {
+    pub fn try_acquire(
+        self: &Arc<Self>,
+        provider_id: &str,
+        max_concurrency: u16,
+    ) -> Option<InFlightGuard> {
+        let mut guard = self.per_provider.lock().unwrap_or_else(|e| e.into_inner());
+        let current = guard.get(provider_id).copied().unwrap_or(0);
+        if max_concurrency > 0 && current >= max_concurrency as usize {
+            return None;
+        }
+        guard.insert(provider_id.to_string(), current + 1);
+        self.total.fetch_add(1, Ordering::Relaxed);
+        Some(InFlightGuard {
+            tracker: Arc::clone(self),
+            provider_id: provider_id.to_string(),
+        })
+    }
+
+    fn release(&self, provider_id: &str) {
+        let mut guard = self.per_provider.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = guard.get_mut(provider_id) {
+            if *count <= 1 {
+                guard.remove(provider_id);
+            } else {
+                *count -= 1;
+            }
+        }
+        let _ = self
+            .total
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(1))
+            });
+    }
+
+    pub fn active_for(&self, provider_id: &str) -> usize {
+        let guard = self.per_provider.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(provider_id).copied().unwrap_or(0)
+    }
+
+    pub fn total_in_flight(&self) -> usize {
+        self.total.load(Ordering::Relaxed)
     }
 }
 

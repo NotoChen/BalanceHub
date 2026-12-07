@@ -16,7 +16,8 @@ pub mod usage;
 use balancehub_core::{
     models::{
         GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord,
-        GatewayRoutePreview, GatewayRoutePreviewCandidate, GatewayStatus, GatewayUpstreamProtocol,
+        GatewayRoutePreview, GatewayRoutePreviewCandidate, GatewayRoutingGroup, GatewayStatus,
+        GatewayUpstreamProtocol,
     },
     state::CoreState,
     util::unix_millis,
@@ -27,7 +28,7 @@ use std::sync::{
 };
 use tokio::sync::oneshot;
 
-use crate::telemetry::{CooldownStore, StickySessionStore, TelemetryStore};
+use crate::telemetry::{ConcurrencyTracker, CooldownStore, StickySessionStore, TelemetryStore};
 
 struct RunningServer {
     bind_host: String,
@@ -44,6 +45,7 @@ pub struct GatewayManager {
     last_error: Mutex<Option<String>>,
     cooldowns: Arc<CooldownStore>,
     sticky_sessions: Arc<StickySessionStore>,
+    concurrency: Arc<ConcurrencyTracker>,
     telemetry: Arc<TelemetryStore>,
     rr_counter: Arc<AtomicU64>,
 }
@@ -56,6 +58,7 @@ impl GatewayManager {
             last_error: Mutex::new(None),
             cooldowns: Arc::new(CooldownStore::default()),
             sticky_sessions: Arc::new(StickySessionStore::default()),
+            concurrency: Arc::new(ConcurrencyTracker::default()),
             telemetry: Arc::new(TelemetryStore::with_host_persistence()),
             rr_counter: Arc::new(AtomicU64::new(0)),
         }
@@ -98,6 +101,7 @@ impl GatewayManager {
             core: Arc::clone(&self.core),
             cooldowns: Arc::clone(&self.cooldowns),
             sticky_sessions: Arc::clone(&self.sticky_sessions),
+            concurrency: Arc::clone(&self.concurrency),
             telemetry: Arc::clone(&self.telemetry),
             rr_counter: Arc::clone(&self.rr_counter),
         };
@@ -212,6 +216,7 @@ impl GatewayManager {
             total_cached_tokens: counts.cached_tokens,
             total_cost_usd: counts.cost_usd,
             active_sticky_sessions: self.sticky_sessions.active_count(),
+            in_flight_requests: self.concurrency.total_in_flight(),
             active_cooldowns,
         }
     }
@@ -246,7 +251,8 @@ impl GatewayManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let proto_str = protocol.unwrap_or("anthropicMessages");
-        let plan = router::preview_candidates(&data, model, &self.cooldowns);
+        let plan =
+            router::preview_candidates(&data, model, &self.cooldowns, Some(&self.concurrency));
         let candidates = plan
             .candidates
             .into_iter()
@@ -262,6 +268,9 @@ impl GatewayManager {
                     target_model: candidate.target_model,
                     upstream_protocol: candidate.upstream_protocol,
                     will_translate,
+                    weight: candidate.weight,
+                    max_concurrency: candidate.max_concurrency,
+                    active_in_flight: candidate.active_in_flight,
                     available_balance: candidate
                         .provider
                         .quota
@@ -284,6 +293,17 @@ impl GatewayManager {
             strategy: plan.strategy,
             candidates,
         }
+    }
+
+    /// 根据当前健康中转站池自动生成推荐路由组配置草稿。
+    pub fn recommend_groups(&self) -> Vec<GatewayRoutingGroup> {
+        let data = self
+            .core
+            .data
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        router::recommend_routing_groups(&data)
     }
 
     /// 主动探测本机网关 `/health` 与 `/v1/models` 鉴权连通性。

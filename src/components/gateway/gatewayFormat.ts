@@ -37,11 +37,25 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
       readTimeoutSecs: 180,
       skipZeroBalance: true,
       stickySessionTtlSecs: 300,
+      notifyOnFailover: true,
     },
   };
   const copy = JSON.parse(JSON.stringify(base)) as GatewayConfig;
   if (typeof copy.failover.stickySessionTtlSecs !== "number") {
     copy.failover.stickySessionTtlSecs = 300;
+  }
+  if (typeof copy.failover.notifyOnFailover !== "boolean") {
+    copy.failover.notifyOnFailover = true;
+  }
+  for (const group of copy.routingGroups) {
+    for (const member of group.members) {
+      if (typeof member.weight !== "number" || member.weight < 1) {
+        member.weight = 1;
+      }
+      if (typeof member.maxConcurrency !== "number" || member.maxConcurrency < 0) {
+        member.maxConcurrency = 0;
+      }
+    }
   }
   return copy;
 }

@@ -9,10 +9,12 @@ import {
   Pin,
   PinOff,
   Power,
+  Radio,
   RefreshCw,
   Terminal,
 } from "@lucide/vue";
 import type { Provider } from "../stores/providers";
+import { useGatewayStore } from "../stores/gateway";
 import { providerCardStatusTone, providerCardTitle } from "../utils/provider-display";
 import { providerNeedsCheckIn } from "../utils/provider-actions";
 
@@ -54,6 +56,13 @@ const showModels = computed(() =>
 );
 const showLaunchCli = computed(() =>
   Boolean(props.provider && props.provider.actions.temporaryCli && props.provider.runtime.enabled),
+);
+const gatewayStore = useGatewayStore();
+const providerGatewayGroups = computed(() =>
+  props.provider ? gatewayStore.providerGroupNames(props.provider.identity.id) : [],
+);
+const canAddToGateway = computed(() =>
+  Boolean(props.provider && props.provider.runtime.enabled),
 );
 const showCopyUrl = computed(() => Boolean(props.provider?.identity.baseUrl?.trim()));
 
@@ -180,6 +189,19 @@ function run(fn: (provider: Provider) => void) {
       @click="run((item) => emit('launchCli', item))"
     >
       <Terminal :size="14" aria-hidden="true" />临时启动 CLI
+    </button>
+
+    <button
+      v-if="canAddToGateway"
+      type="button"
+      role="menuitem"
+      @click="run((item) => {
+        if (providerGatewayGroups.length > 0) gatewayStore.openDrawer('routing');
+        else void gatewayStore.addProviderToDefaultGroup(item);
+      })"
+    >
+      <Radio :size="14" aria-hidden="true" />
+      {{ providerGatewayGroups.length > 0 ? "管理网关路由组" : "加入本地网关路由组" }}
     </button>
 
     <button

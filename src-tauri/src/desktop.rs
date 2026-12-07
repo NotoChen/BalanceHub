@@ -90,6 +90,7 @@ pub(crate) fn run() {
             clear_gateway_cooldowns,
             preview_gateway_route,
             probe_gateway_health,
+            recommend_gateway_groups,
             launch_temporary_cli,
             preview_temporary_cli_launch,
             get_temporary_cli_settings,
