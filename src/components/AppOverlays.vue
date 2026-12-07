@@ -87,6 +87,7 @@ const props = defineProps<{
   batchOperationCompleted: boolean;
   batchOperationCanceling: boolean;
   batchOperationCancelled: boolean;
+  batchOperationSelective?: boolean;
   checkInBatchProgress: CheckInBatchProgress;
   checkInPending: string[];
   siteAnnouncementsLoading: boolean;
@@ -113,6 +114,7 @@ const emit = defineEmits<{
   launchAvailableModel: [provider: Provider, cliKind: AgentCliKind, model: string];
   openUsageReconciliation: [];
   cancelBatchRefresh: [];
+  retryFailedBatchRefresh: [];
   refreshUsageSummary: [];
   searchRequestLogs: [filters: ProviderRequestLogFilters];
   resetRequestLogFilters: [];
@@ -228,7 +230,9 @@ const capabilityProbeOpened = useFirstOpenLatch(() => capabilityProbeVisible.val
     :completed="batchOperationCompleted"
     :canceling="batchOperationCanceling"
     :cancelled="batchOperationCancelled"
+    :selective="batchOperationSelective"
     @cancel-refresh="emit('cancelBatchRefresh')"
+    @retry-failed="emit('retryFailedBatchRefresh')"
   />
 
   <BatchOperationProgressModal

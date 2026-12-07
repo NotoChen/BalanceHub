@@ -26,6 +26,13 @@ import { useWorkspaceLayoutStore } from "../stores/workspace-layout";
 import type { LivenessSettings } from "../utils/provider-liveness";
 import { activeAgentRuntimeSessions, isConfirmedAgentRuntimeSession } from "../utils/agent-runtime";
 import { countProviderFilters, providerMatchesFilter, providerFilters, type ProviderFilter } from "../utils/provider-filters";
+import {
+  loadProviderSortMode,
+  saveProviderSortMode,
+  sortProviders,
+  summarizeProviderBoard,
+  type ProviderSortMode,
+} from "../utils/provider-sort";
 
 interface ProviderDragState {
   providerId: string | null;
@@ -73,7 +80,13 @@ const layoutStore = useWorkspaceLayoutStore();
 const { layout } = storeToRefs(layoutStore);
 const boardRef = ref<HTMLElement | null>(null);
 const activeFilter = ref<ProviderFilter>("all");
+const sortMode = ref<ProviderSortMode>(loadProviderSortMode());
+const hideDisabled = ref(false);
 const recommendationVisible = ref(false);
+function setSortMode(mode: ProviderSortMode) {
+  sortMode.value = mode;
+  saveProviderSortMode(mode);
+}
 // 推荐窗口只在用户主动打开时才有用，首次打开后再保持挂载。
 const ProviderRecommendationModal = defineAsyncComponent(() => import("./ProviderRecommendationModal.vue"));
 const recommendationOpened = useFirstOpenLatch(() => recommendationVisible.value);
@@ -117,22 +130,45 @@ const emit = defineEmits<{
   openCliInstances: [provider: Provider, cliKind: AgentCliKind];
   switchCliConfig: [provider: Provider, cliKind: AgentCliKind, model?: string];
   clearSearch: [];
+  refreshSelected: [ids: string[]];
 }>();
 
-const filterCounts = computed(() => countProviderFilters(
+const allBoardProviders = computed(() =>
   props.sections.flatMap((section) => section.providers),
-));
-const providerSections = computed(() => props.sections.map((section) => ({
-  ...section,
-  providers: section.providers.filter((provider) => providerMatchesFilter(provider, activeFilter.value)),
-})).filter((section) => section.providers.length > 0));
+);
+const boardSummary = computed(() => summarizeProviderBoard(props.providers));
+const filterCounts = computed(() => countProviderFilters(allBoardProviders.value));
+const providerSections = computed(() => props.sections.map((section) => {
+  const filtered = section.providers.filter((provider) => {
+    if (!providerMatchesFilter(provider, activeFilter.value)) return false;
+    if (hideDisabled.value && activeFilter.value === "all" && !provider.runtime.enabled) return false;
+    return true;
+  });
+  return {
+    ...section,
+    providers: sortProviders(filtered, sortMode.value),
+  };
+}).filter((section) => section.providers.length > 0));
 const visibleProviderCount = computed(() =>
   providerSections.value.reduce((total, section) => total + section.providers.length, 0),
+);
+const visibleRefreshableIds = computed(() =>
+  providerSections.value
+    .flatMap((section) => section.providers)
+    .filter((provider) => provider.runtime.enabled)
+    .map((provider) => provider.identity.id),
 );
 
 function clearFilters() {
   activeFilter.value = "all";
+  hideDisabled.value = false;
   emit("clearSearch");
+}
+
+function handleCardPointerDown(provider: Provider, event: PointerEvent) {
+  // 非手动排序下不发起拖拽，避免拖拽顺序与自动排序规则冲突。
+  if (sortMode.value !== "manual") return;
+  emit("cardPointerdown", provider, event);
 }
 
 /// 卡片按中转站对象挂缓存：后台快照里内容没变的中转站会复用旧对象，
@@ -229,6 +265,50 @@ function providerSwitchingCliKind(provider: Provider) {
     </a-alert>
 
     <template v-if="!loadError">
+    <div v-if="providers.length > 0" class="provider-board-summary" aria-label="中转站全局摘要">
+      <div class="provider-board-summary-metrics">
+        <span v-if="boardSummary.balanceLabels.length || boardSummary.unlimitedCount > 0" class="provider-board-summary-metric">
+          <span class="provider-board-summary-label">可用额度</span>
+          <strong>
+            {{ boardSummary.balanceLabels.join(" · ") || "不限额" }}
+            <template v-if="boardSummary.balanceLabels.length && boardSummary.unlimitedCount > 0">
+              + {{ boardSummary.unlimitedCount }} 个不限额
+            </template>
+            <template v-else-if="!boardSummary.balanceLabels.length && boardSummary.unlimitedCount > 1">
+              ({{ boardSummary.unlimitedCount }} 个)
+            </template>
+          </strong>
+        </span>
+        <span class="provider-board-summary-metric">
+          <span class="provider-board-summary-label">启用中</span>
+          <strong>{{ boardSummary.activeCount }} / {{ providers.length }}</strong>
+        </span>
+      </div>
+      <div class="provider-board-summary-chips">
+        <button
+          v-if="boardSummary.errorCount > 0"
+          type="button"
+          class="provider-board-summary-chip is-error"
+          :class="{ active: activeFilter === 'error' }"
+          @click="activeFilter = activeFilter === 'error' ? 'all' : 'error'"
+        >异常 {{ boardSummary.errorCount }}</button>
+        <button
+          v-if="boardSummary.checkInCount > 0"
+          type="button"
+          class="provider-board-summary-chip is-warning"
+          :class="{ active: activeFilter === 'checkIn' }"
+          @click="activeFilter = activeFilter === 'checkIn' ? 'all' : 'checkIn'"
+        >待签到 {{ boardSummary.checkInCount }}</button>
+        <button
+          v-if="boardSummary.disabledCount > 0"
+          type="button"
+          class="provider-board-summary-chip is-muted"
+          :class="{ active: hideDisabled }"
+          :title="hideDisabled ? '点击重新显示已停用的卡片' : '点击隐藏已停用的卡片'"
+          @click="hideDisabled = !hideDisabled"
+        >{{ hideDisabled ? `已隐藏停用 (${boardSummary.disabledCount})` : `隐藏停用 (${boardSummary.disabledCount})` }}</button>
+      </div>
+    </div>
     <ProviderBoardToolbar
       v-if="providers.length > 0"
       :filter="activeFilter"
@@ -237,9 +317,14 @@ function providerSwitchingCliKind(provider: Provider) {
       :total-count="providers.length"
       :has-search="hasSearch"
       :layout="layout"
+      :sort-mode="sortMode"
+      :refreshable-visible-count="visibleRefreshableIds.length"
+      :refresh-in-progress="refreshInProgress"
       @select="activeFilter = $event"
       @update:layout="layoutStore.setLayout"
+      @update:sort-mode="setSortMode"
       @reset="clearFilters"
+      @refresh-filtered="emit('refreshSelected', visibleRefreshableIds)"
       @recommend="recommendationVisible = true"
     />
     <ProviderSectionCards
@@ -273,7 +358,7 @@ function providerSwitchingCliKind(provider: Provider) {
           :checking-in="checkingInProviderIds.includes(provider.identity.id)"
           :refresh-queued="refreshInProgress && refreshQueuedProviderIds.has(provider.identity.id)"
           @click="emit('cardClick', $event)"
-          @pointerdown="(provider, event) => emit('cardPointerdown', provider, event)"
+          @pointerdown="(provider, event) => handleCardPointerDown(provider, event)"
           @enter="emit('cardClick', $event)"
           @open-cli-instances="(provider, cliKind) => emit('openCliInstances', provider, cliKind)"
           @switch-cli-config="(provider, cliKind) => emit('switchCliConfig', provider, cliKind)"

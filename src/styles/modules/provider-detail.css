@@ -266,6 +266,17 @@
   gap: 8px;
 }
 
+.provider-detail-callout-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.provider-detail-copy-diag {
+  flex: 0 0 auto;
+}
+
 .provider-detail-status {
   margin-left: auto;
   padding: 1px 9px;

@@ -104,27 +104,67 @@ function isEditableElement(element: HTMLElement | null) {
   return Boolean(element.closest("[contenteditable='true'], [contenteditable='']"));
 }
 
-/// 桌面应用习惯用 Cmd/Ctrl+F 直接定位搜索。焦点已在输入框、编辑器、
-/// 弹窗或抽屉里时交给它们自己的查找行为，不抢焦点。
-function handleGlobalSearchShortcut(event: KeyboardEvent) {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
+/// 桌面级全局快捷键：Cmd/Ctrl+F 或 Cmd/Ctrl+K 聚焦搜索、Cmd/Ctrl+, 打开设置、
+/// Cmd/Ctrl+1/2 切换视角、Cmd/Ctrl+N 新建中转站、Esc 清空搜索。
+/// 焦点在输入框、编辑器或存在可见弹窗/抽屉时不抢快捷键。
+function handleGlobalShortcuts(event: KeyboardEvent) {
   const active = document.activeElement as HTMLElement | null;
-  if (active === searchInput.value) {
+  const key = event.key.toLowerCase();
+  const hasModifier = event.metaKey || event.ctrlKey;
+
+  if (!hasModifier) {
+    if (
+      key === "escape" &&
+      props.searchQuery &&
+      active !== searchInput.value &&
+      !isEditableElement(active) &&
+      !hasOpenOverlay()
+    ) {
+      event.preventDefault();
+      emit("setSearchQuery", "");
+    }
+    return;
+  }
+
+  if (event.altKey || event.shiftKey) return;
+
+  if (key === "f" || key === "k") {
+    if (active === searchInput.value) {
+      event.preventDefault();
+      searchInput.value?.select();
+      return;
+    }
+    // 弹窗或抽屉里可能正在编辑，查找行为留给它们自己。
+    if (active?.closest(".arco-modal-wrapper, .arco-drawer-wrapper")) return;
+    if (isEditableElement(active)) return;
+    if (hasOpenOverlay()) return;
     event.preventDefault();
+    searchInput.value?.focus();
     searchInput.value?.select();
     return;
   }
-  // 弹窗或抽屉里可能正在编辑，查找行为留给它们自己。
+
   if (active?.closest(".arco-modal-wrapper, .arco-drawer-wrapper")) return;
   if (isEditableElement(active)) return;
   if (hasOpenOverlay()) return;
-  event.preventDefault();
-  searchInput.value?.focus();
-  searchInput.value?.select();
+
+  if (key === ",") {
+    event.preventDefault();
+    emit("settings");
+  } else if (key === "1") {
+    event.preventDefault();
+    emit("setWorkspaceView", "providers");
+  } else if (key === "2" && props.agentAvailable) {
+    event.preventDefault();
+    emit("setWorkspaceView", "agents");
+  } else if (key === "n" && props.workspaceView === "providers") {
+    event.preventDefault();
+    emit("add");
+  }
 }
 
-onMounted(() => window.addEventListener("keydown", handleGlobalSearchShortcut));
-onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalSearchShortcut));
+onMounted(() => window.addEventListener("keydown", handleGlobalShortcuts));
+onBeforeUnmount(() => window.removeEventListener("keydown", handleGlobalShortcuts));
 
 const activeAgentCliSummaries = computed(() => {
   const activeInstances = activeAgentRuntimeSessions(props.agentRuntimeSnapshot).filter(isConfirmedAgentRuntimeSession);

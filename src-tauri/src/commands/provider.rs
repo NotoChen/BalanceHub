@@ -402,11 +402,12 @@ impl balancehub_core::contracts::ProgressSink for ChannelProgress {
 
 #[tauri::command]
 pub(crate) async fn refresh_all_providers_with_progress(
+    ids: Option<Vec<String>>,
     on_event: Channel<ProviderBatchProgressEvent>,
 ) -> Result<serde_json::Value, String> {
     dispatch_value_with_progress(
         "refresh_all_providers_with_progress",
-        json!({}),
+        json!({ "ids": ids }),
         Some(std::sync::Arc::new(ChannelProgress(on_event))),
     )
     .await

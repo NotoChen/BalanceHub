@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
+import { Message } from "@arco-design/web-vue";
 import {
   IconCalendar,
   IconCloud,
+  IconCopy,
   IconEdit,
   IconLock,
   IconRefresh,
@@ -355,6 +357,37 @@ function editFromDetail() {
   emit("edit", target);
 }
 
+function openSibling(action: (provider: Provider) => void) {
+  if (!props.provider) return;
+  const target = props.provider;
+  // 打开其他分析或管理弹窗前先收起详情弹窗，避免多层模态叠层。
+  emit("update:visible", false);
+  action(target);
+}
+
+async function copyDiagnostics() {
+  const provider = props.provider;
+  if (!provider) return;
+  const lines = [
+    `站点：${providerDisplayLabel(provider)}`,
+    `协议：${provider.protocolLabel} / ${providerAuthModeDescription(provider)}`,
+    `地址：${provider.identity.baseUrl}`,
+    `状态：${statusLabel.value}`,
+    statusTitle.value ? `错误：${statusTitle.value}` : "",
+    cooldownNote.value.text
+      ? `冷却：${cooldownNote.value.text}${provider.runtime.cooldownReason?.trim() ? `（${provider.runtime.cooldownReason.trim()}）` : ""}`
+      : "",
+    endpointNote.value.text ? `当前线路：${endpointNote.value.text}` : "",
+    `最近同步：${syncSummary.value}`,
+  ].filter(Boolean);
+  try {
+    await navigator.clipboard.writeText(lines.join("\n"));
+    Message.success("已复制脱敏诊断摘要");
+  } catch {
+    Message.error("无法写入剪贴板");
+  }
+}
+
 function run(action: (provider: Provider) => void) {
   if (props.provider) action(props.provider);
 }
@@ -442,9 +475,13 @@ function runWithModel(
           <h3>当前状态</h3>
         </header>
         <div v-if="statusTitle || cooldownNote.text" class="provider-detail-notices">
-          <p v-if="statusTitle" class="provider-detail-callout is-error">
-            {{ statusTitle }}
-          </p>
+          <div v-if="statusTitle" class="provider-detail-callout is-error provider-detail-callout-row">
+            <span>{{ statusTitle }}</span>
+            <a-button size="mini" type="text" class="provider-detail-copy-diag" @click="copyDiagnostics">
+              <template #icon><IconCopy /></template>
+              复制诊断
+            </a-button>
+          </div>
           <p v-if="cooldownNote.text" class="provider-detail-callout is-warning" :title="cooldownNote.title">
             <strong>{{ cooldownNote.text }}</strong>
             <span v-if="provider.runtime.cooldownReason?.trim()">
@@ -574,13 +611,13 @@ function runWithModel(
           <h3>更多入口</h3>
         </header>
         <div class="provider-detail-entries">
-          <a-button size="small" @click="run((item) => emit('openAvailableModels', item))">可用模型</a-button>
-          <a-button v-if="supportsUsage(provider)" size="small" @click="run((item) => emit('openUsage', item))">用量趋势</a-button>
-          <a-button v-if="supportsRequestLogs(provider)" size="small" @click="run((item) => emit('openRequestLogs', item))">请求日志</a-button>
-          <a-button size="small" @click="run((item) => emit('probeCapabilities', item))">能力探测</a-button>
-          <a-button v-if="provider.liveness.records?.length" size="small" @click="run((item) => emit('openLivenessDetails', item))">测活明细</a-button>
-          <a-button v-if="supportsCheckIn(provider)" size="small" @click="run((item) => emit('openCheckInRecords', item))">签到记录</a-button>
-          <a-button v-if="provider.actions.apiKeyManagement" size="small" @click="run((item) => emit('openApiKeyManager', item))">API Key 管理</a-button>
+          <a-button size="small" @click="openSibling((item) => emit('openAvailableModels', item))">可用模型</a-button>
+          <a-button v-if="supportsUsage(provider)" size="small" @click="openSibling((item) => emit('openUsage', item))">用量趋势</a-button>
+          <a-button v-if="supportsRequestLogs(provider)" size="small" @click="openSibling((item) => emit('openRequestLogs', item))">请求日志</a-button>
+          <a-button size="small" @click="openSibling((item) => emit('probeCapabilities', item))">能力探测</a-button>
+          <a-button v-if="provider.liveness.records?.length" size="small" @click="openSibling((item) => emit('openLivenessDetails', item))">测活明细</a-button>
+          <a-button v-if="supportsCheckIn(provider)" size="small" @click="openSibling((item) => emit('openCheckInRecords', item))">签到记录</a-button>
+          <a-button v-if="provider.actions.apiKeyManagement" size="small" @click="openSibling((item) => emit('openApiKeyManager', item))">API Key 管理</a-button>
           <a-button
             v-if="supportsCheckIn(provider)"
             size="small"

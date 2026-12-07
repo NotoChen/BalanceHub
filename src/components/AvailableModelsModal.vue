@@ -19,6 +19,7 @@ import {
   modelPriceSourceLabel,
   modelPriceSummary,
   modelPriceTierDetail,
+  modelSortPrice,
   modelTimePricingDetail,
   pricingScopeNote,
 } from "../utils/model-price";
@@ -36,8 +37,26 @@ import ModelMetadataLine from "./ModelMetadataLine.vue";
 import "../styles/modules/available-models.css";
 
 const MODELS_PER_PAGE = 100;
-type ModelSort = "name" | "availability" | "tps" | "latency";
+const PRICE_SORT_METADATA_LIMIT = 500;
+type ModelSort = "name" | "priceIn" | "priceOut" | "availability" | "tps" | "latency";
 type ModelView = "rows" | "cards";
+
+const MODEL_VENDOR_GROUPS = [
+  { id: "claude", label: "Claude", match: /(^|\/|-)(claude|anthropic)/i },
+  { id: "openai", label: "OpenAI", match: /(^|\/|-)(gpt-|o1|o3|o4|chatgpt|openai|text-embedding|whisper|dall-e|sora)/i },
+  { id: "gemini", label: "Gemini", match: /(^|\/|-)(gemini|gemma|google|veo|imagen)/i },
+  { id: "deepseek", label: "DeepSeek", match: /(^|\/|-)deepseek/i },
+  { id: "qwen", label: "Qwen", match: /(^|\/|-)(qwen|qwq)/i },
+  { id: "glm", label: "GLM", match: /(^|\/|-)(glm|chatglm|cogview)/i },
+] as const;
+type ModelVendorFilter = "all" | (typeof MODEL_VENDOR_GROUPS)[number]["id"] | "other";
+
+function detectModelVendor(name: string): Exclude<ModelVendorFilter, "all"> {
+  for (const group of MODEL_VENDOR_GROUPS) {
+    if (group.match.test(name)) return group.id;
+  }
+  return "other";
+}
 
 const props = defineProps<{
   visible: boolean;
@@ -57,6 +76,7 @@ const emit = defineEmits<{
 }>();
 
 const keyword = ref("");
+const vendorFilter = ref<ModelVendorFilter>("all");
 const page = ref(1);
 const sortMode = ref<ModelSort>("name");
 const viewMode = ref<ModelView>("rows");
@@ -98,6 +118,7 @@ watch(
   [() => props.visible, () => props.provider?.identity.id],
   () => {
     keyword.value = "";
+    vendorFilter.value = "all";
     page.value = 1;
     sortMode.value = "name";
     viewMode.value = "rows";
@@ -178,9 +199,52 @@ function performanceFor(model: string): ProviderModelPerformance | undefined {
   return provider ? providerModelPerformance(provider, model) : undefined;
 }
 
-/// 排序只改变列表顺序，缺样本的模型始终排在最后，不把「没有流量」当成差评。
-const sortedModels = computed(() => {
-  if (sortMode.value === "name" || !hasPerformance.value) return sourceModels.value;
+const vendorOptions = computed(() => {
+  if (sourceModels.value.length < 20) return [];
+  const counts = new Map<Exclude<ModelVendorFilter, "all">, number>();
+  for (const name of sourceModels.value) {
+    const vendor = detectModelVendor(name);
+    counts.set(vendor, (counts.get(vendor) ?? 0) + 1);
+  }
+  const entries: Array<{ id: ModelVendorFilter; label: string; count: number }> = [];
+  for (const group of MODEL_VENDOR_GROUPS) {
+    const count = counts.get(group.id) ?? 0;
+    if (count > 0) entries.push({ id: group.id, label: group.label, count });
+  }
+  const otherCount = counts.get("other") ?? 0;
+  if (otherCount > 0) entries.push({ id: "other", label: "其他", count: otherCount });
+  if (entries.length < 2) return [];
+  return [{ id: "all" as const, label: "全部", count: sourceModels.value.length }, ...entries];
+});
+
+watch(vendorOptions, (options) => {
+  if (!options.some((item) => item.id === vendorFilter.value)) {
+    vendorFilter.value = "all";
+  }
+});
+
+const vendorFilteredModels = computed(() => {
+  if (vendorFilter.value === "all") return sourceModels.value;
+  return sourceModels.value.filter((name) => detectModelVendor(name) === vendorFilter.value);
+});
+
+const keywordFilteredModels = computed(() => {
+  const filter = keyword.value.trim().toLowerCase();
+  const source = vendorFilteredModels.value;
+  if (!filter) return source;
+  return source.filter((model) => model.toLowerCase().includes(filter));
+});
+
+/// 按名称或站点性能排序（不依赖模型价目资料，避免与资料加载形成循环依赖）。
+const perfSortedModels = computed(() => {
+  if (
+    sortMode.value === "name" ||
+    sortMode.value === "priceIn" ||
+    sortMode.value === "priceOut" ||
+    !hasPerformance.value
+  ) {
+    return keywordFilteredModels.value;
+  }
   const metric = (model: string) => {
     const value = performanceFor(model);
     if (!value) return Number.NEGATIVE_INFINITY;
@@ -188,7 +252,7 @@ const sortedModels = computed(() => {
     if (sortMode.value === "tps") return value.avgTps ?? Number.NEGATIVE_INFINITY;
     return value.avgLatencyMs == null ? Number.NEGATIVE_INFINITY : -value.avgLatencyMs;
   };
-  return [...sourceModels.value].sort((left, right) => {
+  return [...keywordFilteredModels.value].sort((left, right) => {
     const leftMetric = metric(left);
     const rightMetric = metric(right);
     if (leftMetric === rightMetric) return left.localeCompare(right);
@@ -196,12 +260,9 @@ const sortedModels = computed(() => {
   });
 });
 
-const filteredModels = computed(() => {
-  const filter = keyword.value.trim().toLowerCase();
-  const source = sortedModels.value;
-  if (!filter) return source;
-  return source.filter((model) => model.toLowerCase().includes(filter));
-});
+const isPriceSort = computed(
+  () => sortMode.value === "priceIn" || sortMode.value === "priceOut",
+);
 
 function formatCapacity(value: number | null | undefined) {
   if (value == null) return "";
@@ -267,13 +328,33 @@ function successRateTone(value: number | null | undefined) {
   return "is-bad";
 }
 
-const displayedModels = computed(() => filteredModels.value.slice((page.value - 1) * MODELS_PER_PAGE, page.value * MODELS_PER_PAGE));
+const metadataQueryIds = computed(() =>
+  isPriceSort.value
+    ? keywordFilteredModels.value.slice(0, PRICE_SORT_METADATA_LIMIT)
+    : perfSortedModels.value.slice(
+        (page.value - 1) * MODELS_PER_PAGE,
+        page.value * MODELS_PER_PAGE,
+      ),
+);
 const metadata = useModelMetadata(
-  displayedModels,
+  metadataQueryIds,
   computed(() => props.visible),
   computed(() => props.provider?.identity.id),
   computed(() => props.provider?.auth.credentialRevision),
 );
+const filteredModels = computed(() => {
+  if (!isPriceSort.value) return perfSortedModels.value;
+  const kind = sortMode.value === "priceIn" ? "input" : "output";
+  return [...keywordFilteredModels.value].sort((left, right) => {
+    const lp = modelSortPrice(metadata.models.value.get(left), kind);
+    const rp = modelSortPrice(metadata.models.value.get(right), kind);
+    if (lp == null && rp == null) return left.localeCompare(right);
+    if (lp == null) return 1;
+    if (rp == null) return -1;
+    return lp === rp ? left.localeCompare(right) : lp - rp;
+  });
+});
+const displayedModels = computed(() => filteredModels.value.slice((page.value - 1) * MODELS_PER_PAGE, page.value * MODELS_PER_PAGE));
 const modelRows = computed(() =>
   displayedModels.value.map((name) => {
     const modelMetadata = metadata.models.value.get(name);
@@ -290,11 +371,12 @@ const modelRows = computed(() =>
   }),
 );
 watch(keyword, () => { page.value = 1; });
+watch(vendorFilter, () => { page.value = 1; });
 watch(sortMode, () => { page.value = 1; });
 watch(viewMode, () => { page.value = 1; });
 watch(onlyUnhealthy, () => { page.value = 1; });
 watch(() => filteredModels.value.length, (count) => { page.value = Math.min(page.value, Math.max(1, Math.ceil(count / MODELS_PER_PAGE))); });
-watch([page, keyword, viewMode, onlyUnhealthy], () => { if (modelList.value) modelList.value.scrollTop = 0; }, { flush: "post" });
+watch([page, keyword, vendorFilter, viewMode, onlyUnhealthy], () => { if (modelList.value) modelList.value.scrollTop = 0; }, { flush: "post" });
 
 const canRefresh = computed(() => Boolean(props.provider?.actions.models.canSync));
 
@@ -367,20 +449,39 @@ const priceScopeNote = computed(() =>
         <div class="panel-load-error"><span>{{ error }}</span><a-button size="small" :disabled="!canRefresh" @click="emit('refresh')">重试</a-button></div>
       </a-alert>
 
-      <section v-if="hasPerformance" class="available-models-performance" aria-label="模型表现">
+      <div v-if="vendorOptions.length" class="available-models-vendors" role="group" aria-label="按模型系列筛选">
+        <button
+          v-for="item in vendorOptions"
+          :key="item.id"
+          type="button"
+          class="available-models-vendor-pill"
+          :class="{ active: vendorFilter === item.id }"
+          @click="vendorFilter = item.id"
+        >
+          <span>{{ item.label }}</span>
+          <small>{{ item.count }}</small>
+        </button>
+      </div>
+
+      <section v-if="models.length > 0" class="available-models-performance" aria-label="模型排序与表现">
         <div class="available-models-performance-copy">
-          <span class="available-models-performance-heading"><icon-dashboard /> 模型表现</span>
-          <span>站点近 24 小时请求统计 · {{ performanceCoverage.toLocaleString() }} 个模型有样本<template v-if="availabilityRange"> · 可用性 {{ availabilityRange }}</template></span>
+          <span class="available-models-performance-heading"><icon-dashboard /> {{ hasPerformance ? "模型表现与排序" : "模型排序" }}</span>
+          <span v-if="hasPerformance">站点近 24 小时请求统计 · {{ performanceCoverage.toLocaleString() }} 个模型有样本<template v-if="availabilityRange"> · 可用性 {{ availabilityRange }}</template></span>
+          <span v-else>按名称或参考/站点单价排序，缺价格的模型排在末尾</span>
         </div>
         <div class="available-models-performance-controls">
-          <a-radio-group v-model="sortMode" type="button" size="small" aria-label="按模型表现排序">
+          <a-radio-group v-model="sortMode" type="button" size="small" aria-label="模型排序方式">
             <a-radio value="name" title="按名称排序">名称</a-radio>
-            <a-radio value="availability" title="可用性从高到低">可用性</a-radio>
-            <a-radio value="tps" title="TPS 从高到低">TPS</a-radio>
-            <a-radio value="latency" title="延迟从低到高">延迟</a-radio>
+            <a-radio value="priceIn" title="按输入单价从低到高排序">输入价</a-radio>
+            <a-radio value="priceOut" title="按输出单价从低到高排序">输出价</a-radio>
+            <template v-if="hasPerformance">
+              <a-radio value="availability" title="可用性从高到低">可用性</a-radio>
+              <a-radio value="tps" title="TPS 从高到低">TPS</a-radio>
+              <a-radio value="latency" title="延迟从低到高">延迟</a-radio>
+            </template>
           </a-radio-group>
           <a-checkbox
-            v-if="unhealthyModels.length"
+            v-if="hasPerformance && unhealthyModels.length"
             v-model="onlyUnhealthy"
             class="available-models-unhealthy-toggle"
             title="站点成功率低于 95% 的模型，可能是上游线路或模型本身异常"
@@ -388,7 +489,7 @@ const priceScopeNote = computed(() =>
         </div>
       </section>
       <p
-        v-else-if="performanceState?.supported"
+        v-if="!hasPerformance && performanceState?.supported"
         class="available-model-performance-note"
       >
         站点近 24 小时还没有可用的模型表现样本。
@@ -414,7 +515,7 @@ const priceScopeNote = computed(() =>
           </p>
           <div v-if="filteredModels.length === 0" class="available-models-empty">
             <span>{{ onlyUnhealthy && !keyword.trim() ? "没有可用性低于 95% 的模型" : "没有匹配的模型" }}</span>
-            <a-button type="text" @click="keyword = ''; onlyUnhealthy = false">清除筛选</a-button>
+            <a-button type="text" @click="keyword = ''; vendorFilter = 'all'; onlyUnhealthy = false">清除筛选</a-button>
           </div>
           <div
             v-else-if="viewMode === 'rows'"

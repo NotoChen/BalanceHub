@@ -32,7 +32,21 @@ impl ProviderService {
         let generation = state.begin_refresh_batch();
         let _gate =
             wait_for_refresh_gate(&state, &progress, generation, REFRESH_QUEUE_HEARTBEAT).await;
-        self.refresh_all_inner(progress, generation).await
+        self.refresh_selected_inner(None, progress, generation)
+            .await
+    }
+
+    pub async fn refresh_by_ids_with_progress(
+        &self,
+        ids: Vec<String>,
+        progress: Arc<dyn ProgressSink>,
+    ) -> Result<(RefreshResult, Vec<ProviderBatchProgressItem>), String> {
+        let state = crate::host::core_state();
+        let generation = state.begin_refresh_batch();
+        let _gate =
+            wait_for_refresh_gate(&state, &progress, generation, REFRESH_QUEUE_HEARTBEAT).await;
+        self.refresh_selected_inner(Some(ids), progress, generation)
+            .await
     }
 
     /// 停止开始新的中转站刷新。已经在途的 HTTP 请求会正常收尾并落盘，
@@ -61,14 +75,24 @@ impl ProviderService {
         Some(self.refresh_by_ids_inner(ids, generation).await)
     }
 
-    async fn refresh_all_inner(
+    async fn refresh_selected_inner(
         &self,
+        ids: Option<Vec<String>>,
         progress: Arc<dyn ProgressSink>,
         cancel_generation: u64,
     ) -> Result<(RefreshResult, Vec<ProviderBatchProgressItem>), String> {
         let data = self.snapshot_async().await?;
-        let mut progress_items = data
-            .providers
+        let providers: Vec<Provider> = match ids {
+            Some(ids) => {
+                let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                data.providers
+                    .into_iter()
+                    .filter(|provider| id_set.contains(provider.identity.id.as_str()))
+                    .collect()
+            }
+            None => data.providers,
+        };
+        let mut progress_items = providers
             .iter()
             .map(|provider| {
                 if provider.runtime.enabled {
@@ -89,7 +113,7 @@ impl ProviderService {
         let settings = Arc::new(data.settings);
         let refreshed = refresh_providers_concurrently(
             settings,
-            data.providers,
+            providers,
             Some(Arc::clone(&progress)),
             cancel_generation,
         )

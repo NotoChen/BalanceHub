@@ -171,9 +171,13 @@ pub async fn handle(
             to_value(RefreshResultView::from(result))
         }
         "refresh_all_providers_with_progress" => {
+            let ids: Option<Vec<String>> = optional(args, "ids")?;
             let sink: Arc<dyn ProgressSink> =
                 progress.unwrap_or_else(|| Arc::new(ProgressForwarder));
-            let (result, items) = service.refresh_all_with_progress(sink).await?;
+            let (result, items) = match ids {
+                Some(ids) => service.refresh_by_ids_with_progress(ids, sink).await?,
+                None => service.refresh_all_with_progress(sink).await?,
+            };
             crate::host::refresh_tray();
             to_value(ProviderBatchResultView {
                 updated_providers: provider_views(result.updated_providers),

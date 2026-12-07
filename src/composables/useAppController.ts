@@ -480,6 +480,18 @@ export function useAppController() {
     });
   }
 
+  async function refreshSelectedProviders(ids: string[]) {
+    if (!initialized.value) {
+      Message.info(
+        loadError.value
+          ? "应用配置尚未成功读取，请先在提示中重试读取"
+          : "正在读取本地配置，请稍后再刷新",
+      );
+      return;
+    }
+    await batchOperation.runRefresh(ids);
+  }
+
   async function refreshAllProviders() {
     // 启动读取未完成或失败时，providers 还是空的；直接走批量刷新会把
     // “配置还没读出来”误报成“没有已启用的中转站”。
@@ -599,7 +611,9 @@ export function useAppController() {
     batchOperationCompleted: batchOperation.completed,
     batchOperationCanceling: batchOperation.canceling,
     batchOperationCancelled: batchOperation.cancelled,
+    batchOperationSelective: batchOperation.selective,
     batchOperationCancel: batchOperation.cancelRefresh,
+    batchOperationRetryFailed: batchOperation.retryFailed,
     globalCheckInInProgress,
     activeBackgroundTasks: backgroundTaskCenter.activeTasks,
     recentBackgroundTasks: backgroundTaskCenter.recentTasks,
@@ -634,6 +648,7 @@ export function useAppController() {
     providerCredentialsVisible: providerCredentials.visible,
     cloudSyncReviewVisible: cloudSync.reviewVisible,
     refreshAllProviders,
+    refreshSelectedProviders,
     checkInAllProviders,
     openProjectRepository,
   });

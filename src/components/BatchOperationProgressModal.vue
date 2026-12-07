@@ -43,6 +43,7 @@ const props = withDefaults(defineProps<{
   completed: boolean;
   canceling?: boolean;
   cancelled?: boolean;
+  selective?: boolean;
   checkInTasks?: CheckInTask[];
   checkInPending?: string[];
   skippedCount?: number | null;
@@ -50,6 +51,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   canceling: false,
   cancelled: false,
+  selective: false,
   checkInTasks: () => [],
   checkInPending: () => [],
   skippedCount: 0,
@@ -63,6 +65,7 @@ const emit = defineEmits<{
   cancelCheckIn: [task: CheckInTask];
   showCheckInWindow: [task: CheckInTask];
   cancelRefresh: [];
+  retryFailed: [];
 }>();
 
 type RowStatus = ProviderBatchStatus | "waiting" | "unconfirmed" | "cancelled";
@@ -75,7 +78,13 @@ const rowFilter = ref<RowFilter>("all");
 watch(() => props.startedAt, () => { rowFilter.value = "all"; });
 
 const isCheckIn = computed(() => props.operation === "checkIn");
-const title = computed(() => isCheckIn.value ? "一键签到进度" : "全局刷新进度");
+const title = computed(() =>
+  isCheckIn.value
+    ? "一键签到进度"
+    : props.selective
+      ? "定向刷新进度"
+      : "全局刷新进度",
+);
 const icon = computed(() => isCheckIn.value ? CalendarCheck2 : RefreshCw);
 const progressItems = computed<ProgressRow[]>(() => isCheckIn.value
   ? props.checkInTasks.map((task) => ({
@@ -299,6 +308,11 @@ function durationLabel() {
 
       <footer class="batch-operation-footer">
         <span v-if="running" class="batch-operation-footer-hint">可以关闭窗口，任务会继续在后台执行</span>
+        <a-button
+          v-if="!isCheckIn && !running && failedCount > 0"
+          type="primary"
+          @click="emit('retryFailed')"
+        >重试失败项 ({{ failedCount }})</a-button>
         <a-button
           v-if="!isCheckIn && running"
           :loading="canceling"

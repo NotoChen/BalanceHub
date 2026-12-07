@@ -31,6 +31,7 @@ export function useBatchOperation(options: UseBatchOperationOptions) {
   const completed = ref(false);
   const canceling = ref(false);
   const cancelled = ref(false);
+  const selective = ref(false);
   let runSequence = 0;
   let disposed = false;
   let cancelWait: (() => void) | undefined;
@@ -157,21 +158,30 @@ export function useBatchOperation(options: UseBatchOperationOptions) {
     );
   }
 
-  async function runRefresh() {
+  async function runRefresh(ids?: string[]) {
     if (disposed) return;
     if (running.value) {
       visible.value = true;
       return;
     }
+    const targetIds = ids?.length ? Array.from(new Set(ids)) : undefined;
+    const candidates = targetIds
+      ? options.providers.value.filter((provider) => targetIds.includes(provider.identity.id))
+      : options.providers.value;
     // 后端跳过未启用的中转站；没有任何可刷新的站点时不要弹出一个永远停在
     // 0 / 0 的进度窗口，直接说明为什么没有开始。
-    if (!options.providers.value.some((provider) => provider.runtime.enabled)) {
-      Message.info("没有已启用的中转站可刷新");
+    if (!candidates.some((provider) => provider.runtime.enabled)) {
+      Message.info(
+        targetIds
+          ? "当前筛选结果中没有已启用的中转站可刷新"
+          : "没有已启用的中转站可刷新",
+      );
       return;
     }
 
     const sequence = ++runSequence;
     operation.value = "refresh";
+    selective.value = Boolean(targetIds);
     running.value = true;
     visible.value = true;
     completed.value = false;
@@ -218,7 +228,7 @@ export function useBatchOperation(options: UseBatchOperationOptions) {
         handleEvent(event);
       });
       const result = await Promise.race([
-        refreshAllProvidersWithProgress(channel),
+        refreshAllProvidersWithProgress(channel, targetIds),
         timeout,
       ]);
       if (sequence !== runSequence) return;
@@ -278,6 +288,15 @@ export function useBatchOperation(options: UseBatchOperationOptions) {
     options.setRefreshInProgress?.(false);
   });
 
+  async function retryFailed() {
+    if (running.value) return;
+    const failedIds = items.value
+      .filter((item) => item.status === "failed")
+      .map((item) => item.providerId);
+    if (!failedIds.length) return;
+    await runRefresh(failedIds);
+  }
+
   return {
     operation,
     running,
@@ -290,7 +309,9 @@ export function useBatchOperation(options: UseBatchOperationOptions) {
     completed,
     canceling,
     cancelled,
+    selective,
     runRefresh,
+    retryFailed,
     cancelRefresh,
   };
 }

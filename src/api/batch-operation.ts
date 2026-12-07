@@ -85,9 +85,11 @@ export interface BatchOperationResult {
 
 export function refreshAllProvidersWithProgress(
   onEvent: Channel<ProviderBatchProgressEvent>,
+  ids?: string[],
 ) {
   return invoke<BatchOperationResult>("refresh_all_providers_with_progress", {
     onEvent,
+    ...(ids && ids.length > 0 ? { ids } : {}),
   });
 }
 

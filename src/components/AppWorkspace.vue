@@ -129,6 +129,7 @@ const emit = defineEmits<{
   /// 顶栏的全局用量趋势：不带中转站，面板按全部站点汇总。
   openUsageSummary: [];
   refreshAll: [];
+  refreshSelected: [ids: string[]];
   checkInAll: [];
   settings: [];
   cardClick: [provider: Provider];
@@ -265,6 +266,7 @@ const emit = defineEmits<{
     @open-cli-instances="(provider, cliKind) => emit('openCliInstances', provider, cliKind)"
     @switch-cli-config="(provider, cliKind, model) => emit('switchCliConfig', provider, cliKind, model)"
     @clear-search="clearSearch"
+    @refresh-selected="emit('refreshSelected', $event)"
   />
   <OAuthWorkspace @models="emit('openAvailableModels', $event)" />
   <AgentDashboard

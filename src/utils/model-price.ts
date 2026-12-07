@@ -28,6 +28,28 @@ function entryTokenPrice(model: ModelMetadata): ModelPrice {
     : model.price;
 }
 
+/** 供列表排序使用的数值单价：token 优先取输入/输出价，按次模型回退到单次价。 */
+export function modelSortPrice(
+  model: ModelMetadata | null | undefined,
+  kind: "input" | "output",
+): number | null {
+  if (!model) return null;
+  if (model.billing === "token") {
+    const token = entryTokenPrice(model);
+    const value = kind === "input" ? token.input : token.output;
+    if (value != null && Number.isFinite(value)) return value;
+    if (model.perRequest != null && Number.isFinite(model.perRequest)) return model.perRequest;
+    return null;
+  }
+  const tierPrices = model.priceTiers
+    .map((tier) => tier.perRequest)
+    .filter((value): value is number => value != null && Number.isFinite(value));
+  if (tierPrices.length) return Math.min(...tierPrices);
+  if (model.perRequest != null && Number.isFinite(model.perRequest)) return model.perRequest;
+  const fallback = kind === "input" ? model.price.input : model.price.output;
+  return fallback != null && Number.isFinite(fallback) ? fallback : null;
+}
+
 /** 表格主价格：token 单价、按次价，或图片按张价。 */
 export function modelPriceSummary(model: ModelMetadata | null | undefined): string {
   if (!model) return "";
