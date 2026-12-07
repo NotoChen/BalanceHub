@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch, type CSSProperties } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 import { storeToRefs } from "pinia";
-import { SearchX, ServerPlus } from "@lucide/vue";
+import { CheckSquare, Pin, Radio, RefreshCw, SearchX, ServerPlus, X } from "@lucide/vue";
 import ProviderCard from "./ProviderCard.vue";
 import ProviderCardContextMenu from "./ProviderCardContextMenu.vue";
 import ProviderBoardToolbar from "./ProviderBoardToolbar.vue";
@@ -99,6 +99,34 @@ function setSortMode(mode: ProviderSortMode) {
   sortMode.value = mode;
   saveProviderSortMode(mode);
 }
+
+const batchMode = ref(false);
+const selectedBatchIds = ref<Set<string>>(new Set());
+
+function toggleBatchMode() {
+  batchMode.value = !batchMode.value;
+  if (!batchMode.value) {
+    selectedBatchIds.value = new Set();
+  }
+}
+
+function toggleBatchSelect(provider: Provider) {
+  const next = new Set(selectedBatchIds.value);
+  const id = provider.identity.id;
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedBatchIds.value = next;
+}
+
+function handleBoardKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && batchMode.value) {
+    batchMode.value = false;
+    selectedBatchIds.value = new Set();
+  }
+}
+
+onMounted(() => window.addEventListener("keydown", handleBoardKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", handleBoardKeydown));
 // 推荐窗口只在用户主动打开时才有用，首次打开后再保持挂载。
 const ProviderRecommendationModal = defineAsyncComponent(() => import("./ProviderRecommendationModal.vue"));
 const recommendationOpened = useFirstOpenLatch(() => recommendationVisible.value);
@@ -204,6 +232,54 @@ const visibleRefreshableIds = computed(() =>
     .filter((provider) => provider.runtime.enabled)
     .map((provider) => provider.identity.id),
 );
+
+const visibleBoardProviders = computed(() =>
+  providerSections.value.flatMap((section) => section.providers),
+);
+
+const selectedBatchProviders = computed(() =>
+  props.providers.filter((provider) => selectedBatchIds.value.has(provider.identity.id)),
+);
+
+const selectedBatchRefreshableIds = computed(() =>
+  selectedBatchProviders.value
+    .filter((provider) => provider.runtime.enabled)
+    .map((provider) => provider.identity.id),
+);
+
+function selectAllVisibleBatch() {
+  const next = new Set(selectedBatchIds.value);
+  for (const provider of visibleBoardProviders.value) {
+    next.add(provider.identity.id);
+  }
+  selectedBatchIds.value = next;
+}
+
+function clearBatchSelection() {
+  selectedBatchIds.value = new Set();
+}
+
+function batchPinSelected() {
+  const next = new Set(pinnedProviderIds.value);
+  for (const provider of selectedBatchProviders.value) {
+    next.add(provider.identity.id);
+  }
+  pinnedProviderIds.value = next;
+  savePinnedProviderIds(next);
+}
+
+async function batchAddToGateway() {
+  const added = await gatewayStore.addProvidersToDefaultGroup(selectedBatchProviders.value);
+  if (added > 0) {
+    batchMode.value = false;
+    selectedBatchIds.value = new Set();
+  }
+}
+
+function handleBatchRefresh() {
+  if (selectedBatchRefreshableIds.value.length === 0) return;
+  emit("refreshSelected", selectedBatchRefreshableIds.value);
+}
 
 function clearFilters() {
   activeFilter.value = "all";
@@ -380,11 +456,13 @@ function providerSwitchingCliKind(provider: Provider) {
       :sort-mode="sortMode"
       :refreshable-visible-count="visibleRefreshableIds.length"
       :refresh-in-progress="refreshInProgress"
+      :batch-mode="batchMode"
       @select="activeFilter = $event"
       @update:layout="layoutStore.setLayout"
       @update:sort-mode="setSortMode"
       @reset="clearFilters"
       @refresh-filtered="emit('refreshSelected', visibleRefreshableIds)"
+      @toggle-batch-mode="toggleBatchMode"
       @recommend="recommendationVisible = true"
     />
     <ProviderSectionCards
@@ -418,10 +496,12 @@ function providerSwitchingCliKind(provider: Provider) {
           :checking-in="checkingInProviderIds.includes(provider.identity.id)"
           :refresh-queued="refreshInProgress && refreshQueuedProviderIds.has(provider.identity.id)"
           :pinned="pinnedProviderIds.has(provider.identity.id)"
-          @click="emit('cardClick', $event)"
+          :batch-mode="batchMode"
+          :selected="selectedBatchIds.has(provider.identity.id)"
+          @click="batchMode ? toggleBatchSelect($event) : emit('cardClick', $event)"
           @context-menu="(provider, event) => openCardContextMenu(provider, event)"
           @pointerdown="(provider, event) => handleCardPointerDown(provider, event)"
-          @enter="emit('cardClick', $event)"
+          @enter="batchMode ? toggleBatchSelect($event) : emit('cardClick', $event)"
           @toggle-pin="togglePinProvider($event)"
           @open-cli-instances="(provider, cliKind) => emit('openCliInstances', provider, cliKind)"
           @switch-cli-config="(provider, cliKind) => emit('switchCliConfig', provider, cliKind)"
@@ -495,6 +575,54 @@ function providerSwitchingCliKind(provider: Provider) {
     />
 
     <Teleport to="body">
+      <div v-if="batchMode" class="provider-batch-bar" role="region" aria-label="批量操作栏">
+        <span class="provider-batch-count">
+          <CheckSquare :size="14" aria-hidden="true" />
+          已选 <strong>{{ selectedBatchProviders.length }}</strong> 项
+        </span>
+        <button type="button" class="provider-batch-btn" @click="selectAllVisibleBatch">
+          全选当前 ({{ visibleBoardProviders.length }})
+        </button>
+        <button
+          v-if="selectedBatchProviders.length > 0"
+          type="button"
+          class="provider-batch-btn"
+          @click="clearBatchSelection"
+        >
+          清空
+        </button>
+        <span class="provider-batch-sep" aria-hidden="true" />
+        <button
+          type="button"
+          class="provider-batch-btn is-primary"
+          :disabled="selectedBatchRefreshableIds.length === 0 || refreshInProgress"
+          @click="handleBatchRefresh"
+        >
+          <RefreshCw :size="13" aria-hidden="true" />
+          批量刷新 ({{ selectedBatchRefreshableIds.length }})
+        </button>
+        <button
+          type="button"
+          class="provider-batch-btn is-gateway"
+          :disabled="selectedBatchRefreshableIds.length === 0"
+          @click="void batchAddToGateway()"
+        >
+          <Radio :size="13" aria-hidden="true" />
+          批量加入网关
+        </button>
+        <button
+          type="button"
+          class="provider-batch-btn"
+          :disabled="selectedBatchProviders.length === 0"
+          @click="batchPinSelected"
+        >
+          <Pin :size="13" aria-hidden="true" />
+          批量置顶
+        </button>
+        <button type="button" class="provider-batch-close" title="退出批量模式 (Esc)" @click="toggleBatchMode">
+          <X :size="14" aria-hidden="true" />
+        </button>
+      </div>
       <ProviderCardContextMenu
         :menu="contextMenu"
         :provider="contextMenuProvider"
@@ -513,3 +641,99 @@ function providerSwitchingCliKind(provider: Provider) {
     </Teleport>
   </section>
 </template>
+
+<style scoped>
+.provider-batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  z-index: 1200;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.3));
+  background: var(--glass-surface-strong, var(--bg-surface));
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+  backdrop-filter: blur(18px);
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.provider-batch-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.provider-batch-count strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-batch-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+}
+
+.provider-batch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.provider-batch-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.provider-batch-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.provider-batch-btn.is-primary {
+  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.14);
+  color: #3b82f6;
+}
+
+.provider-batch-btn.is-gateway {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.provider-batch-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.provider-batch-close:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+</style>

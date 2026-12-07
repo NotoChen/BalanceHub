@@ -116,6 +116,67 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
   }
 
+  async function addProvidersToDefaultGroup(providers: Provider[]): Promise<number> {
+    const candidates = providers.filter((p) => p.runtime.enabled);
+    if (candidates.length === 0) {
+      Message.warning("请至少选择一个已启用的中转站");
+      return 0;
+    }
+    const settingsStore = useSettingsStore();
+    const config = cloneGatewayConfig(settingsStore.settings.gateway);
+
+    let targetGroup =
+      config.routingGroups.find((group) => group.id === config.defaultGroupId) ??
+      config.routingGroups[0] ??
+      null;
+
+    if (!targetGroup) {
+      targetGroup = {
+        id: `group-${Date.now()}`,
+        name: "默认智能路由池",
+        enabled: true,
+        strategy: "healthFirst",
+        modelPatterns: ["*"],
+        members: [],
+      };
+      config.routingGroups.push(targetGroup);
+      config.defaultGroupId = targetGroup.id;
+    }
+
+    const existingIds = new Set(targetGroup.members.map((m) => m.providerId));
+    let added = 0;
+    for (const provider of candidates) {
+      if (existingIds.has(provider.identity.id)) continue;
+      existingIds.add(provider.identity.id);
+      targetGroup.members.push({
+        providerId: provider.identity.id,
+        apiKeyLocalId: null,
+        modelOverride: null,
+        upstreamProtocol: "passthrough",
+        weight: 1,
+        maxConcurrency: 0,
+        enabled: true,
+      });
+      added += 1;
+    }
+
+    if (added === 0) {
+      Message.info(`所选站点均已在路由组「${targetGroup.name}」中`);
+      return 0;
+    }
+
+    try {
+      const nextStatus = await saveGatewayConfig(config);
+      settingsStore.settings.gateway = config;
+      status.value = nextStatus;
+      Message.success(`已批量将 ${added} 个中转站加入本地网关「${targetGroup.name}」`);
+      return added;
+    } catch (err) {
+      Message.error(err instanceof Error ? err.message : String(err));
+      return 0;
+    }
+  }
+
   async function clearAllCooldowns(): Promise<void> {
     try {
       const next = await clearGatewayCooldowns();
@@ -147,6 +208,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     providerGroupNames,
     providerCooldown,
     addProviderToDefaultGroup,
+    addProvidersToDefaultGroup,
     clearAllCooldowns,
     clearProviderCooldown,
   };

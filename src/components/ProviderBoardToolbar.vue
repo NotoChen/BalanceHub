@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ArrowUpDown, GripVertical, RefreshCw, Sparkles, X } from "@lucide/vue";
+import { ArrowUpDown, CheckSquare, GripVertical, RefreshCw, Sparkles, X } from "@lucide/vue";
 import RadioChoiceGroup from "./RadioChoiceGroup.vue";
 import WorkspaceLayoutSwitch from "./WorkspaceLayoutSwitch.vue";
 import type { WorkspaceLayout } from "../stores/workspace-layout";
@@ -24,10 +24,12 @@ const props = withDefaults(defineProps<{
   sortMode?: ProviderSortMode;
   refreshableVisibleCount?: number;
   refreshInProgress?: boolean;
+  batchMode?: boolean;
 }>(), {
   sortMode: "manual",
   refreshableVisibleCount: 0,
   refreshInProgress: false,
+  batchMode: false,
 });
 
 const emit = defineEmits<{
@@ -35,6 +37,7 @@ const emit = defineEmits<{
   reset: [];
   recommend: [];
   refreshFiltered: [];
+  toggleBatchMode: [];
   "update:layout": [layout: WorkspaceLayout];
   "update:sortMode": [mode: ProviderSortMode];
 }>();
@@ -134,6 +137,17 @@ function handleSortChange(event: Event) {
       :model-value="layout"
       @update:model-value="emit('update:layout', $event)"
     />
+    <button
+      type="button"
+      class="provider-board-recommend"
+      :class="{ 'is-active': batchMode }"
+      aria-label="切换批量多选模式"
+      title="批量选择卡片进行刷新、置顶或一键加入本地网关"
+      @click="emit('toggleBatchMode')"
+    >
+      <CheckSquare :size="13" aria-hidden="true" />
+      {{ batchMode ? "退出多选" : "多选" }}
+    </button>
     <button
       type="button"
       class="provider-board-recommend"

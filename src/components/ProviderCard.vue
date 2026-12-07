@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, type CSSProperties } from "vue";
+import { Check } from "@lucide/vue";
 import type { AgentCliKind, Provider, ProviderApiKeyOption } from "../stores/providers";
 import type { ProviderCardTone } from "../utils/provider-display";
 import type { ProviderAppImportTarget } from "../stores/provider-types";
@@ -36,6 +37,8 @@ const props = withDefaults(
     /// 全局刷新正在进行，这张卡还没有轮到自己；卡片状态标写「排队中」。
     refreshQueued?: boolean;
     pinned?: boolean;
+    batchMode?: boolean;
+    selected?: boolean;
     ariaHidden?: boolean;
     list?: boolean;
   }>(),
@@ -55,6 +58,8 @@ const props = withDefaults(
     checkingIn: false,
     refreshQueued: false,
     pinned: false,
+    batchMode: false,
+    selected: false,
     ariaHidden: false,
     list: false,
   },
@@ -138,13 +143,19 @@ const actionListeners = {
 };
 
 function handleClick(event: MouseEvent) {
-  if (props.interactive) {
-    emit("click", props.provider, event);
-  }
+  if (!props.interactive) return;
+  emit("click", props.provider, event);
+}
+
+function handleClickCapture(event: MouseEvent) {
+  if (!props.interactive || !props.batchMode) return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("click", props.provider, event);
 }
 
 function handlePointerDown(event: PointerEvent) {
-  if (props.interactive) {
+  if (props.interactive && !props.batchMode) {
     emit("pointerdown", props.provider, event);
   }
 }
@@ -175,6 +186,8 @@ function forwardOpenCliInstances(provider: Provider, cliKind: AgentCliKind) {
         'provider-card-generic-api': isGenericApi,
         'provider-card-managed': managed,
         'provider-card-has-cli-orbits': cliOrbits.length > 0,
+        'provider-card-batch-mode': batchMode,
+        'provider-card-batch-selected': batchMode && selected,
         'workspace-card-list': list,
       },
       managedAccent,
@@ -187,13 +200,22 @@ function forwardOpenCliInstances(provider: Provider, cliKind: AgentCliKind) {
     :tabindex="interactive ? 0 : undefined"
     :title="title"
     :style="dragStyle"
+    @click.capture="handleClickCapture"
     @click="handleClick"
-    @contextmenu.prevent.stop="interactive && emit('contextMenu', provider, $event)"
+    @contextmenu.prevent.stop="interactive && !batchMode && emit('contextMenu', provider, $event)"
     @dragstart.prevent
     @pointerdown="handlePointerDown"
     @keydown.enter="handleEnter"
   >
     <template #decoration>
+      <span
+        v-if="batchMode"
+        class="provider-card-batch-check"
+        :class="{ 'is-checked': selected }"
+        aria-hidden="true"
+      >
+        <Check v-if="selected" :size="12" :stroke-width="2.8" />
+      </span>
       <ProviderCardCliOrbits :orbits="cliOrbits" />
     </template>
     <template #header>
@@ -245,3 +267,37 @@ function forwardOpenCliInstances(provider: Provider, cliKind: AgentCliKind) {
     />
   </WorkspaceCard>
 </template>
+
+<style scoped>
+.provider-card-batch-mode {
+  cursor: pointer;
+  user-select: none;
+}
+
+.provider-card-batch-selected {
+  box-shadow: 0 0 0 2px var(--accent-primary, #3b82f6) !important;
+}
+
+.provider-card-batch-check {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong, rgba(148, 163, 184, 0.55));
+  background: var(--bg-surface, #ffffff);
+  color: #ffffff;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.provider-card-batch-check.is-checked {
+  border-color: var(--accent-primary, #3b82f6);
+  background: var(--accent-primary, #3b82f6);
+  transform: scale(1.04);
+}
+</style>
