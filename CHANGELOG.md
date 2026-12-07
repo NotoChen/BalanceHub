@@ -2,6 +2,29 @@
 
 BalanceHub 的重要变更会记录在这里。
 
+## 0.6.17
+
+### 新增
+
+- 浏览器辅助自动按 Chromium 内核特征发现本机浏览器：覆盖 Chrome / Edge / Brave / Vivaldi / Opera（含 GX / Air）/ Yandex / Naver Whale / Cent / QQ 浏览器 / 夸克 / 360 极速 / Thorium / Helium / Cromite / Supermium 及 Dia / Arc / Comet / ChatGPT Atlas 等 25+ 款浏览器；对 Gecko（Zen / Firefox）、WebKit（Safari）与 Electron 应用给出清晰内核诊断，失败时提供一键切换回退。
+- 支持通过本机 `--remote-debugging-port` 远程调试端口连接正在使用的 Chromium 浏览器，自动探测常见本机回环调试端口并支持一键复制专属启动命令，直接复用现有登录态与已存密码，且仅操作临时标签页、不关闭日常浏览器也不清理其他站点 Cookie。
+- 默认仅在本机未检测到可用 Chromium 浏览器（或启动验证失败回退）时才推荐下载独立 Chromium，常规环境仅需安装轻量辅助组件。
+- 中转站编辑页新增「从 cURL / fetch 导入认证」，可直接粘贴任意浏览器 DevTools 的请求命令复用 Cookie、Bearer 令牌与 `New-Api-User`。
+- 看板新增卡片置顶（手动与排序模式均固定在分组顶部）、认证/防护异常一键修复入口、余额/异常/名称排序、统计摘要条、局部批量刷新与失败重试、快捷搜索增强、日志快筛导出、模型价格排序及全局快捷键速查。
+- Agent 项目页与会话页升级为文件夹墙视图并优化筛选统计口径。
+
+### 优化
+
+- 批量刷新状态合并落盘、调度器降噪与断线重连提示，并将多处后台倒计时与到期检查统一收口到页面可见性共享时钟 `useNowClock`，减少窗口后台空转。
+- Windows 发现 Opera 等包装器启动器（`launcher.exe`）时自动解包指向版本目录下的真实 `opera.exe`，避免父进程提前退出引起验证超时。
+- 优化 NewAPI / Sub2API / AnyRouter 跨版本兼容、会话过期重登、访问令牌刷新与改密校验、能力探测回退以及中转站详情异常与冷却展示。
+- 拆分云同步后端表单与传输回退模块，移除不再维护的 CPA 网关全链路并保留旧配置兼容跳过。
+
+### 修复
+
+- 修复全部前端依赖安全告警（升级 `dompurify` 与 `cookie`）。
+- 修复跨平台 Chromium 发现中的 macOS 协议大小写与资源目录、Windows/Linux 同级 DLL 截断及嵌套内核目录盲区。
+
 ## 0.6.16
 
 ### 新增

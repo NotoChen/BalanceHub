@@ -125,6 +125,7 @@ function editor(t: TestContext, tasks: ReturnType<typeof fakeTasks>) {
       agentConfigurationErrorDiagnostics: () => [],
       agentConfigurationErrorMessage: (failure: unknown) => String(failure),
     },
+    "./useNowClock": { useNowClock: () => ref(Date.now()) },
     "../utils/promise-timeout": { withTimeout },
   });
   return mount(t, () => useAgentConfigurationEditor());

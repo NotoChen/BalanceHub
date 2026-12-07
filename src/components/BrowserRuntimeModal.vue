@@ -147,9 +147,10 @@ function syncSelection(selection: BrowserSelection) {
 }
 
 watch(remoteEndpoint, (value) => {
-  if (selected.value.mode === "remote") {
+  const current = selected.value;
+  if (current.mode === "remote") {
     const trimmed = value.trim();
-    if (selected.value.endpoint !== trimmed) {
+    if (current.endpoint !== trimmed) {
       touched.value = true;
       selected.value = { mode: "remote", endpoint: trimmed };
     }

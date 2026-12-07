@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "balancehub"
-version = "0.6.16"
+version = "0.6.17"
 dependencies = [
  "balancehub-agent",
  "balancehub-core",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "balancehub-agent"
-version = "0.6.16"
+version = "0.6.17"
 dependencies = [
  "async-trait",
  "balancehub-core",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "balancehub-core"
-version = "0.6.16"
+version = "0.6.17"
 dependencies = [
  "argon2",
  "async-trait",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "balancehub-server"
-version = "0.6.16"
+version = "0.6.17"
 dependencies = [
  "axum",
  "balancehub-agent",
