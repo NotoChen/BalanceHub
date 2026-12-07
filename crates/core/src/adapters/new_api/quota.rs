@@ -183,8 +183,7 @@ pub async fn refresh_provider(
 /// shared with the check-in relogin fallback so both paths agree on what
 /// counts as an expired credential.
 fn classify_refresh_failure(message: &str) -> Option<ProviderFailureKind> {
-    crate::models::provider_domain::failure::looks_like_credential_rejection(message)
-        .then_some(ProviderFailureKind::Credential)
+    crate::models::provider_domain::failure::classify_error_message(message)
 }
 
 async fn fetch_quota_with_access_token_fallback(

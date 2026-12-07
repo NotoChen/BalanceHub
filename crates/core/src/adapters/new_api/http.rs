@@ -70,9 +70,17 @@ async fn authenticate_password_provider_inner(
     force_login: bool,
 ) -> Result<Provider, String> {
     if !force_login && super::auth_session::active(provider) {
-        return super::auth_session::authenticate(client, provider)
-            .await
-            .map_err(|error| error.message());
+        match super::auth_session::authenticate(client, provider).await {
+            Ok(authenticated) => return Ok(authenticated),
+            Err(super::auth_session::SessionError::Expired)
+                if matches!(provider.auth.mode, AuthMode::Password)
+                    && !provider.auth.login_username.trim().is_empty()
+                    && !provider.auth.login_password.trim().is_empty() =>
+            {
+                // 刷新 Cookie 已过期或撤销，但当前是账号密码模式，直接回退到密码重新登录。
+            }
+            Err(error) => return Err(error.message()),
+        }
     }
     if !matches!(provider.auth.mode, AuthMode::Password) {
         return Ok(provider.clone());
@@ -293,6 +301,8 @@ pub fn access_token_fallback_provider(provider: &Provider) -> Option<Provider> {
 
     let mut fallback = provider.clone();
     fallback.auth.mode = AuthMode::AccessToken;
+    fallback.auth.new_api_session = None;
+    fallback.auth.session_cookie.clear();
     Some(fallback)
 }
 

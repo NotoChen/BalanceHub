@@ -182,10 +182,14 @@ async fn login(client: &ProviderTransport, provider: &Provider) -> Result<Provid
         "Sub2API 登录",
     )
     .await?;
-    if data
-        .get("requires_2fa")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if [
+        "requires_2fa",
+        "require_2fa",
+        "require2fa",
+        "two_fa_required",
+    ]
+    .iter()
+    .any(|field| data.get(*field).and_then(Value::as_bool) == Some(true))
     {
         return Err("该 Sub2API 账号启用了 2FA，请先在站点完成登录后粘贴访问令牌".to_string());
     }
@@ -239,8 +243,18 @@ fn apply_token_response(
         provider.auth.refresh_token = refresh_token;
     }
     let expires_in = integer_field(data, &["expires_in", "expiresIn"]);
+    let expires_at = integer_field(
+        data,
+        &["access_expires_at", "accessExpiresAt", "expires_at"],
+    );
     provider.auth.access_token_expires_at = if expires_in > 0 {
         Some(crate::util::unix_secs() as i64 + expires_in)
+    } else if expires_at > 0 {
+        Some(if expires_at >= 10_000_000_000 {
+            expires_at / 1_000
+        } else {
+            expires_at
+        })
     } else {
         None
     };
@@ -362,5 +376,21 @@ mod tests {
         .expect("access token should parse");
 
         assert_eq!(provider.auth.refresh_token, "refresh-new");
+    }
+
+    #[test]
+    fn token_response_accepts_absolute_expires_at_millis_fallback() {
+        let mut provider = Provider::from_input(ProviderInput::default(), "sub2-test".to_string());
+        apply_token_response(
+            &mut provider,
+            &json!({
+                "access_token": "access-new",
+                "access_expires_at": 1_800_000_000_000_i64
+            }),
+            "测试",
+        )
+        .expect("access token should parse");
+
+        assert_eq!(provider.auth.access_token_expires_at, Some(1_800_000_000));
     }
 }

@@ -288,21 +288,12 @@ async fn fetch_subscription_windows(
     else {
         return Vec::new();
     };
-    let items = extract_subscription_items(&data);
+    let items = super::super::json::subscription_items(&data);
     subscription_windows(&items)
 }
 
-fn extract_subscription_items(data: &Value) -> Vec<Value> {
-    data.as_array()
-        .or_else(|| data.get("items").and_then(Value::as_array))
-        .or_else(|| data.get("subscriptions").and_then(Value::as_array))
-        .cloned()
-        .unwrap_or_default()
-}
-
 fn classify_sub2_refresh_failure(message: &str) -> ProviderFailureKind {
-    let normalized = message.trim().to_ascii_lowercase();
-    if normalized.starts_with("http 429") || normalized.contains("rate limit") {
+    if crate::models::provider_domain::failure::looks_like_rate_limit(message) {
         ProviderFailureKind::RateLimited {
             retry_after_secs: None,
         }
@@ -369,8 +360,17 @@ mod tests {
         let bare = json!([{"group_name": "pro"}]);
         let wrapped_items = json!({"items": [{"group_name": "pro"}]});
         let wrapped_subs = json!({"subscriptions": [{"group_name": "pro"}]});
-        assert_eq!(extract_subscription_items(&bare).len(), 1);
-        assert_eq!(extract_subscription_items(&wrapped_items).len(), 1);
-        assert_eq!(extract_subscription_items(&wrapped_subs).len(), 1);
+        assert_eq!(
+            super::super::super::json::subscription_items(&bare).len(),
+            1
+        );
+        assert_eq!(
+            super::super::super::json::subscription_items(&wrapped_items).len(),
+            1
+        );
+        assert_eq!(
+            super::super::super::json::subscription_items(&wrapped_subs).len(),
+            1
+        );
     }
 }

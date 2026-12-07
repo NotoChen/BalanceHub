@@ -71,12 +71,12 @@ pub async fn probe_optional(
         (
             ProviderOptionalCapability::Subscription,
             "/subscriptions/progress".to_string(),
-            "订阅接口",
+            "订阅",
         ),
         (
             ProviderOptionalCapability::Groups,
             "/groups/available".to_string(),
-            "分组接口",
+            "分组",
         ),
     ] {
         match request_account_json(client, &authenticated, Method::GET, &path, None, label).await {
@@ -98,7 +98,10 @@ fn classify_error(
     label: &str,
     message: String,
 ) -> ProviderOptionalCapabilityState {
-    if message.starts_with("HTTP 404") || message.starts_with("HTTP 501") {
+    if message.starts_with("HTTP 404")
+        || message.starts_with("HTTP 405")
+        || message.starts_with("HTTP 501")
+    {
         let status = message
             .split_whitespace()
             .nth(1)
@@ -125,4 +128,25 @@ fn classify_error(
         return ProviderOptionalCapabilityState::unsupported(capability, message);
     }
     ProviderOptionalCapabilityState::unknown(capability, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_error;
+    use crate::models::ProviderOptionalCapability;
+
+    #[test]
+    fn classify_error_recognizes_405_and_avoids_duplicate_interface_wording() {
+        let state = classify_error(
+            ProviderOptionalCapability::Subscription,
+            "订阅",
+            "HTTP 405: Method Not Allowed".to_string(),
+        );
+        assert!(state.known);
+        assert!(!state.supported);
+        assert_eq!(
+            state.reason.as_deref(),
+            Some("站点未提供订阅接口（HTTP 405）")
+        );
+    }
 }

@@ -6,7 +6,10 @@ use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
 use super::{
-    super::{http::build_url, response::trim_message},
+    super::{
+        http::build_url,
+        response::{explain_api_error, format_http_error, trim_message},
+    },
     challenge::{verification_required, verification_result},
     executor::{Credentials, Executor},
 };
@@ -110,21 +113,10 @@ struct AccountResult {
 }
 
 fn parse_check_in_response(response_status: StatusCode, body_text: &str) -> AccountResult {
-    if response_status == StatusCode::UNAUTHORIZED {
-        return AccountResult {
-            ok: false,
-            message: format!("认证无效(401): {}", trim_message(body_text)),
-        };
-    }
-
     if !response_status.is_success() {
         return AccountResult {
             ok: false,
-            message: format!(
-                "HTTP {}: {}",
-                response_status.as_u16(),
-                trim_message(body_text)
-            ),
+            message: format_http_error(response_status, body_text),
         };
     }
 
@@ -145,34 +137,39 @@ fn parse_check_in_response(response_status: StatusCode, body_text: &str) -> Acco
         }
     };
 
-    let message = data
+    let code = data.get("code").and_then(Value::as_str);
+    let raw_message = data
         .get("message")
+        .or_else(|| data.get("msg"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
     match data.get("success").and_then(Value::as_bool) {
         Some(true) => AccountResult {
             ok: true,
-            message: if message.is_empty() {
+            message: if raw_message.is_empty() {
                 "今日已签到".to_string()
             } else {
-                message.to_string()
+                raw_message.to_string()
             },
         },
-        Some(false) => AccountResult {
-            ok: message_indicates_already_checked_in(message),
-            message: if message.is_empty() {
-                format!("签到失败: {data}")
+        Some(false) => {
+            let explained = if code.is_some() || !raw_message.is_empty() {
+                explain_api_error(code, raw_message, None)
             } else {
-                message.to_string()
-            },
-        },
+                format!("签到失败: {data}")
+            };
+            AccountResult {
+                ok: message_indicates_already_checked_in(raw_message),
+                message: explained,
+            }
+        }
         None => AccountResult {
-            ok: message_indicates_already_checked_in(message),
-            message: if message.is_empty() {
+            ok: message_indicates_already_checked_in(raw_message),
+            message: if raw_message.is_empty() {
                 format!("响应缺少 success 字段: {data}")
             } else {
-                format!("响应缺少 success 字段: {message}")
+                format!("响应缺少 success 字段: {raw_message}")
             },
         },
     }

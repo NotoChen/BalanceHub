@@ -1,4 +1,6 @@
-use super::super::http::{authenticate_password_provider, ProviderTransport};
+use super::super::http::{
+    authenticate_password_provider, login_password_provider, ProviderTransport,
+};
 use super::fetch_quota;
 use crate::models::{
     AuthMode, Provider, ProviderConnectionTestResult, ProviderConnectionTestStep,
@@ -12,9 +14,34 @@ pub async fn test_connection(
     let mut steps = Vec::new();
 
     if matches!(provider.auth.mode, AuthMode::Password) {
+        let using_cached_password_session = provider.auth.new_api_session.is_none()
+            && !provider.auth.session_cookie.trim().is_empty()
+            && !provider.auth.api_user.trim().is_empty();
         let (authenticated, step) = match authenticate_password_provider(client, provider).await {
-            Ok(authenticated) => {
-                let step = match fetch_quota(client, &authenticated).await {
+            Ok(mut authenticated) => {
+                let mut quota_result = fetch_quota(client, &authenticated).await;
+                if using_cached_password_session
+                    && quota_result.is_err()
+                    && client
+                        .shield_blocked_for(&provider.identity.base_url)
+                        .await
+                        .is_none()
+                {
+                    if let Err(original_message) = quota_result {
+                        match login_password_provider(client, provider).await {
+                            Ok(reauthenticated) => {
+                                authenticated = reauthenticated;
+                                quota_result = fetch_quota(client, &authenticated).await;
+                            }
+                            Err(login_message) => {
+                                quota_result = Err(format!(
+                                    "{original_message}；缓存会话失效，重新登录失败: {login_message}"
+                                ));
+                            }
+                        }
+                    }
+                }
+                let step = match quota_result {
                     Ok(profile) => ProviderConnectionTestStep {
                         name: "账号密码".to_string(),
                         ok: true,
@@ -148,6 +175,7 @@ async fn test_connection_with_auth(
     testing_provider.auth.mode = auth_mode;
     isolate_test_credentials(&mut testing_provider, auth_mode);
     let name = match auth_mode {
+        AuthMode::Session if provider.auth.new_api_session.is_some() => "登录会话",
         AuthMode::Session => "会话 Cookie",
         AuthMode::AccessToken => "访问令牌",
         AuthMode::ApiKey => "API 密钥",
@@ -183,10 +211,12 @@ pub(super) fn isolate_test_credentials(provider: &mut Provider, auth_mode: AuthM
         }
         AuthMode::AccessToken => {
             provider.auth.session_cookie.clear();
+            provider.auth.new_api_session = None;
             provider.auth.api_key.clear();
         }
         AuthMode::ApiKey => {
             provider.auth.session_cookie.clear();
+            provider.auth.new_api_session = None;
             provider.auth.access_token.clear();
             provider.auth.api_user.clear();
         }

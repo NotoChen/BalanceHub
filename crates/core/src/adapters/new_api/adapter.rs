@@ -626,37 +626,58 @@ pub async fn probe_capabilities(
         }
     }
 
-    let api_key_management_context = provider_user_management_context(provider);
-    match api_key_management_context {
-        Ok((base_url, api_user, credential)) => {
-            match probe_api_key_management(client, &base_url, &api_user, credential).await {
-                Ok(()) => {
-                    capabilities.api_key_management_known = true;
-                    capabilities.api_key_management_supported = true;
-                }
-                Err(message) => {
-                    capabilities.api_key_management_known = true;
-                    capabilities.api_key_management_supported = false;
-                    errors.push(format!("密钥管理: {message}"));
-                }
+    let api_key_probe = retry_with_access_token(
+        client,
+        provider,
+        async {
+            let (base_url, api_user, credential) = provider_user_management_context(provider)?;
+            probe_api_key_management(client, &base_url, &api_user, credential).await
+        },
+        |candidate| {
+            let retry_client = client.clone();
+            async move {
+                let (base_url, api_user, credential) =
+                    provider_user_management_context(&candidate)?;
+                probe_api_key_management(&retry_client, &base_url, &api_user, credential).await
             }
+        },
+    )
+    .await;
+    match api_key_probe {
+        Ok((_, ())) => {
+            capabilities.api_key_management_known = true;
+            capabilities.api_key_management_supported = true;
         }
         Err(message) => {
-            capabilities.api_key_management_known = true;
-            capabilities.api_key_management_supported = false;
+            if capability_error_indicates_unsupported(&message) {
+                capabilities.api_key_management_known = true;
+                capabilities.api_key_management_supported = false;
+            }
             errors.push(format!("密钥管理: {message}"));
         }
     }
 
-    match fetch_invite_link(client, provider).await {
-        Ok(link) => {
+    let invite_probe = retry_with_access_token(
+        client,
+        provider,
+        fetch_invite_link(client, provider),
+        |candidate| {
+            let retry_client = client.clone();
+            async move { fetch_invite_link(&retry_client, &candidate).await }
+        },
+    )
+    .await;
+    match invite_probe {
+        Ok((_, link)) => {
             capabilities.invitation_known = true;
             capabilities.invitation_supported = true;
             invite_link = link;
         }
         Err(message) => {
-            capabilities.invitation_known = true;
-            capabilities.invitation_supported = false;
+            if capability_error_indicates_unsupported(&message) {
+                capabilities.invitation_known = true;
+                capabilities.invitation_supported = false;
+            }
             errors.push(format!("邀请链接: {message}"));
         }
     }
@@ -712,4 +733,54 @@ pub async fn fetch_invite_link(
         &code,
     )
     .ok_or_else(|| "当前协议不支持邀请链接".to_string())
+}
+
+fn capability_error_indicates_unsupported(message: &str) -> bool {
+    let normalized = message.to_ascii_lowercase();
+    if normalized.contains("access_token_scope_denied")
+        || normalized.contains("access_token_route_undeclared")
+        || normalized.contains("access_token_expired")
+        || normalized.contains("access_token_legacy_retired")
+        || normalized.contains("auth_unauthorized")
+        || message.contains("缺少该操作权限")
+        || message.contains("不支持访问令牌调用")
+    {
+        return false;
+    }
+    normalized.contains("http 404")
+        || normalized.contains("http 405")
+        || normalized.contains("http 501")
+        || normalized.contains("not found")
+        || normalized.contains("not supported")
+        || normalized.contains("disabled")
+        || message.contains("未开启")
+        || message.contains("不支持")
+        || message.contains("未提供")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capability_error_indicates_unsupported;
+
+    #[test]
+    fn capability_unsupported_classification_ignores_transient_and_pat_scope_errors() {
+        assert!(capability_error_indicates_unsupported(
+            "HTTP 404: not found"
+        ));
+        assert!(capability_error_indicates_unsupported(
+            "HTTP 405: method not allowed"
+        ));
+        assert!(capability_error_indicates_unsupported(
+            "当前协议不支持邀请链接"
+        ));
+        assert!(!capability_error_indicates_unsupported(
+            "HTTP 502: Bad Gateway"
+        ));
+        assert!(!capability_error_indicates_unsupported(
+            "HTTP 403: 当前访问令牌缺少该操作权限（ACCESS_TOKEN_SCOPE_DENIED）"
+        ));
+        assert!(!capability_error_indicates_unsupported(
+            "HTTP 401: 未登录或当前凭据未通过站点认证"
+        ));
+    }
 }

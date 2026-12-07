@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-use super::json::string_field;
+use super::json::{string_field, subscription_items};
 use super::response::{api_url, request_json_with_timeout, Credential};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -224,9 +224,8 @@ async fn fetch_account_group(client: &ProviderTransport, provider: &Provider) ->
     else {
         return String::new();
     };
-    data.as_array()
-        .into_iter()
-        .flatten()
+    subscription_items(&data)
+        .iter()
         .find_map(|item| {
             let progress = item.get("progress").unwrap_or(item);
             string_field(progress, &["group_name", "groupName"])

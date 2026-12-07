@@ -67,6 +67,20 @@ pub(super) fn array_items(value: &Value) -> Vec<Value> {
     Vec::new()
 }
 
+pub(super) fn subscription_items(value: &Value) -> Vec<Value> {
+    let items = array_items(value);
+    if !items.is_empty() {
+        return items;
+    }
+    if let Some(subs) = value.get("subscriptions").and_then(Value::as_array) {
+        return subs.clone();
+    }
+    if let Some(data) = value.get("data") {
+        return subscription_items(data);
+    }
+    Vec::new()
+}
+
 pub(super) fn string_list(value: &Value, fields: &[&str]) -> Vec<String> {
     let Some(raw) = fields.iter().find_map(|field| value.get(*field)) else {
         return Vec::new();

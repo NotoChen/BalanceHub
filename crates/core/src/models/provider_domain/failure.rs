@@ -58,6 +58,33 @@ pub fn looks_like_credential_rejection(message: &str) -> bool {
         || lower.contains("session created today")
 }
 
+/// 统一判断文本错误信息是否表示上游限流（HTTP 429 / Rate Limit），
+/// 让 NewAPI、Sub2API 等基于文案分类的适配器共用同一套退避真源。
+pub fn looks_like_rate_limit(message: &str) -> bool {
+    let message = message.trim();
+    let lower = message.to_ascii_lowercase();
+    lower.contains("http 429")
+        || lower.contains("too many requests")
+        || lower.contains("rate limit")
+        || lower.contains("ratelimit")
+        || message.contains("请求过于频繁")
+        || message.contains("触发限流")
+        || message.contains("频率限制")
+}
+
+/// 将文本错误归类为自动刷新退避级别；无法明确归类时返回 `None`（由调用方按瞬时失败处理）。
+pub fn classify_error_message(message: &str) -> Option<ProviderFailureKind> {
+    if looks_like_rate_limit(message) {
+        Some(ProviderFailureKind::RateLimited {
+            retry_after_secs: None,
+        })
+    } else if looks_like_credential_rejection(message) {
+        Some(ProviderFailureKind::Credential)
+    } else {
+        None
+    }
+}
+
 /// 一次刷新失败的来源分类。适配器只在能结构化判断时声明，其余走默认的
 /// 瞬时失败，避免把展示文案当成业务信号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,5 +405,26 @@ mod tests {
         assert!(!looks_like_credential_rejection(
             "HTTP 403: ACCESS_TOKEN_SCOPE_DENIED"
         ));
+    }
+
+    #[test]
+    fn rate_limit_classification_takes_precedence_over_transient_fallback() {
+        assert_eq!(
+            classify_error_message("HTTP 429: Too Many Requests"),
+            Some(ProviderFailureKind::RateLimited {
+                retry_after_secs: None
+            })
+        );
+        assert_eq!(
+            classify_error_message("请求过于频繁，请稍后再试"),
+            Some(ProviderFailureKind::RateLimited {
+                retry_after_secs: None
+            })
+        );
+        assert_eq!(
+            classify_error_message("HTTP 401: 未登录或当前凭据未通过站点认证"),
+            Some(ProviderFailureKind::Credential)
+        );
+        assert_eq!(classify_error_message("HTTP 502: Bad Gateway"), None);
     }
 }

@@ -6,6 +6,7 @@ import {
   providerApiKeyDisplayName,
   providerApiKeySecondaryName,
   providerApiKeyRemark,
+  providerAuthModeDescription,
   providerCardTitle,
   providerCardScopeNoun,
   providerCardStatusTone,
@@ -499,11 +500,36 @@ test("a cooling card says when automatic refresh resumes", () => {
   // 冷却时间已过、状态尚未回写时不显示过期倒计时。
   assert.equal(providerCooldownNote(value, now + 6 * 60_000).text, "");
 
-  // 长冷却按小时和天读，和额度窗口的重置倒计时同一读法。
+  // 长冷却按小时和天读，和额度窗口的重置倒计时同一读法；整小时不写“0 分”。
   value.runtime.cooldownUntil = (now + (2 * 60 + 30) * 60_000) / 1000;
   assert.equal(providerCooldownNote(value, now).text, "冷却中 · 2 小时 30 分后重试");
+  value.runtime.cooldownUntil = (now + 6 * 60 * 60_000) / 1000;
+  assert.equal(providerCooldownNote(value, now).text, "冷却中 · 6 小时后重试");
   value.runtime.cooldownUntil = (now + 49 * 3_600_000) / 1000;
   assert.equal(providerCooldownNote(value, now).text, "冷却中 · 3 天后重试");
+});
+
+test("refresh token suffix only applies to protocols that support rotating refresh tokens", () => {
+  const newApiPat = provider("accessToken");
+  newApiPat.identity.protocol = "newApi";
+  newApiPat.authModeDescription = "使用站点访问令牌";
+  newApiPat.auth.refreshToken = "";
+  assert.equal(providerAuthModeDescription(newApiPat), "使用站点访问令牌");
+
+  const sub2WithoutRefresh = provider("accessToken");
+  sub2WithoutRefresh.identity.protocol = "sub2Api";
+  sub2WithoutRefresh.authModeDescription = "使用站点访问令牌";
+  sub2WithoutRefresh.auth.refreshToken = "";
+  assert.equal(providerAuthModeDescription(sub2WithoutRefresh), "使用站点访问令牌（没有刷新令牌）");
+
+  const sub2WithRefresh = provider("accessToken");
+  sub2WithRefresh.identity.protocol = "sub2Api";
+  sub2WithRefresh.authModeDescription = "使用站点访问令牌";
+  sub2WithRefresh.auth.refreshToken = "rt-123";
+  assert.equal(
+    providerAuthModeDescription(sub2WithRefresh),
+    "使用站点访问令牌（包含刷新令牌，可自动续期）",
+  );
 });
 
 test("a failed-over card names the backup endpoint it is actually using", () => {

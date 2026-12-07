@@ -201,7 +201,10 @@ export function providerQuotaTotalKnown(provider: Provider) {
 export function providerAuthModeDescription(provider: Provider) {
   const declared = provider.authModeDescription?.trim();
   if (declared) {
-    if (provider.auth.mode === "accessToken") {
+    if (
+      provider.auth.mode === "accessToken" &&
+      (provider.identity.protocol === "sub2Api" || Boolean(provider.auth.refreshToken.trim()))
+    ) {
       return provider.auth.refreshToken.trim()
         ? `${declared}（包含刷新令牌，可自动续期）`
         : `${declared}（没有刷新令牌）`;
@@ -369,11 +372,15 @@ export function providerCooldownNote(
   if (!Number.isFinite(until) || until <= 0) return { text: "", title: "" };
   const minutes = Math.ceil((until * 1000 - now) / 60_000);
   if (minutes <= 0) return { text: "", title: "" };
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
   const span =
     minutes < 60
       ? `${minutes} 分钟`
       : minutes < 1440
-        ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
+        ? remMinutes > 0
+          ? `${hours} 小时 ${remMinutes} 分`
+          : `${hours} 小时`
         : `${Math.ceil(minutes / 1440)} 天`;
   const reason = provider.runtime.cooldownReason?.trim() ?? "";
   return {
