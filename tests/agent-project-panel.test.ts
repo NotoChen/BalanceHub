@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createRenderer, nextTick, reactive, ref } from "vue";
+import { useNowClock } from "../src/composables/useNowClock.ts";
 import { loadSource } from "./helpers/load-source.ts";
 import type {
   AgentProjectReport,
@@ -163,6 +164,9 @@ function panel(
       },
       "../../composables/useAgentSessions": {
         useAgentSessions: () => drawerSessions,
+      },
+      "../../composables/useNowClock": {
+        useNowClock,
       },
       "../../api/agent-projects": {
         getAgentProjects: async () => projectReport(),
