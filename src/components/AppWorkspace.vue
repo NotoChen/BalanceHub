@@ -19,7 +19,10 @@ import type {
 } from "../stores/providers";
 import type { ProviderAppImportTarget } from "../stores/provider-types";
 import type { ProviderCardTone } from "../utils/provider-display";
+import { providerCardStatusTone, providerHasNoAvailableBalance } from "../utils/provider-display";
+import { providerNeedsCheckIn } from "../utils/provider-actions";
 import { providerMatchesSearch } from "../utils/provider-filters";
+import { useAgentLifecycleStore } from "../stores/agent-lifecycle";
 import type { BackgroundTask } from "../composables/useBackgroundTaskCenter";
 import type { LivenessSettings } from "../utils/provider-liveness";
 
@@ -84,8 +87,33 @@ const agentRefreshing = ref(false);
 // 一整套面板，没必要压进中转站看板的首屏脚本里。
 const AgentDashboard = defineAsyncComponent(() => import("./agent-workspace/AgentDashboard.vue"));
 const AppCommandPalette = defineAsyncComponent(() => import("./AppCommandPalette.vue"));
+const AppActionInboxDrawer = defineAsyncComponent(() => import("./AppActionInboxDrawer.vue"));
+const lifecycleStore = useAgentLifecycleStore();
 const commandPaletteVisible = ref(false);
 const commandPaletteOpened = useFirstOpenLatch(() => commandPaletteVisible.value);
+const actionInboxVisible = ref(false);
+const actionInboxOpened = useFirstOpenLatch(() => actionInboxVisible.value);
+const inboxErrorCount = computed(() =>
+  props.providers.filter((provider) => providerCardStatusTone(provider) === "error").length,
+);
+const inboxAttentionCount = computed(() => {
+  let total = inboxErrorCount.value;
+  for (const provider of props.providers) {
+    if (!provider.runtime.enabled) continue;
+    const tone = providerCardStatusTone(provider);
+    if (tone === "warning" && providerNeedsCheckIn(provider)) total += 1;
+    else if (tone !== "error" && providerHasNoAvailableBalance(provider)) total += 1;
+  }
+  if (agentAvailable.value) {
+    const updatable = new Set(
+      (lifecycleStore.catalog?.targets ?? [])
+        .filter((target) => target.version?.state === "updateAvailable")
+        .map((target) => target.agentKind),
+    );
+    total += updatable.size;
+  }
+  return total;
+});
 const dashboard = ref<{ refresh: () => unknown } | null>(null);
 const currentSearch = computed(() => agentWorkspace.view === "agents" ? agentWorkspace.query : searchQuery.value);
 
@@ -121,6 +149,9 @@ function executeCommandPaletteAction(action: import("./AppCommandPalette.vue").C
       break;
     case "openAnnouncements":
       emit("openSiteAnnouncements");
+      break;
+    case "openActionInbox":
+      actionInboxVisible.value = true;
       break;
     case "checkForUpdate":
       emit("checkForUpdate");
@@ -232,6 +263,8 @@ const emit = defineEmits<{
     :announcement-total-count="announcementTotalCount"
     :announcement-unread-count="announcementUnreadCount"
     :announcement-error-count="announcementErrorCount"
+    :inbox-attention-count="inboxAttentionCount"
+    :inbox-error-count="inboxErrorCount"
     :background-tasks="backgroundTasks"
     :recent-background-tasks="recentBackgroundTasks"
     :background-task-count="backgroundTaskCount"
@@ -253,6 +286,7 @@ const emit = defineEmits<{
     @open-announcements="emit('openSiteAnnouncements')"
     @clear-background-tasks="emit('clearBackgroundTasks')"
     @open-command-palette="commandPaletteVisible = !commandPaletteVisible"
+    @open-action-inbox="actionInboxVisible = true"
     @settings="emit('settings')"
   />
 
@@ -339,5 +373,21 @@ const emit = defineEmits<{
     :agent-available="agentAvailable"
     @close="commandPaletteVisible = false"
     @execute="executeCommandPaletteAction"
+  />
+  <AppActionInboxDrawer
+    v-if="actionInboxOpened"
+    :visible="actionInboxVisible"
+    :providers="providers"
+    :agents="cliRuntime.agents"
+    :agent-available="agentAvailable"
+    :global-check-in-in-progress="globalCheckInInProgress"
+    @close="actionInboxVisible = false"
+    @reauthorize="emit('reauthorizeCard', $event)"
+    @refresh-provider="emit('refresh', $event)"
+    @check-in-provider="emit('checkIn', $event)"
+    @check-in-all="emit('checkInAll')"
+    @toggle-provider="emit('toggle', $event)"
+    @edit-provider="openProvider($event, true)"
+    @open-agent="(kind) => { agentWorkspace.setView('agents'); agentWorkspace.openPage('overview'); agentWorkspace.agentFilter = kind; }"
   />
 </template>

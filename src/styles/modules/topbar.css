@@ -427,6 +427,30 @@
   background: rgba(217, 119, 6, 0.08);
 }
 
+.topbar-icon-inbox {
+  --topbar-action-color: var(--surface-ink-soft);
+  --topbar-action-bg: rgba(148, 163, 184, 0.14);
+  --topbar-action-shadow: rgba(148, 163, 184, 0.16);
+}
+
+.topbar-icon-inbox.has-attention {
+  --topbar-action-color: #d97706;
+  --topbar-action-bg: rgba(217, 119, 6, 0.12);
+  --topbar-action-shadow: rgba(217, 119, 6, 0.18);
+  background: rgba(217, 119, 6, 0.09);
+}
+
+.topbar-icon-inbox.has-error {
+  --topbar-action-color: #e11d48;
+  --topbar-action-bg: rgba(225, 29, 72, 0.12);
+  --topbar-action-shadow: rgba(225, 29, 72, 0.18);
+  background: rgba(225, 29, 72, 0.09);
+}
+
+.topbar-action-badge.is-error {
+  background: #e11d48;
+}
+
 .topbar-action-badge {
   position: absolute;
   top: -3px;

@@ -285,6 +285,19 @@ button.provider-card-cli-signal:active {
   overflow: visible;
 }
 
+/* 渐进披露：静态扫视时弱化低频维护按钮与次级菜单，突出余额、健康灯与核心启动/切换动作；
+   悬停、键盘聚焦或展开下拉菜单时平滑恢复完整清晰度。 */
+.provider-card .is-secondary-action {
+  opacity: 0.42;
+  transition: opacity 0.16s ease;
+}
+
+.provider-card:hover .is-secondary-action,
+.provider-card:focus-within .is-secondary-action,
+.provider-card.workspace-card-interacting .is-secondary-action {
+  opacity: 1;
+}
+
 /* 续期状态是这张卡片当前最重要的一句话，独占一行；动作行因此保持整行宽度，
    不必为了 20px 的胶囊把一排图标折成两排。 */
 .provider-card .provider-card-footer-state .workspace-card-footer-meta {

@@ -42,6 +42,7 @@ export type CommandPaletteAction =
   | { type: "addProvider" }
   | { type: "openUsageSummary" }
   | { type: "openAnnouncements" }
+  | { type: "openActionInbox" }
   | { type: "checkForUpdate" }
   | { type: "settings" };
 
@@ -125,6 +126,15 @@ const allEntries = computed<PaletteEntry[]>(() => {
       keywords: "usage 用量 趋势 统计",
       icon: "usage",
       action: { type: "openUsageSummary" },
+    },
+    {
+      id: "action:inbox",
+      group: "快捷动作",
+      label: "打开待处理与异常中心",
+      subtitle: "集中修复认证失效、补签、余额耗尽与 Agent 更新",
+      keywords: "inbox issue error 异常 修复 待处理 巡检",
+      icon: "action",
+      action: { type: "openActionInbox" },
     },
     {
       id: "action:announcements",

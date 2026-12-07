@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CloudDownload,
   Ellipsis,
+  Inbox,
   LoaderCircle,
   Megaphone,
   RefreshCw,
@@ -43,12 +44,14 @@ const props = withDefaults(defineProps<{
   announcementTotalCount: number;
   announcementUnreadCount: number;
   announcementErrorCount: number;
+  inboxAttentionCount?: number;
+  inboxErrorCount?: number;
   backgroundTasks: BackgroundTask[];
   recentBackgroundTasks: BackgroundTask[];
   backgroundTaskCount: number;
   backgroundTaskAttentionCount: number;
   backgroundTaskAmbientCount: number;
-}>(), { workspaceView: "providers", agentAvailable: true, searchPlaceholder: "搜索名称、URL、用户或模型", backgroundTaskAttentionCount: 0, backgroundTaskAmbientCount: 0 });
+}>(), { workspaceView: "providers", agentAvailable: true, searchPlaceholder: "搜索名称、URL、用户或模型", inboxAttentionCount: 0, inboxErrorCount: 0, backgroundTaskAttentionCount: 0, backgroundTaskAmbientCount: 0 });
 
 const { commandAvailable, ensure: ensureHostCapabilities } = useHostCapabilities();
 void ensureHostCapabilities();
@@ -71,6 +74,7 @@ const emit = defineEmits<{
   clearBackgroundTasks: [];
   settings: [];
   openCommandPalette: [];
+  openActionInbox: [];
   startDrag: [event: MouseEvent];
   setSearchQuery: [value: string];
   setWorkspaceView: [value: AppWorkspaceView];
@@ -162,6 +166,9 @@ function handleGlobalShortcuts(event: KeyboardEvent) {
   if (key === ",") {
     event.preventDefault();
     emit("settings");
+  } else if (key === "i") {
+    event.preventDefault();
+    emit("openActionInbox");
   } else if (key === "1") {
     event.preventDefault();
     emit("setWorkspaceView", "providers");
@@ -394,6 +401,29 @@ const announcementTooltip = computed(() => {
           </a-button>
           <span v-if="announcementUnreadCount > 0" class="topbar-action-badge">
             {{ announcementUnreadCount > 99 ? "99+" : announcementUnreadCount }}
+          </span>
+        </span>
+      </a-tooltip>
+      <a-tooltip :content="inboxAttentionCount > 0 ? `待处理与异常中心（${inboxAttentionCount} 项待处理）` : '待处理与异常中心（当前正常）'">
+        <span class="topbar-action-anchor">
+          <a-button
+            class="topbar-icon-button topbar-icon-inbox"
+            :class="{
+              'has-attention': inboxAttentionCount > 0,
+              'has-error': inboxErrorCount > 0,
+            }"
+            shape="circle"
+            aria-label="打开待处理与异常中心"
+            @click="emit('openActionInbox')"
+          >
+            <template #icon><Inbox :size="18" :stroke-width="1.9" /></template>
+          </a-button>
+          <span
+            v-if="inboxAttentionCount > 0"
+            class="topbar-action-badge"
+            :class="{ 'is-error': inboxErrorCount > 0 }"
+          >
+            {{ inboxAttentionCount > 99 ? "99+" : inboxAttentionCount }}
           </span>
         </span>
       </a-tooltip>

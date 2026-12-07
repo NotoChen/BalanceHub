@@ -436,6 +436,7 @@ const menuListeners = {
       </CardIconButton>
 
       <CardIconButton
+        class="is-secondary-action"
         tone="edit"
         :title="`编辑${noun}`"
         :aria-label="`编辑${noun}`"
@@ -446,6 +447,7 @@ const menuListeners = {
       </CardIconButton>
 
       <CardIconButton
+        class="is-secondary-action"
         :tone="provider.runtime.enabled ? 'warning' : 'success'"
         :title="provider.runtime.enabled ? `停用${noun}` : `启用${noun}`"
         :aria-label="provider.runtime.enabled ? `停用${noun}` : `启用${noun}`"
@@ -461,6 +463,7 @@ const menuListeners = {
       </CardIconButton>
 
       <CardIconButton
+        class="is-secondary-action"
         tone="danger"
         :title="`删除${noun}`"
         :aria-label="`删除${noun}`"
@@ -472,6 +475,7 @@ const menuListeners = {
     </WorkspaceCardActionGroup>
 
     <ProviderCardActionMenus
+      class="is-secondary-action"
       :provider="provider"
       :probing-capabilities="probingCapabilities"
       v-on="menuListeners"

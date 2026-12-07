@@ -23,7 +23,8 @@ export const agentWorkspacePages: { value: AgentWorkspacePage; label: string; se
   { value: "sessions", label: "会话", searchPlaceholder: "搜索会话标题、ID 或正文" },
 ];
 
-/// 把 10 个细分页面收敛成 4 组一级视角，减少顶部导航压迫感，同时保持每个子页直达。
+/// 把 10 个细分页面收敛成 4 组一级视角：总览、项目、会话、能力与规则，
+/// 把高频的「项目」直接抬升为一级工作入口，把规则与资产配置收敛在一起。
 export const agentWorkspaceGroups: {
   id: AgentWorkspaceGroupId;
   label: string;
@@ -31,14 +32,14 @@ export const agentWorkspaceGroups: {
   pages: AgentWorkspacePage[];
 }[] = [
   { id: "overview", label: "总览", iconPage: "overview", pages: ["overview"] },
+  { id: "workspace", label: "项目", iconPage: "projects", pages: ["projects"] },
   { id: "sessions", label: "会话", iconPage: "sessions", pages: ["sessions"] },
   {
     id: "assets",
-    label: "资产配置",
-    iconPage: "library",
-    pages: ["library", "skill", "mcp", "extension", "hook", "instructions"],
+    label: "能力与规则",
+    iconPage: "instructions",
+    pages: ["instructions", "skill", "mcp", "extension", "hook", "library", "environments"],
   },
-  { id: "workspace", label: "项目与环境", iconPage: "projects", pages: ["projects", "environments"] },
 ];
 
 /** Navigation only. Native identities, capabilities and operations remain in their domain stores. */

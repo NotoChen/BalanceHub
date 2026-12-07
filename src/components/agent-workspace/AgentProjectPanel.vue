@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import type { AgentCliKind, AgentInstallation, AgentRuntimeSession, AgentRuntimeSnapshot, CliRuntimeSnapshot, Provider } from "../../stores/provider-types";
+import type { AgentCliKind, AgentInstallation, AgentRuntimeSession, AgentRuntimeSnapshot, CliRuntimeSnapshot, Provider, TemporaryCliLaunchContext } from "../../stores/provider-types";
+import { loadPinnedProviderIds } from "../../utils/provider-sort";
+import { providerCardStatusTone } from "../../utils/provider-display";
 import type { AgentSessionRow } from "../../stores/agent-session-types";
 import type {
   AgentProject,
@@ -77,7 +79,34 @@ const emit = defineEmits<{
   refreshRuntime: [];
   activateRuntime: [session: AgentRuntimeSession];
   openSessions: [workspaceIds: string[]];
+  launch: [provider: Provider, cliKind: AgentCliKind, context?: TemporaryCliLaunchContext];
 }>();
+
+const preferredLaunchProvider = computed(() => {
+  const candidates = props.providers.filter(
+    (provider) => provider.runtime.enabled && provider.actions.temporaryCli,
+  );
+  if (!candidates.length) return null;
+  const pinnedIds = new Set(loadPinnedProviderIds());
+  return (
+    candidates.find((provider) => pinnedIds.has(provider.identity.id) && providerCardStatusTone(provider) === "ok")
+    ?? candidates.find((provider) => providerCardStatusTone(provider) === "ok")
+    ?? candidates.find((provider) => pinnedIds.has(provider.identity.id))
+    ?? candidates[0]
+  );
+});
+
+function quickLaunchProject(project: AgentProject) {
+  const provider = preferredLaunchProvider.value;
+  if (!provider) {
+    Message.warning("请先启用一个支持临时 CLI 启动的中转站");
+    return;
+  }
+  const preferredAgent = project.agents[0]?.cliKind
+    ?? props.cliRuntime.agents[0]?.kind
+    ?? "claudeCode";
+  emit("launch", provider, preferredAgent, { workdir: project.path });
+}
 
 const VIEW_STORAGE_KEY = "balancehub.agent-projects.view";
 // 后端扫描按阶段超时（5 分钟）收口，前端只做兜底。
@@ -970,9 +999,11 @@ onBeforeUnmount(() => {
                 :running-sessions="projectRunningSessions(project.path, runningByPath)"
                 :now="now"
                 :busy="resumeBusyPath === project.path"
+                :can-launch="Boolean(preferredLaunchProvider)"
                 :activating-id="activatingId"
                 @open="openProject"
                 @resume="quickResume"
+                @launch="quickLaunchProject"
                 @context-menu="openContextMenu"
               />
             </div>
@@ -1065,8 +1096,10 @@ onBeforeUnmount(() => {
       :project="contextProject"
       :color="contextProject ? preferenceFor(contextProject.path).color : null"
       :hidden="Boolean(contextProject && preferenceFor(contextProject.path).hidden)"
+      :can-launch="Boolean(preferredLaunchProvider)"
       @close="closeContextMenu"
       @resume="(project) => void quickResume(project)"
+      @launch="quickLaunchProject"
       @details="openProject"
       @sessions="openProjectSessions"
       @set-color="(project, color) => void setColor(project, color)"

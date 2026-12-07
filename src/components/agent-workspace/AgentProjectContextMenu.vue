@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from "vue";
 import { Message } from "@arco-design/web-vue";
-import { Check, Copy, EyeOff, Folder, FolderOpen, MessageSquare, Play } from "@lucide/vue";
+import { Check, Copy, ExternalLink, EyeOff, Folder, FolderOpen, MessageSquare, Play, Terminal } from "@lucide/vue";
+import { openLocalDirectory } from "../../api/app";
+import { isWebHost } from "../../api/transport";
 import type { AgentProject } from "../../stores/agent-project-types";
 import { agentProjectColors, type AgentProjectColor } from "../../stores/agent-project-preference-types";
 import { agentProjectColorHex, projectName } from "../../utils/agent-project-display";
@@ -12,11 +14,13 @@ const props = defineProps<{
   project: AgentProject | null;
   color: AgentProjectColor | null;
   hidden: boolean;
+  canLaunch?: boolean;
 }>();
 
 const emit = defineEmits<{
   close: [];
   resume: [project: AgentProject];
+  launch: [project: AgentProject];
   details: [project: AgentProject];
   sessions: [project: AgentProject];
   setColor: [project: AgentProject, color: AgentProjectColor];
@@ -107,6 +111,23 @@ function pickHide() {
   emit("close");
   if (project) emit("toggleHidden", project, !props.hidden);
 }
+
+function pickLaunch() {
+  const project = props.project;
+  emit("close");
+  if (project) emit("launch", project);
+}
+
+async function openInFileManager() {
+  const project = props.project;
+  emit("close");
+  if (!project) return;
+  try {
+    await openLocalDirectory(project.path);
+  } catch (error) {
+    Message.error(error instanceof Error ? error.message : String(error));
+  }
+}
 </script>
 
 <template>
@@ -127,11 +148,17 @@ function pickHide() {
     <button type="button" role="menuitem" @click="pickResume">
       <Play :size="14" />继续最近会话
     </button>
+    <button v-if="canLaunch" type="button" role="menuitem" @click="pickLaunch">
+      <Terminal :size="14" />新会话一键开工
+    </button>
     <button type="button" role="menuitem" @click="pickDetails">
       <FolderOpen :size="14" />打开项目详情
     </button>
     <button type="button" role="menuitem" @click="pickSessions">
       <MessageSquare :size="14" />在会话页查看
+    </button>
+    <button v-if="!isWebHost" type="button" role="menuitem" @click="openInFileManager">
+      <ExternalLink :size="14" />在文件管理器打开
     </button>
     <button type="button" role="menuitem" @click="copyPath">
       <Copy :size="14" />复制项目路径

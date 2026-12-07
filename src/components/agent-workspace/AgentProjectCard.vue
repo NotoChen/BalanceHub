@@ -7,6 +7,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   Play,
+  Terminal,
 } from "@lucide/vue";
 import type { AgentProject } from "../../stores/agent-project-types";
 import type { AgentProjectPreference } from "../../stores/agent-project-preference-types";
@@ -33,6 +34,7 @@ const props = withDefaults(
     runningSessions: AgentRuntimeSession[];
     now: number;
     busy?: boolean;
+    canLaunch?: boolean;
     activatingId?: string | null;
   }>(),
   {
@@ -40,12 +42,14 @@ const props = withDefaults(
     offset: undefined,
     selected: false,
     busy: false,
+    canLaunch: false,
     activatingId: null,
   },
 );
 const emit = defineEmits<{
   open: [project: AgentProject];
   resume: [project: AgentProject];
+  launch: [project: AgentProject];
   contextMenu: [event: MouseEvent, project: AgentProject];
 }>();
 
@@ -202,6 +206,16 @@ const agentsLabel = computed(() =>
 
       <span class="agent-project-folder-actions">
         <button
+          v-if="canLaunch"
+          type="button"
+          class="agent-project-folder-icon"
+          aria-label="在此项目目录一键新开 CLI"
+          title="在此项目目录新开临时 CLI"
+          @click.stop="emit('launch', project)"
+        >
+          <Terminal :size="14" />
+        </button>
+        <button
           type="button"
           class="agent-project-folder-icon"
           aria-label="更多操作"
@@ -267,6 +281,16 @@ const agentsLabel = computed(() =>
       <Clock3 :size="11" />{{ lastLabel }}
     </span>
     <span class="agent-project-row-actions">
+      <button
+        v-if="canLaunch"
+        type="button"
+        class="agent-project-folder-icon"
+        aria-label="在此项目目录一键新开 CLI"
+        title="在此项目目录新开临时 CLI"
+        @click.stop="emit('launch', project)"
+      >
+        <Terminal :size="14" />
+      </button>
       <button
         type="button"
         class="agent-project-folder-open is-row"
