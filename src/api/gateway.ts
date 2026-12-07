@@ -1,12 +1,15 @@
-import { invoke, isWebHost } from "./transport.ts";
+import { invoke } from "./transport.ts";
 import type {
   GatewayConfig,
+  GatewayHealthProbeResult,
   GatewayRequestRecord,
+  GatewayRoutePreview,
   GatewayStatus,
 } from "../stores/provider-types";
 
+/** 桌面端与无界面服务端均通过同一网关命令层提供完整管控能力。 */
 export function isGatewayAvailable(): boolean {
-  return !isWebHost;
+  return true;
 }
 
 export function getGatewayStatus(): Promise<GatewayStatus> {
@@ -35,4 +38,18 @@ export function listGatewayLogs(limit = 100): Promise<GatewayRequestRecord[]> {
 
 export function clearGatewayCooldowns(): Promise<GatewayStatus> {
   return invoke<GatewayStatus>("clear_gateway_cooldowns");
+}
+
+export function previewGatewayRoute(
+  model: string,
+  protocol = "anthropicMessages",
+): Promise<GatewayRoutePreview> {
+  return invoke<GatewayRoutePreview>("preview_gateway_route", {
+    model,
+    protocol,
+  });
+}
+
+export function probeGatewayHealth(): Promise<GatewayHealthProbeResult> {
+  return invoke<GatewayHealthProbeResult>("probe_gateway_health");
 }

@@ -379,6 +379,11 @@ async fn dispatch(
     client: &str,
     clients: &Arc<ClientRegistry>,
 ) -> Result<Value, Value> {
+    if balancehub_gateway::api::COMMANDS.contains(&command) {
+        return balancehub_gateway::api::dispatch(command, args)
+            .await
+            .map_err(Value::String);
+    }
     if balancehub_agent::api::COMMANDS.contains(&command) {
         return balancehub_agent::api::dispatch(
             command,

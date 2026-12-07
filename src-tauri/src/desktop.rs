@@ -86,6 +86,8 @@ pub(crate) fn run() {
             regenerate_gateway_api_key,
             list_gateway_logs,
             clear_gateway_cooldowns,
+            preview_gateway_route,
+            probe_gateway_health,
             launch_temporary_cli,
             preview_temporary_cli_launch,
             get_temporary_cli_settings,
@@ -451,6 +453,7 @@ fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         startup_settings.launch_at_login_minimized,
     );
     let startup_gateway = std::sync::Arc::clone(&app_state.gateway);
+    balancehub_gateway::api::install(std::sync::Arc::clone(&startup_gateway));
     app.manage(app_state);
     if startup_settings.gateway.enabled {
         tauri::async_runtime::spawn(async move {

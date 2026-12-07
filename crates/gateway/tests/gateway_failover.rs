@@ -467,3 +467,163 @@ async fn gateway_translates_anthropic_messages_to_openai_chat_streaming_and_non_
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_translates_openai_chat_to_anthropic_messages_and_previews_route() {
+    let anthropic_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/messages",
+        post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            assert_eq!(
+                headers.get("x-api-key").and_then(|v| v.to_str().ok()),
+                Some("sk-anthropic-only")
+            );
+            assert_eq!(body["model"], "claude-sonnet-4-5");
+            assert_eq!(body["system"], "Be terse");
+            if body["stream"].as_bool().unwrap_or(false) {
+                let sse = concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":400,\"cache_read_input_tokens\":100}}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello codex\"}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"run_cmd\",\"input\":{}}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":90}}\n\n",
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "msg_ns_1",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": "claude-sonnet-4-5",
+                            "content": [{"type": "text", "text": "from claude"}],
+                            "stop_reason": "end_turn",
+                            "usage": {"input_tokens": 150, "output_tokens": 40}
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    ))
+    .await;
+
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut data = AppData::default();
+    data.settings.proxy_mode = balancehub_core::models::ProxyMode::NoProxy;
+    let mut anth_provider = make_provider(
+        "p-anth",
+        "AnthropicRelay",
+        &anthropic_upstream,
+        "sk-anthropic-only",
+        60.0,
+    );
+    anth_provider.capabilities.available_models = vec!["claude-sonnet-4-5".to_string()];
+    data.providers = vec![anth_provider];
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-rev".to_string(),
+        default_group_id: Some("grp-rev".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-rev".to_string(),
+            name: "Codex跑Claude".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["claude-*".to_string()],
+            members: vec![GatewayMember {
+                provider_id: "p-anth".to_string(),
+                api_key_local_id: None,
+                model_override: None,
+                upstream_protocol: GatewayUpstreamProtocol::AnthropicMessages,
+                enabled: true,
+            }],
+        }],
+        model_aliases: vec![balancehub_core::models::GatewayModelAlias {
+            from: "codex-default".to_string(),
+            to: "claude-sonnet-4-5".to_string(),
+        }],
+        failover: GatewayFailoverPolicy::default(),
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.unwrap();
+
+    // 1. 路由预演应解析别名并标出跨协议转换
+    let preview = manager.preview_route("codex-default", Some("openaiChat"));
+    assert_eq!(preview.resolved_model, "claude-sonnet-4-5");
+    assert_eq!(preview.group_name.as_deref(), Some("Codex跑Claude"));
+    assert_eq!(preview.candidates.len(), 1);
+    assert!(preview.candidates[0].will_translate);
+
+    // 2. 连通性自测应返回 ok 且汇聚模型
+    let health = manager.probe_health().await;
+    assert!(health.ok);
+    assert!(health.model_count >= 2);
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 3. 非流式 OpenAI Chat 请求 -> Anthropic 上游 -> OpenAI JSON 响应
+    let ns_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-rev")
+        .json(&json!({
+            "model": "codex-default",
+            "messages": [
+                {"role": "system", "content": "Be terse"},
+                {"role": "user", "content": "ping"}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ns_resp.status(), StatusCode::OK);
+    let ns_json: Value = ns_resp.json().await.unwrap();
+    assert_eq!(ns_json["choices"][0]["message"]["content"], "from claude");
+    assert_eq!(ns_json["usage"]["prompt_tokens"], 150);
+    assert_eq!(ns_json["usage"]["completion_tokens"], 40);
+
+    // 4. 流式 OpenAI Chat 请求 -> Anthropic SSE -> OpenAI SSE（含文本、tool_calls 与 usage）
+    let s_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-rev")
+        .json(&json!({
+            "model": "codex-default",
+            "stream": true,
+            "messages": [
+                {"role": "system", "content": "Be terse"},
+                {"role": "user", "content": "list files"}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(s_resp.status(), StatusCode::OK);
+    let sse = s_resp.text().await.unwrap();
+    assert!(sse.contains("hello codex"));
+    assert!(sse.contains("run_cmd"));
+    assert!(sse.contains("tool_calls"));
+    assert!(sse.contains("data: [DONE]"));
+
+    let logs = manager.recent_logs(10);
+    assert_eq!(logs.len(), 2);
+    assert!(logs[0].translated);
+    assert_eq!(logs[0].input_tokens, Some(400));
+    assert_eq!(logs[0].output_tokens, Some(90));
+    assert_eq!(logs[0].cached_tokens, Some(100));
+
+    manager.stop().await;
+}

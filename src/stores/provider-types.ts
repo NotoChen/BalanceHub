@@ -2154,7 +2154,10 @@ export interface GatewayFailoverPolicy {
   skipZeroBalance: boolean;
 }
 
-export type GatewayUpstreamProtocol = "passthrough" | "openaiChat";
+export type GatewayUpstreamProtocol =
+  | "passthrough"
+  | "openaiChat"
+  | "anthropicMessages";
 
 export interface GatewayMember {
   providerId: string;
@@ -2239,6 +2242,34 @@ export interface GatewayRequestRecord {
   cachedTokens: number | null;
   estimatedCostUsd: number | null;
   error: string | null;
+}
+
+export interface GatewayRoutePreviewCandidate {
+  providerId: string;
+  providerName: string;
+  targetModel: string;
+  upstreamProtocol: GatewayUpstreamProtocol;
+  willTranslate: boolean;
+  availableBalance: number | null;
+  unlimited: boolean;
+  cooledRemainingSecs: number | null;
+}
+
+export interface GatewayRoutePreview {
+  requestedModel: string;
+  resolvedModel: string;
+  protocol: string;
+  groupId: string | null;
+  groupName: string | null;
+  strategy: GatewayRoutingStrategy;
+  candidates: GatewayRoutePreviewCandidate[];
+}
+
+export interface GatewayHealthProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  modelCount: number;
+  message: string;
 }
 
 export interface LivenessPlaceholderPool {

@@ -21,6 +21,7 @@ pub struct RoutingPlan {
     pub resolved_model: String,
     pub group_id: Option<String>,
     pub group_name: Option<String>,
+    pub strategy: GatewayRoutingStrategy,
     pub candidates: Vec<RoutedCandidate>,
 }
 
@@ -180,6 +181,16 @@ struct MatchedPool {
     members: Vec<RawCandidateMember>,
 }
 
+/// 无副作用预演路由链路（不推进轮询计数器）。
+pub fn preview_candidates(
+    data: &AppData,
+    requested_model: &str,
+    cooldowns: &CooldownStore,
+) -> RoutingPlan {
+    let dummy_rr = AtomicU64::new(0);
+    select_candidates(data, requested_model, cooldowns, &dummy_rr)
+}
+
 /// 根据当前中转站池、路由组策略、余额与冷却表计算有序候选链路。
 pub fn select_candidates(
     data: &AppData,
@@ -314,6 +325,7 @@ pub fn select_candidates(
         resolved_model,
         group_id: pool.group_id,
         group_name: pool.group_name,
+        strategy: pool.strategy,
         candidates: active,
     }
 }

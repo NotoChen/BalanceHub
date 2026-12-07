@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "../api/transport";
 import { Message } from "@arco-design/web-vue";
 import {
   Activity,
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
+  Compass,
   Copy,
   Eye,
   EyeOff,
@@ -19,10 +21,13 @@ import {
 } from "@lucide/vue";
 import type {
   GatewayConfig,
+  GatewayHealthProbeResult,
   GatewayRequestRecord,
+  GatewayRoutePreview,
   GatewayRoutingGroup,
   GatewayRoutingStrategy,
   GatewayStatus,
+  GatewayUpstreamProtocol,
   Provider,
 } from "../stores/provider-types";
 import { useSettingsStore } from "../stores/settings";
@@ -31,13 +36,15 @@ import {
   getGatewayStatus,
   isGatewayAvailable,
   listGatewayLogs,
+  previewGatewayRoute,
+  probeGatewayHealth,
   regenerateGatewayApiKey,
   saveGatewayConfig,
   startGateway,
   stopGateway,
 } from "../api/gateway";
 import { copyText } from "../composables/useClipboard";
-import { providerCardTitle, providerProtocolLabel } from "../utils/provider-display";
+import { providerCardStatusTone, providerCardTitle, providerProtocolLabel } from "../utils/provider-display";
 import { withTimeout } from "../utils/promise-timeout";
 
 const props = defineProps<{
@@ -58,6 +65,12 @@ const busy = ref(false);
 const saving = ref(false);
 const revealKey = ref(false);
 const errorMessage = ref("");
+const probing = ref(false);
+const probeResult = ref<GatewayHealthProbeResult | null>(null);
+const previewModel = ref("claude-sonnet-4-5");
+const previewProtocol = ref<"anthropicMessages" | "openaiChat">("anthropicMessages");
+const previewLoading = ref(false);
+const routePreview = ref<GatewayRoutePreview | null>(null);
 let unlistenRequest: UnlistenFn | null = null;
 let loadRevision = 0;
 
@@ -123,6 +136,59 @@ const agentSnippets = computed(() => {
 function providerName(providerId: string): string {
   const found = props.providers.find((item) => item.identity.id === providerId);
   return found ? providerCardTitle(found) : providerId;
+}
+
+function providerSummaryBadge(providerId: string): { text: string; tone: string } | null {
+  const found = props.providers.find((item) => item.identity.id === providerId);
+  if (!found) return null;
+  const tone = providerCardStatusTone(found);
+  if (tone === "error") return { text: "异常", tone: "error" };
+  if (found.quota.unlimited) return { text: "不限额", tone: "ok" };
+  if (found.quota.known) {
+    const sym = found.quota.currencySymbol || "$";
+    const avail = Number.isFinite(found.quota.available) ? found.quota.available : 0;
+    return { text: `${sym}${avail.toFixed(2)}`, tone: avail <= 0 ? "warn" : "ok" };
+  }
+  return { text: "已启用", tone: "muted" };
+}
+
+function addModelAlias() {
+  draft.value.modelAliases.push({ from: "", to: "" });
+}
+
+function removeModelAlias(index: number) {
+  draft.value.modelAliases.splice(index, 1);
+}
+
+async function runHealthProbe() {
+  if (probing.value) return;
+  probing.value = true;
+  try {
+    probeResult.value = await withTimeout(probeGatewayHealth(), 8000, "探测网关连通性超时");
+    if (probeResult.value.ok) Message.success(probeResult.value.message);
+    else Message.warning(probeResult.value.message);
+  } catch (err) {
+    Message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    probing.value = false;
+  }
+}
+
+async function runRoutePreview() {
+  const model = previewModel.value.trim();
+  if (!model || previewLoading.value) return;
+  previewLoading.value = true;
+  try {
+    routePreview.value = await withTimeout(
+      previewGatewayRoute(model, previewProtocol.value),
+      8000,
+      "预演路由链路超时",
+    );
+  } catch (err) {
+    Message.error(err instanceof Error ? err.message : String(err));
+  } finally {
+    previewLoading.value = false;
+  }
 }
 
 function protocolLabel(protocol: string): string {
@@ -416,6 +482,16 @@ onBeforeUnmount(detachListener);
           </div>
           <div class="gateway-hero-actions">
             <a-button
+              v-if="status?.running"
+              size="small"
+              :loading="probing"
+              title="实测本机网关 /v1/models 鉴权连通性与延迟"
+              @click="runHealthProbe"
+            >
+              <template #icon><CheckCircle2 :size="13" /></template>
+              连通自测
+            </a-button>
+            <a-button
               :type="status?.running ? 'outline' : 'primary'"
               :status="status?.running ? 'danger' : 'normal'"
               :loading="busy"
@@ -426,6 +502,16 @@ onBeforeUnmount(detachListener);
             </a-button>
           </div>
         </section>
+
+        <a-alert
+          v-if="probeResult"
+          :type="probeResult.ok ? 'success' : 'warning'"
+          show-icon
+          closable
+          @close="probeResult = null"
+        >
+          {{ probeResult.message }}
+        </a-alert>
 
         <a-alert v-if="errorMessage || status?.lastError" type="error" show-icon>
           {{ errorMessage || status?.lastError }}
@@ -586,21 +672,27 @@ onBeforeUnmount(detachListener);
                 <div v-for="(member, mIdx) in group.members" :key="`${group.id}-${member.providerId}`" class="gateway-member-row">
                   <span class="gateway-member-rank">{{ mIdx + 1 }}</span>
                   <strong class="gateway-member-name">{{ providerName(member.providerId) }}</strong>
+                  <span
+                    v-if="providerSummaryBadge(member.providerId)"
+                    class="gateway-member-balance"
+                    :class="`is-${providerSummaryBadge(member.providerId)?.tone}`"
+                  >{{ providerSummaryBadge(member.providerId)?.text }}</span>
                   <a-select
                     :model-value="member.upstreamProtocol ?? 'passthrough'"
                     size="mini"
-                    style="max-width: 122px"
-                    title="同协议透传，或将 Claude Code (Anthropic) 请求跨协议转为 OpenAI Chat"
-                    @update:model-value="member.upstreamProtocol = $event as 'passthrough' | 'openaiChat'"
+                    style="max-width: 128px"
+                    title="同协议透传，或执行 Anthropic ↔ OpenAI 双向流式互转"
+                    @update:model-value="member.upstreamProtocol = $event as GatewayUpstreamProtocol"
                   >
                     <a-option value="passthrough">同协议透传</a-option>
                     <a-option value="openaiChat">转 OpenAI</a-option>
+                    <a-option value="anthropicMessages">转 Anthropic</a-option>
                   </a-select>
                   <a-input
                     :model-value="member.modelOverride ?? ''"
                     size="mini"
-                    placeholder="可选：覆写上游模型名"
-                    style="max-width: 145px"
+                    placeholder="可选：覆写模型名"
+                    style="max-width: 135px"
                     @update:model-value="member.modelOverride = String($event).trim() || null"
                   />
                   <div class="gateway-member-ops">
@@ -624,6 +716,74 @@ onBeforeUnmount(detachListener);
                   </a-option>
                 </a-select>
               </div>
+            </div>
+          </section>
+
+          <!-- 模型别名映射 -->
+          <section class="gateway-card">
+            <header class="gateway-card-head">
+              <h3>模型别名映射</h3>
+              <a-button size="mini" type="outline" @click="addModelAlias">
+                <template #icon><Plus :size="12" /></template>添加别名
+              </a-button>
+            </header>
+            <p v-if="!draft.modelAliases.length" class="gateway-hint" style="margin: 0">
+              例如将 Claude Code 请求的 <code>claude-haiku-4-5</code> 自动映射为低价模型 <code>gpt-4o-mini</code> 或 <code>deepseek-chat</code>。
+            </p>
+            <div v-else class="gateway-alias-list">
+              <div v-for="(alias, idx) in draft.modelAliases" :key="idx" class="gateway-alias-row">
+                <a-input v-model="alias.from" size="small" placeholder="请求模型名（如 claude-haiku-4-5）" />
+                <span class="gateway-alias-arrow">→</span>
+                <a-input v-model="alias.to" size="small" placeholder="映射目标模型（如 deepseek-chat）" />
+                <a-button size="mini" type="text" status="danger" @click="removeModelAlias(idx)">
+                  <template #icon><Trash2 :size="13" /></template>
+                </a-button>
+              </div>
+            </div>
+          </section>
+
+          <!-- 路由链路实时预演 -->
+          <section class="gateway-card">
+            <header class="gateway-card-head">
+              <h3>路由链路预演（Dry-Run）</h3>
+              <span class="gateway-hint">基于已保存配置预测实际命中与故障转移顺序</span>
+            </header>
+            <div class="gateway-preview-bar">
+              <a-select v-model="previewProtocol" size="small" style="max-width: 155px">
+                <a-option value="anthropicMessages">Anthropic 入口</a-option>
+                <a-option value="openaiChat">OpenAI 入口</a-option>
+              </a-select>
+              <a-input
+                v-model="previewModel"
+                size="small"
+                placeholder="输入模型名（如 claude-sonnet-4-5 / gpt-5）"
+                @press-enter="runRoutePreview"
+              />
+              <a-button size="small" type="primary" :loading="previewLoading" @click="runRoutePreview">
+                <template #icon><Compass :size="13" /></template>预演
+              </a-button>
+            </div>
+            <div v-if="routePreview" class="gateway-preview-result">
+              <div class="gateway-preview-summary">
+                <span>命中路由组：<strong>{{ routePreview.groupName || "自动健康兜底池" }}</strong></span>
+                <span v-if="routePreview.resolvedModel !== routePreview.requestedModel">
+                  别名解析：<code>{{ routePreview.requestedModel }}</code> → <code>{{ routePreview.resolvedModel }}</code>
+                </span>
+              </div>
+              <div v-if="!routePreview.candidates.length" class="gateway-hint">
+                当前没有可用候选节点（请检查已启用中转站、API Key 或余额）。
+              </div>
+              <ol v-else class="gateway-preview-chain">
+                <li v-for="(item, idx) in routePreview.candidates" :key="`${item.providerId}-${idx}`">
+                  <span class="gateway-member-rank">{{ idx + 1 }}</span>
+                  <strong>{{ item.providerName }}</strong>
+                  <code>{{ item.targetModel }}</code>
+                  <span v-if="item.willTranslate" class="gateway-translated-pill">跨协议</span>
+                  <span v-if="item.cooledRemainingSecs" class="gateway-failover-pill">冷却 {{ item.cooledRemainingSecs }}s</span>
+                  <span v-else-if="item.unlimited" class="gateway-cost-pill">不限额</span>
+                  <span v-else-if="item.availableBalance != null" class="gateway-cost-pill">${{ item.availableBalance.toFixed(2) }}</span>
+                </li>
+              </ol>
             </div>
           </section>
         </div>
@@ -1180,6 +1340,98 @@ onBeforeUnmount(detachListener);
   color: rgb(var(--green-6));
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.gateway-hero-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gateway-member-balance {
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gateway-member-balance.is-ok {
+  background: color-mix(in srgb, rgb(var(--green-6)) 13%, transparent);
+  color: rgb(var(--green-6));
+}
+
+.gateway-member-balance.is-warn {
+  background: color-mix(in srgb, rgb(var(--orange-6)) 15%, transparent);
+  color: rgb(var(--orange-6));
+}
+
+.gateway-member-balance.is-error {
+  background: color-mix(in srgb, rgb(var(--red-6)) 15%, transparent);
+  color: rgb(var(--red-6));
+}
+
+.gateway-member-balance.is-muted {
+  background: var(--color-fill-2);
+  color: var(--color-text-3);
+}
+
+.gateway-alias-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.gateway-alias-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gateway-alias-arrow {
+  color: var(--color-text-3);
+  font-size: 12px;
+}
+
+.gateway-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gateway-preview-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--color-border-2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--color-fill-1);
+  font-size: 12px;
+}
+
+.gateway-preview-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--color-text-2);
+}
+
+.gateway-preview-chain {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gateway-preview-chain li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
 }
 
 .gateway-log-chain,

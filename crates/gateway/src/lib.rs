@@ -5,6 +5,7 @@
 //! - 复用 `balancehub-core` 的中转站凭据、余额、测活健康度、价目表与代理客户端；
 //! - 在首字节吐出前遇到 `429` / `5xx` / 连接异常时自动冷却并无缝切换备用节点。
 
+pub mod api;
 pub mod router;
 pub mod server;
 pub mod telemetry;
@@ -13,7 +14,10 @@ pub mod upstream;
 pub mod usage;
 
 use balancehub_core::{
-    models::{GatewayConfig, GatewayRequestRecord, GatewayStatus},
+    models::{
+        GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord, GatewayRoutePreview,
+        GatewayRoutePreviewCandidate, GatewayStatus, GatewayUpstreamProtocol,
+    },
     state::CoreState,
     util::unix_millis,
 };
@@ -214,6 +218,126 @@ impl GatewayManager {
 
     pub fn clear_cooldowns(&self) {
         self.cooldowns.clear_all();
+    }
+
+    pub fn core(&self) -> &Arc<CoreState> {
+        &self.core
+    }
+
+    /// 零副作用预演指定模型在当前路由配置下的命中链路与故障转移顺序。
+    pub fn preview_route(&self, model: &str, protocol: Option<&str>) -> GatewayRoutePreview {
+        let data = self
+            .core
+            .data
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let proto_str = protocol.unwrap_or("anthropicMessages");
+        let plan = router::preview_candidates(&data, model, &self.cooldowns);
+        let candidates = plan
+            .candidates
+            .into_iter()
+            .map(|candidate| {
+                let will_translate = matches!(
+                    (proto_str, candidate.upstream_protocol),
+                    ("anthropicMessages", GatewayUpstreamProtocol::OpenAiChat)
+                        | ("openaiChat", GatewayUpstreamProtocol::AnthropicMessages)
+                );
+                GatewayRoutePreviewCandidate {
+                    provider_id: candidate.provider.identity.id.clone(),
+                    provider_name: candidate.provider.display_label(),
+                    target_model: candidate.target_model,
+                    upstream_protocol: candidate.upstream_protocol,
+                    will_translate,
+                    available_balance: candidate
+                        .provider
+                        .quota
+                        .known
+                        .then_some(candidate.provider.quota.available),
+                    unlimited: candidate.provider.quota.unlimited,
+                    cooled_remaining_secs: candidate
+                        .cooled_remaining_ms
+                        .map(|ms| (ms.max(0) as u64).div_ceil(1000)),
+                }
+            })
+            .collect();
+
+        GatewayRoutePreview {
+            requested_model: plan.requested_model,
+            resolved_model: plan.resolved_model,
+            protocol: proto_str.to_string(),
+            group_id: plan.group_id,
+            group_name: plan.group_name,
+            strategy: plan.strategy,
+            candidates,
+        }
+    }
+
+    /// 主动探测本机网关 `/health` 与 `/v1/models` 鉴权连通性。
+    pub async fn probe_health(&self) -> GatewayHealthProbeResult {
+        let current = self.status();
+        if !current.running {
+            return GatewayHealthProbeResult {
+                ok: false,
+                latency_ms: 0,
+                model_count: 0,
+                message: "本地网关当前未运行".to_string(),
+            };
+        }
+        let started = std::time::Instant::now();
+        let client = match reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+        {
+            Ok(c) => c,
+            Err(err) => {
+                return GatewayHealthProbeResult {
+                    ok: false,
+                    latency_ms: 0,
+                    model_count: 0,
+                    message: format!("创建探测客户端失败: {err}"),
+                };
+            }
+        };
+        let url = format!("{}/v1/models", current.base_url);
+        let mut req = client.get(&url);
+        if !current.api_key.trim().is_empty() {
+            req = req.header("authorization", format!("Bearer {}", current.api_key));
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let latency_ms = started.elapsed().as_millis() as u64;
+                if !resp.status().is_success() {
+                    return GatewayHealthProbeResult {
+                        ok: false,
+                        latency_ms,
+                        model_count: 0,
+                        message: format!("网关返回 HTTP {}", resp.status().as_u16()),
+                    };
+                }
+                let model_count = resp
+                    .json::<serde_json::Value>()
+                    .await
+                    .ok()
+                    .and_then(|val| val.get("data").and_then(|d| d.as_array()).map(Vec::len))
+                    .unwrap_or(0);
+                GatewayHealthProbeResult {
+                    ok: true,
+                    latency_ms,
+                    model_count,
+                    message: format!(
+                        "本地网关响应正常（{latency_ms}ms，汇聚 {model_count} 个模型）"
+                    ),
+                }
+            }
+            Err(err) => GatewayHealthProbeResult {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                model_count: 0,
+                message: format!("无法连接本地网关: {err}"),
+            },
+        }
     }
 
     pub fn round_robin_count(&self) -> u64 {

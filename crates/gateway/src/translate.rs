@@ -659,6 +659,553 @@ fn push_sse(out: &mut String, event: &str, data: &Value) {
     out.push_str("\n\n");
 }
 
+/// 将 OpenAI Chat Completions 请求体转换为 Anthropic Messages 请求体。
+/// 支持 system/developer 消息、user/assistant 文本、`tool_calls` → `tool_use`、`tool` → `tool_result`、
+/// `tools` 定义与 `tool_choice`。
+pub fn translate_openai_to_anthropic_request(
+    body: &[u8],
+    target_model: &str,
+) -> Result<Vec<u8>, String> {
+    let input: Value =
+        serde_json::from_slice(body).map_err(|err| format!("解析 OpenAI 请求体失败: {err}"))?;
+    let Some(obj) = input.as_object() else {
+        return Err("OpenAI 请求体必须是 JSON 对象".to_string());
+    };
+
+    let model = if !target_model.trim().is_empty() {
+        target_model.trim().to_string()
+    } else {
+        obj.get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let mut system_parts: Vec<String> = Vec::new();
+    let mut out_messages: Vec<Value> = Vec::new();
+
+    if let Some(messages) = obj.get("messages").and_then(Value::as_array) {
+        for msg in messages {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+            let content = msg.get("content").unwrap_or(&Value::Null);
+            match role {
+                "system" | "developer" => {
+                    let text = extract_text_from_openai_content(content);
+                    if !text.is_empty() {
+                        system_parts.push(text);
+                    }
+                }
+                "tool" => {
+                    let tool_use_id = msg
+                        .get("tool_call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("toolu_0");
+                    let text = extract_text_from_openai_content(content);
+                    let block = json!({
+                        "type": "tool_result",
+                        "tool_use_id": tool_use_id,
+                        "content": text
+                    });
+                    // Anthropic 要求连续的 tool_result 归入同一条 user 消息。
+                    if let Some(last) = out_messages.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some("user") {
+                            if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut)
+                            {
+                                arr.push(block);
+                                continue;
+                            }
+                        }
+                    }
+                    out_messages.push(json!({ "role": "user", "content": [block] }));
+                }
+                "assistant" => {
+                    let mut blocks: Vec<Value> = Vec::new();
+                    let text = extract_text_from_openai_content(content);
+                    if !text.is_empty() {
+                        blocks.push(json!({ "type": "text", "text": text }));
+                    }
+                    if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+                        for call in calls {
+                            let id = call.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
+                            let name = call
+                                .get("function")
+                                .and_then(|f| f.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let args_raw = call
+                                .get("function")
+                                .and_then(|f| f.get("arguments"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("{}");
+                            let input_val: Value =
+                                serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
+                            blocks.push(json!({
+                                "type": "tool_use",
+                                "id": id,
+                                "name": name,
+                                "input": input_val
+                            }));
+                        }
+                    }
+                    if blocks.is_empty() {
+                        blocks.push(json!({ "type": "text", "text": "" }));
+                    }
+                    out_messages.push(json!({ "role": "assistant", "content": blocks }));
+                }
+                _ => {
+                    let text = extract_text_from_openai_content(content);
+                    let block = json!({ "type": "text", "text": text });
+                    if let Some(last) = out_messages.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some("user") {
+                            if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut)
+                            {
+                                arr.push(block);
+                                continue;
+                            }
+                        }
+                    }
+                    out_messages.push(json!({ "role": "user", "content": [block] }));
+                }
+            }
+        }
+    }
+
+    let mut out = Map::new();
+    out.insert("model".to_string(), Value::String(model));
+    out.insert("messages".to_string(), Value::Array(out_messages));
+    let max_tokens = obj
+        .get("max_completion_tokens")
+        .or_else(|| obj.get("max_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(4096);
+    out.insert("max_tokens".to_string(), json!(max_tokens));
+
+    if !system_parts.is_empty() {
+        out.insert(
+            "system".to_string(),
+            Value::String(system_parts.join("\n\n")),
+        );
+    }
+    if let Some(temp) = obj.get("temperature") {
+        out.insert("temperature".to_string(), temp.clone());
+    }
+    if let Some(top_p) = obj.get("top_p") {
+        out.insert("top_p".to_string(), top_p.clone());
+    }
+    if let Some(stop) = obj.get("stop") {
+        if let Some(s) = stop.as_str() {
+            out.insert("stop_sequences".to_string(), json!([s]));
+        } else if stop.is_array() {
+            out.insert("stop_sequences".to_string(), stop.clone());
+        }
+    }
+    let is_stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    out.insert("stream".to_string(), Value::Bool(is_stream));
+
+    if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
+        let converted: Vec<Value> = tools
+            .iter()
+            .filter_map(|tool| {
+                let func = tool.get("function").unwrap_or(tool);
+                let name = func.get("name").and_then(Value::as_str)?;
+                let description = func
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let input_schema = func
+                    .get("parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+                Some(json!({
+                    "name": name,
+                    "description": description,
+                    "input_schema": input_schema
+                }))
+            })
+            .collect();
+        if !converted.is_empty() {
+            out.insert("tools".to_string(), Value::Array(converted));
+        }
+    }
+
+    if let Some(choice) = obj.get("tool_choice") {
+        if let Some(s) = choice.as_str() {
+            match s {
+                "auto" => {
+                    out.insert("tool_choice".to_string(), json!({ "type": "auto" }));
+                }
+                "required" => {
+                    out.insert("tool_choice".to_string(), json!({ "type": "any" }));
+                }
+                _ => {}
+            }
+        } else if let Some(name) = choice
+            .get("function")
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+        {
+            out.insert(
+                "tool_choice".to_string(),
+                json!({ "type": "tool", "name": name }),
+            );
+        }
+    }
+
+    serde_json::to_vec(&Value::Object(out))
+        .map_err(|err| format!("序列化转换后的 Anthropic 请求失败: {err}"))
+}
+
+fn extract_text_from_openai_content(value: &Value) -> String {
+    if let Some(s) = value.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = value.as_array() {
+        return arr
+            .iter()
+            .filter_map(|part| {
+                if let Some(s) = part.as_str() {
+                    Some(s.to_string())
+                } else if part.get("type").and_then(Value::as_str) == Some("text") {
+                    part.get("text")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    String::new()
+}
+
+fn map_anthropic_stop_to_openai(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("tool_use") => "tool_calls",
+        Some("max_tokens") => "length",
+        _ => "stop",
+    }
+}
+
+/// 将非流式 Anthropic Messages 响应转换为 OpenAI Chat Completions 响应。
+pub fn translate_anthropic_to_openai_response(
+    body: &[u8],
+    requested_model: &str,
+) -> Result<(Vec<u8>, ExtractedUsage), String> {
+    let val: Value =
+        serde_json::from_slice(body).map_err(|err| format!("解析 Anthropic 响应体失败: {err}"))?;
+    let usage = extract_usage_from_value(GatewayProtocol::AnthropicMessages, &val);
+
+    let id = val
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("chatcmpl_balancehub");
+    let model = val
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(requested_model);
+
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut reasoning_parts: Vec<String> = Vec::new();
+    let mut tool_calls: Vec<Value> = Vec::new();
+
+    if let Some(blocks) = val.get("content").and_then(Value::as_array) {
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(t) = block.get("text").and_then(Value::as_str) {
+                        text_parts.push(t.to_string());
+                    }
+                }
+                Some("thinking") => {
+                    if let Some(t) = block.get("thinking").and_then(Value::as_str) {
+                        reasoning_parts.push(t.to_string());
+                    }
+                }
+                Some("tool_use") => {
+                    let call_id = block.get("id").and_then(Value::as_str).unwrap_or("call_0");
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                    let args = block
+                        .get("input")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "{}".to_string());
+                    tool_calls.push(json!({
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": args
+                        }
+                    }));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut message = Map::new();
+    message.insert("role".to_string(), Value::String("assistant".to_string()));
+    let content_text = text_parts.join("");
+    if !content_text.is_empty() || tool_calls.is_empty() {
+        message.insert("content".to_string(), Value::String(content_text));
+    } else {
+        message.insert("content".to_string(), Value::Null);
+    }
+    if !reasoning_parts.is_empty() {
+        message.insert(
+            "reasoning_content".to_string(),
+            Value::String(reasoning_parts.join("")),
+        );
+    }
+    if !tool_calls.is_empty() {
+        message.insert("tool_calls".to_string(), Value::Array(tool_calls));
+    }
+
+    let finish_reason =
+        map_anthropic_stop_to_openai(val.get("stop_reason").and_then(Value::as_str));
+    let input_tokens = usage.input_tokens.unwrap_or(0);
+    let output_tokens = usage.output_tokens.unwrap_or(0);
+
+    let openai = json!({
+        "id": id,
+        "object": "chat.completion",
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": Value::Object(message),
+            "finish_reason": finish_reason
+        }],
+        "usage": {
+            "prompt_tokens": input_tokens,
+            "completion_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "prompt_tokens_details": {
+                "cached_tokens": usage.cached_tokens.unwrap_or(0)
+            }
+        }
+    });
+
+    let encoded =
+        serde_json::to_vec(&openai).map_err(|err| format!("序列化 OpenAI 响应失败: {err}"))?;
+    Ok((encoded, usage))
+}
+
+/// 有状态流式翻译器：把 Anthropic Messages SSE 事件流实时翻译为 OpenAI Chat Completions SSE 块。
+pub struct AnthropicToOpenAiSseTranslator {
+    id: String,
+    model: String,
+    pending: String,
+    finished: bool,
+    sent_role: bool,
+    next_tool_index: usize,
+    block_to_tool_index: BTreeMap<usize, usize>,
+    finish_reason: &'static str,
+    usage: ExtractedUsage,
+}
+
+impl AnthropicToOpenAiSseTranslator {
+    pub fn new(model: String) -> Self {
+        Self {
+            id: "chatcmpl_balancehub".to_string(),
+            model,
+            pending: String::new(),
+            finished: false,
+            sent_role: false,
+            next_tool_index: 0,
+            block_to_tool_index: BTreeMap::new(),
+            finish_reason: "stop",
+            usage: ExtractedUsage::default(),
+        }
+    }
+
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        self.pending.push_str(&String::from_utf8_lossy(chunk));
+        let mut out = String::new();
+        while let Some(idx) = self.pending.find('\n') {
+            let line = self.pending[..idx].trim().to_string();
+            self.pending.drain(..=idx);
+            self.process_line(&line, &mut out);
+        }
+        out.into_bytes()
+    }
+
+    pub fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        let mut out = String::new();
+        let remaining = self.pending.trim().to_string();
+        self.pending.clear();
+        if !remaining.is_empty() {
+            self.process_line(&remaining, &mut out);
+        }
+        if !self.finished {
+            self.emit_done(&mut out);
+        }
+        (out.into_bytes(), self.usage.clone())
+    }
+
+    fn emit_chunk(&mut self, delta: Value, finish_reason: Option<&str>, out: &mut String) {
+        let chunk = json!({
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "model": self.model,
+            "choices": [{
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason
+            }]
+        });
+        out.push_str("data: ");
+        out.push_str(&chunk.to_string());
+        out.push_str("\n\n");
+    }
+
+    fn emit_done(&mut self, out: &mut String) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        self.emit_chunk(json!({}), Some(self.finish_reason), out);
+        if !self.usage.is_empty() {
+            let input = self.usage.input_tokens.unwrap_or(0);
+            let output = self.usage.output_tokens.unwrap_or(0);
+            let usage_chunk = json!({
+                "id": self.id,
+                "object": "chat.completion.chunk",
+                "model": self.model,
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": input,
+                    "completion_tokens": output,
+                    "total_tokens": input + output,
+                    "prompt_tokens_details": {
+                        "cached_tokens": self.usage.cached_tokens.unwrap_or(0)
+                    }
+                }
+            });
+            out.push_str("data: ");
+            out.push_str(&usage_chunk.to_string());
+            out.push_str("\n\n");
+        }
+        out.push_str("data: [DONE]\n\n");
+    }
+
+    fn process_line(&mut self, line: &str, out: &mut String) {
+        let Some(data) = line.strip_prefix("data:") else {
+            return;
+        };
+        let trimmed = data.trim();
+        if trimmed.is_empty() || trimmed == "[DONE]" {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            return;
+        };
+
+        let chunk_usage = extract_usage_from_value(GatewayProtocol::AnthropicMessages, &val);
+        self.usage.merge_from(&chunk_usage);
+
+        match val.get("type").and_then(Value::as_str) {
+            Some("message_start") => {
+                if let Some(msg) = val.get("message") {
+                    if let Some(id) = msg.get("id").and_then(Value::as_str) {
+                        self.id = id.to_string();
+                    }
+                    if let Some(m) = msg
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.model = m.to_string();
+                    }
+                }
+                if !self.sent_role {
+                    self.sent_role = true;
+                    self.emit_chunk(json!({ "role": "assistant" }), None, out);
+                }
+            }
+            Some("content_block_start") => {
+                let block_idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(block) = val.get("content_block") {
+                    if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                        let tool_idx = self.next_tool_index;
+                        self.next_tool_index += 1;
+                        self.block_to_tool_index.insert(block_idx, tool_idx);
+                        let call_id = block.get("id").and_then(Value::as_str).unwrap_or("call_0");
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                        self.emit_chunk(
+                            json!({
+                                "tool_calls": [{
+                                    "index": tool_idx,
+                                    "id": call_id,
+                                    "type": "function",
+                                    "function": { "name": name, "arguments": "" }
+                                }]
+                            }),
+                            None,
+                            out,
+                        );
+                    }
+                }
+            }
+            Some("content_block_delta") => {
+                let block_idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(delta) = val.get("delta") {
+                    match delta.get("type").and_then(Value::as_str) {
+                        Some("text_delta") => {
+                            if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                                self.emit_chunk(json!({ "content": text }), None, out);
+                            }
+                        }
+                        Some("thinking_delta") => {
+                            if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
+                                self.emit_chunk(
+                                    json!({ "reasoning_content": thinking }),
+                                    None,
+                                    out,
+                                );
+                            }
+                        }
+                        Some("input_json_delta") => {
+                            if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
+                            {
+                                let tool_idx = self
+                                    .block_to_tool_index
+                                    .get(&block_idx)
+                                    .copied()
+                                    .unwrap_or(0);
+                                self.emit_chunk(
+                                    json!({
+                                        "tool_calls": [{
+                                            "index": tool_idx,
+                                            "function": { "arguments": partial }
+                                        }]
+                                    }),
+                                    None,
+                                    out,
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("message_delta") => {
+                if let Some(reason) = val
+                    .get("delta")
+                    .and_then(|d| d.get("stop_reason"))
+                    .and_then(Value::as_str)
+                {
+                    self.finish_reason = map_anthropic_stop_to_openai(Some(reason));
+                }
+            }
+            Some("message_stop") => {
+                self.emit_done(out);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

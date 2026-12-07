@@ -101,6 +101,9 @@ pub enum GatewayUpstreamProtocol {
     /// 将 Anthropic Messages 请求跨协议转换为 OpenAI Chat Completions 转发给上游，
     /// 并将流式/非流式响应（含工具调用与思考块）还原为 Anthropic 格式。
     OpenAiChat,
+    /// 将 OpenAI Chat Completions 请求跨协议转换为 Anthropic Messages 转发给上游，
+    /// 并将流式/非流式响应（含工具调用与思考块）还原为 OpenAI 格式。
+    AnthropicMessages,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,4 +330,38 @@ pub struct GatewayRequestRecord {
     pub cached_tokens: Option<u64>,
     pub estimated_cost_usd: Option<f64>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayRoutePreviewCandidate {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub target_model: String,
+    pub upstream_protocol: GatewayUpstreamProtocol,
+    pub will_translate: bool,
+    pub available_balance: Option<f64>,
+    pub unlimited: bool,
+    pub cooled_remaining_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayRoutePreview {
+    pub requested_model: String,
+    pub resolved_model: String,
+    pub protocol: String,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub strategy: GatewayRoutingStrategy,
+    pub candidates: Vec<GatewayRoutePreviewCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayHealthProbeResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub model_count: usize,
+    pub message: String,
 }

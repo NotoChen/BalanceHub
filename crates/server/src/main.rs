@@ -42,6 +42,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let core = Arc::new(CoreState::new(data));
     server_host.attach_core(core.clone());
     let gateway = Arc::new(balancehub_gateway::GatewayManager::new(core.clone()));
+    balancehub_gateway::api::install(gateway.clone());
     balancehub_core::services::config_watch::start(core);
     // 若已启用内置智能路由网关，服务端随常驻进程自动拉起。
     let startup_gateway = gateway.clone();
@@ -50,8 +51,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             log::warn!("服务端内置网关自动启动失败: {err}");
         }
     });
-    // Agent 域命令由同一个 RPC 提供；能力清单同时登记给前端。
+    // Agent 域与内置网关命令由同一个 RPC 提供；能力清单同时登记给前端。
     balancehub_core::api::register_commands(balancehub_agent::api::COMMANDS);
+    balancehub_core::api::register_commands(balancehub_gateway::api::COMMANDS);
     // 常驻进程的核心价值：没有界面也会按设置自动刷新、签到和测活。
     balancehub_core::services::scheduler::start();
     // Agent CLI、会话检索与自动升级：依赖本机工具，工具存在时即可用。
