@@ -2154,10 +2154,13 @@ export interface GatewayFailoverPolicy {
   skipZeroBalance: boolean;
 }
 
+export type GatewayUpstreamProtocol = "passthrough" | "openaiChat";
+
 export interface GatewayMember {
   providerId: string;
   apiKeyLocalId?: string | null;
   modelOverride?: string | null;
+  upstreamProtocol?: GatewayUpstreamProtocol;
   enabled: boolean;
 }
 
@@ -2207,6 +2210,10 @@ export interface GatewayStatus {
   successRequests: number;
   failoverRequests: number;
   failedRequests: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCachedTokens: number;
+  totalCostUsd: number;
   activeCooldowns: GatewayCooldownInfo[];
 }
 
@@ -2226,6 +2233,11 @@ export interface GatewayRequestRecord {
   failoverCount: number;
   failoverChain: string[];
   stream: boolean;
+  translated: boolean;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+  estimatedCostUsd: number | null;
   error: string | null;
 }
 

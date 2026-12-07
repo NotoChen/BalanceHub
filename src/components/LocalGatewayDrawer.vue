@@ -136,6 +136,19 @@ function formatTime(ms: number): string {
   return date.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function formatTokens(value: number | null | undefined): string {
+  if (!value) return "0";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+  return String(value);
+}
+
+function formatUsd(cost: number | null | undefined): string {
+  if (cost == null || !Number.isFinite(cost) || cost <= 0) return "$0.00";
+  if (cost < 0.01) return `$${cost.toFixed(4)}`;
+  return `$${cost.toFixed(3)}`;
+}
+
 async function refreshAll() {
   if (!isGatewayAvailable()) return;
   const revision = ++loadRevision;
@@ -265,6 +278,7 @@ function addRoutingGroup() {
       providerId: provider.identity.id,
       apiKeyLocalId: null,
       modelOverride: null,
+      upstreamProtocol: "passthrough",
       enabled: true,
     })),
   };
@@ -293,6 +307,7 @@ function addMemberToGroup(group: GatewayRoutingGroup, providerId: string) {
     providerId,
     apiKeyLocalId: null,
     modelOverride: null,
+    upstreamProtocol: "passthrough",
     enabled: true,
   });
 }
@@ -320,6 +335,10 @@ async function attachListener() {
           failoverRequests: status.value.failoverRequests + (event.payload.failoverCount > 0 ? 1 : 0),
           successRequests: status.value.successRequests + (event.payload.statusCode >= 200 && event.payload.statusCode < 300 && !event.payload.error ? 1 : 0),
           failedRequests: status.value.failedRequests + (event.payload.statusCode >= 400 || event.payload.error ? 1 : 0),
+          totalInputTokens: status.value.totalInputTokens + (event.payload.inputTokens ?? 0),
+          totalOutputTokens: status.value.totalOutputTokens + (event.payload.outputTokens ?? 0),
+          totalCachedTokens: status.value.totalCachedTokens + (event.payload.cachedTokens ?? 0),
+          totalCostUsd: status.value.totalCostUsd + (event.payload.estimatedCostUsd ?? 0),
         };
         emit("statusChange", status.value);
       }
@@ -383,6 +402,13 @@ onBeforeUnmount(detachListener);
               <span>请求 <strong>{{ status?.totalRequests ?? 0 }}</strong></span>
               <span>成功 <strong>{{ status?.successRequests ?? 0 }}</strong></span>
               <span>故障转移 <strong>{{ status?.failoverRequests ?? 0 }}</strong></span>
+              <span v-if="(status?.totalInputTokens ?? 0) + (status?.totalOutputTokens ?? 0) > 0">
+                Token <strong>{{ formatTokens((status?.totalInputTokens ?? 0) + (status?.totalOutputTokens ?? 0)) }}</strong>
+                <template v-if="(status?.totalCachedTokens ?? 0) > 0">（缓存 {{ formatTokens(status?.totalCachedTokens) }}）</template>
+              </span>
+              <span v-if="(status?.totalCostUsd ?? 0) > 0">
+                估算花费 <strong>{{ formatUsd(status?.totalCostUsd) }}</strong>
+              </span>
               <span v-if="status?.activeCooldowns.length" class="is-warn">
                 冷却中 <strong>{{ status.activeCooldowns.length }}</strong>
               </span>
@@ -560,11 +586,21 @@ onBeforeUnmount(detachListener);
                 <div v-for="(member, mIdx) in group.members" :key="`${group.id}-${member.providerId}`" class="gateway-member-row">
                   <span class="gateway-member-rank">{{ mIdx + 1 }}</span>
                   <strong class="gateway-member-name">{{ providerName(member.providerId) }}</strong>
+                  <a-select
+                    :model-value="member.upstreamProtocol ?? 'passthrough'"
+                    size="mini"
+                    style="max-width: 122px"
+                    title="同协议透传，或将 Claude Code (Anthropic) 请求跨协议转为 OpenAI Chat"
+                    @update:model-value="member.upstreamProtocol = $event as 'passthrough' | 'openaiChat'"
+                  >
+                    <a-option value="passthrough">同协议透传</a-option>
+                    <a-option value="openaiChat">转 OpenAI</a-option>
+                  </a-select>
                   <a-input
                     :model-value="member.modelOverride ?? ''"
                     size="mini"
                     placeholder="可选：覆写上游模型名"
-                    style="max-width: 170px"
+                    style="max-width: 145px"
                     @update:model-value="member.modelOverride = String($event).trim() || null"
                   />
                   <div class="gateway-member-ops">
@@ -611,6 +647,7 @@ onBeforeUnmount(detachListener);
                     {{ log.statusCode }}
                   </span>
                   <span class="gateway-log-proto">{{ protocolLabel(log.protocol) }}</span>
+                  <span v-if="log.translated" class="gateway-translated-pill" title="已自动执行 Anthropic → OpenAI 跨协议流式互转">跨协议</span>
                   <strong class="gateway-log-model">
                     {{ log.requestedModel || "未指定模型" }}
                     <template v-if="log.resolvedModel && log.resolvedModel !== log.requestedModel"> → {{ log.resolvedModel }}</template>
@@ -622,6 +659,13 @@ onBeforeUnmount(detachListener);
                   <span v-if="log.groupName">路由组：{{ log.groupName }}</span>
                   <span v-if="log.ttftMs != null">TTFT {{ log.ttftMs }}ms</span>
                   <span>总耗时 {{ log.durationMs }}ms</span>
+                  <span v-if="log.inputTokens != null || log.outputTokens != null">
+                    Token {{ formatTokens(log.inputTokens) }}↑ / {{ formatTokens(log.outputTokens) }}↓
+                    <template v-if="log.cachedTokens">（缓存 {{ formatTokens(log.cachedTokens) }}）</template>
+                  </span>
+                  <span v-if="log.estimatedCostUsd != null && log.estimatedCostUsd > 0" class="gateway-cost-pill">
+                    {{ formatUsd(log.estimatedCostUsd) }}
+                  </span>
                   <span v-if="log.failoverCount > 0" class="gateway-failover-pill">
                     自动切站 ×{{ log.failoverCount }}
                   </span>
@@ -1118,6 +1162,24 @@ onBeforeUnmount(detachListener);
   background: color-mix(in srgb, rgb(var(--orange-6)) 15%, transparent);
   color: rgb(var(--orange-6));
   font-weight: 600;
+}
+
+.gateway-translated-pill {
+  border-radius: 4px;
+  padding: 0 5px;
+  background: color-mix(in srgb, rgb(var(--arcoblue-6)) 14%, transparent);
+  color: rgb(var(--arcoblue-6));
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.gateway-cost-pill {
+  border-radius: 999px;
+  padding: 0 6px;
+  background: color-mix(in srgb, rgb(var(--green-6)) 13%, transparent);
+  color: rgb(var(--green-6));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .gateway-log-chain,

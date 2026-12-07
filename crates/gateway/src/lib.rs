@@ -8,7 +8,9 @@
 pub mod router;
 pub mod server;
 pub mod telemetry;
+pub mod translate;
 pub mod upstream;
+pub mod usage;
 
 use balancehub_core::{
     models::{GatewayConfig, GatewayRequestRecord, GatewayStatus},
@@ -198,6 +200,10 @@ impl GatewayManager {
             success_requests: counts.success,
             failover_requests: counts.failover,
             failed_requests: counts.failed,
+            total_input_tokens: counts.input_tokens,
+            total_output_tokens: counts.output_tokens,
+            total_cached_tokens: counts.cached_tokens,
+            total_cost_usd: counts.cost_usd,
             active_cooldowns,
         }
     }

@@ -8,9 +8,10 @@ use axum::{
 use balancehub_core::{
     models::{
         AppData, AuthMode, GatewayConfig, GatewayFailoverPolicy, GatewayMember,
-        GatewayRoutingGroup, GatewayRoutingStrategy, Provider, ProviderAuth, ProviderAutomation,
-        ProviderCapabilities, ProviderCli, ProviderIdentity, ProviderNotification,
-        ProviderProtocol, ProviderProxy, ProviderQuota, ProviderRuntime, ProviderStatus,
+        GatewayRoutingGroup, GatewayRoutingStrategy, GatewayUpstreamProtocol, Provider,
+        ProviderAuth, ProviderAutomation, ProviderCapabilities, ProviderCli, ProviderIdentity,
+        ProviderModelPrice, ProviderNotification, ProviderPricingSource, ProviderProtocol,
+        ProviderProxy, ProviderQuota, ProviderRuntime, ProviderStatus,
     },
     state::CoreState,
 };
@@ -139,7 +140,8 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
                     Json(json!({
                         "id": "chatcmpl-backup",
                         "model": body["model"],
-                        "choices": [{"message": {"role": "assistant", "content": "hello from backup"}}]
+                        "choices": [{"message": {"role": "assistant", "content": "hello from backup"}}],
+                        "usage": {"prompt_tokens": 1000, "completion_tokens": 500}
                     }))
                 }),
             )
@@ -151,7 +153,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
                     assert_eq!(api_key, "sk-backup-ok");
-                    let sse = "event: message_start\ndata: {\"type\":\"message_start\"}\n\ndata: [DONE]\n\n";
+                    let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2000,\"cache_read_input_tokens\":500}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":400}}\n\ndata: [DONE]\n\n";
                     Response::builder()
                         .status(StatusCode::OK)
                         .header("content-type", "text/event-stream")
@@ -169,10 +171,26 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
 
     let mut data = AppData::default();
     data.settings.proxy_mode = balancehub_core::models::ProxyMode::NoProxy;
+    let mut backup_provider =
+        make_provider("p-ok", "BackupOK", &upstream_ok, "sk-backup-ok", 100.0);
+    backup_provider.capabilities.pricing.mark_loaded(
+        ProviderPricingSource::NewApi,
+        std::collections::BTreeMap::from([(
+            "gpt-5".to_string(),
+            ProviderModelPrice {
+                input: Some(2.0),
+                output: Some(10.0),
+                ..ProviderModelPrice::default()
+            },
+        )]),
+        std::collections::BTreeMap::new(),
+        String::new(),
+        Default::default(),
+    );
     data.providers = vec![
         make_provider("p-429", "Primary429", &upstream_429, "sk-primary", 50.0),
         make_provider("p-zero", "ZeroBalance", &upstream_zero, "sk-zero", 0.0),
-        make_provider("p-ok", "BackupOK", &upstream_ok, "sk-backup-ok", 100.0),
+        backup_provider,
     ];
     data.settings.gateway = GatewayConfig {
         enabled: true,
@@ -191,18 +209,21 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
                     provider_id: "p-429".to_string(),
                     api_key_local_id: None,
                     model_override: None,
+                    upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
                 },
                 GatewayMember {
                     provider_id: "p-zero".to_string(),
                     api_key_local_id: None,
                     model_override: None,
+                    upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
                 },
                 GatewayMember {
                     provider_id: "p-ok".to_string(),
                     api_key_local_id: None,
                     model_override: None,
+                    upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                     enabled: true,
                 },
             ],
@@ -280,13 +301,169 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
     assert_eq!(latest_status.total_requests, 2);
     assert_eq!(latest_status.success_requests, 2);
     assert_eq!(latest_status.failover_requests, 1);
+    assert_eq!(latest_status.total_input_tokens, 3000);
+    assert_eq!(latest_status.total_output_tokens, 900);
+    assert_eq!(latest_status.total_cached_tokens, 500);
+    assert!(latest_status.total_cost_usd > 0.006);
     assert_eq!(latest_status.active_cooldowns.len(), 1);
     assert_eq!(latest_status.active_cooldowns[0].provider_id, "p-429");
 
     let logs = manager.recent_logs(10);
     assert_eq!(logs.len(), 2);
     assert_eq!(logs[0].protocol, "anthropicMessages");
+    assert_eq!(logs[0].input_tokens, Some(2000));
+    assert_eq!(logs[0].output_tokens, Some(400));
+    assert_eq!(logs[0].cached_tokens, Some(500));
     assert_eq!(logs[1].failover_count, 1);
+    assert_eq!(logs[1].input_tokens, Some(1000));
+    assert_eq!(logs[1].output_tokens, Some(500));
+    assert!(logs[1].estimated_cost_usd.unwrap_or(0.0) > 0.006);
+
+    manager.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_translates_anthropic_messages_to_openai_chat_streaming_and_non_streaming() {
+    let openai_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            assert_eq!(
+                headers.get("authorization").and_then(|v| v.to_str().ok()),
+                Some("Bearer sk-openai-only")
+            );
+            assert_eq!(body["model"], "deepseek-reasoner");
+            if body["stream"].as_bool().unwrap_or(false) {
+                let sse = concat!(
+                    "data: {\"id\":\"chatcmpl-s1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"delta\":{\"reasoning_content\":\"think...\"}}]}\n\n",
+                    "data: {\"id\":\"chatcmpl-s1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"delta\":{\"content\":\"done!\"}}]}\n\n",
+                    "data: {\"id\":\"chatcmpl-s1\",\"model\":\"deepseek-reasoner\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":300,\"completion_tokens\":80}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "chatcmpl-ns1",
+                            "model": "deepseek-reasoner",
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "translated reply"
+                                },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {"prompt_tokens": 120, "completion_tokens": 30}
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    ))
+    .await;
+
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut data = AppData::default();
+    data.settings.proxy_mode = balancehub_core::models::ProxyMode::NoProxy;
+    data.providers = vec![make_provider(
+        "p-openai",
+        "OpenAIOnly",
+        &openai_upstream,
+        "sk-openai-only",
+        80.0,
+    )];
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-xproto".to_string(),
+        default_group_id: Some("grp-x".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-x".to_string(),
+            name: "Claude跑DeepSeek".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["claude-*".to_string()],
+            members: vec![GatewayMember {
+                provider_id: "p-openai".to_string(),
+                api_key_local_id: None,
+                model_override: Some("deepseek-reasoner".to_string()),
+                upstream_protocol: GatewayUpstreamProtocol::OpenAiChat,
+                enabled: true,
+            }],
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy::default(),
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 非流式 Anthropic 请求 -> OpenAI 上游 -> Anthropic JSON 响应
+    let ns_resp = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "bh-gw-xproto")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 256,
+            "system": "Be brief",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ns_resp.status(), StatusCode::OK);
+    assert_eq!(
+        ns_resp
+            .headers()
+            .get("x-balancehub-translated")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let ns_json: Value = ns_resp.json().await.unwrap();
+    assert_eq!(ns_json["type"], "message");
+    assert_eq!(ns_json["content"][0]["text"], "translated reply");
+    assert_eq!(ns_json["usage"]["input_tokens"], 120);
+    assert_eq!(ns_json["usage"]["output_tokens"], 30);
+
+    // 2. 流式 Anthropic 请求 -> OpenAI SSE 上游 -> Anthropic SSE (thinking_delta + text_delta)
+    let stream_resp = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "bh-gw-xproto")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 256,
+            "stream": true,
+            "messages": [{"role": "user", "content": "think"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream_resp.status(), StatusCode::OK);
+    let sse_text = stream_resp.text().await.unwrap();
+    assert!(sse_text.contains("event: message_start"));
+    assert!(sse_text.contains("thinking_delta"));
+    assert!(sse_text.contains("text_delta"));
+    assert!(sse_text.contains("event: message_stop"));
+
+    let logs = manager.recent_logs(10);
+    assert_eq!(logs.len(), 2);
+    assert!(logs[0].translated);
+    assert_eq!(logs[0].input_tokens, Some(300));
+    assert_eq!(logs[0].output_tokens, Some(80));
+    assert!(logs[1].translated);
 
     manager.stop().await;
 }

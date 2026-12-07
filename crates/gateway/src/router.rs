@@ -1,6 +1,6 @@
 use balancehub_core::models::{
-    AppData, GatewayConfig, GatewayMember, GatewayRoutingGroup, GatewayRoutingStrategy, Provider,
-    ProviderStatus,
+    AppData, GatewayConfig, GatewayMember, GatewayRoutingGroup, GatewayRoutingStrategy,
+    GatewayUpstreamProtocol, Provider, ProviderStatus,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,6 +11,7 @@ pub struct RoutedCandidate {
     pub provider: Provider,
     pub api_key_local_id: Option<String>,
     pub target_model: String,
+    pub upstream_protocol: GatewayUpstreamProtocol,
     pub cooled_remaining_ms: Option<i64>,
 }
 
@@ -169,6 +170,7 @@ struct RawCandidateMember {
     provider: Provider,
     api_key_local_id: Option<String>,
     target_model: String,
+    upstream_protocol: GatewayUpstreamProtocol,
 }
 
 struct MatchedPool {
@@ -219,6 +221,7 @@ pub fn select_candidates(
                     provider: provider.clone(),
                     api_key_local_id: member.api_key_local_id.clone(),
                     target_model,
+                    upstream_protocol: member.upstream_protocol,
                 })
             })
             .collect();
@@ -244,6 +247,7 @@ pub fn select_candidates(
                 provider: provider.clone(),
                 api_key_local_id: None,
                 target_model: resolved_model.clone(),
+                upstream_protocol: GatewayUpstreamProtocol::Passthrough,
             })
             .collect();
         MatchedPool {
@@ -263,6 +267,7 @@ pub fn select_candidates(
             provider: member.provider,
             api_key_local_id: member.api_key_local_id,
             target_model: member.target_model,
+            upstream_protocol: member.upstream_protocol,
             cooled_remaining_ms,
         };
         if cooled_remaining_ms.is_some() {

@@ -6,7 +6,11 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use balancehub_core::{models::GatewayRequestRecord, state::CoreState, util::unix_millis};
+use balancehub_core::{
+    models::{GatewayRequestRecord, GatewayUpstreamProtocol},
+    state::CoreState,
+    util::unix_millis,
+};
 use futures_util::stream;
 use serde_json::{json, Value};
 use std::{
@@ -18,10 +22,15 @@ use std::{
 use crate::{
     router::select_candidates,
     telemetry::{CooldownStore, TelemetryStore},
+    translate::{
+        translate_anthropic_to_openai_request, translate_openai_to_anthropic_response,
+        OpenAiToAnthropicSseTranslator,
+    },
     upstream::{
         build_upstream_client, build_upstream_headers, resolve_upstream_api_key,
         resolve_upstream_url, rewrite_request_model, should_failover_status, GatewayProtocol,
     },
+    usage::{estimate_cost_usd, extract_usage_from_value, SseUsageTracker},
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -210,6 +219,11 @@ async fn forward_inference(
             failover_count: 0,
             failover_chain: Vec::new(),
             stream: is_stream,
+            translated: false,
+            input_tokens: None,
+            output_tokens: None,
+            cached_tokens: None,
+            estimated_cost_usd: None,
             error: Some(error.clone()),
         });
         return json_error(StatusCode::SERVICE_UNAVAILABLE, &error);
@@ -251,9 +265,30 @@ async fn forward_inference(
             }
         };
 
-        let url = resolve_upstream_url(&provider.identity.base_url, protocol);
-        let upstream_headers = build_upstream_headers(&incoming_headers, protocol, &api_key);
-        let payload = rewrite_request_model(&body, &requested_model, &candidate.target_model);
+        let needs_anthropic_to_openai = protocol == GatewayProtocol::AnthropicMessages
+            && candidate.upstream_protocol == GatewayUpstreamProtocol::OpenAiChat;
+        let effective_protocol = if needs_anthropic_to_openai {
+            GatewayProtocol::OpenAiChat
+        } else {
+            protocol
+        };
+
+        let url = resolve_upstream_url(&provider.identity.base_url, effective_protocol);
+        let upstream_headers =
+            build_upstream_headers(&incoming_headers, effective_protocol, &api_key);
+        let payload = if needs_anthropic_to_openai {
+            match translate_anthropic_to_openai_request(&body, &candidate.target_model) {
+                Ok(translated_body) => translated_body,
+                Err(err) => {
+                    failover_chain.push(format!("{provider_name}(协议转换失败)"));
+                    last_status = StatusCode::BAD_REQUEST;
+                    last_error_message = err;
+                    continue;
+                }
+            }
+        } else {
+            rewrite_request_model(&body, &requested_model, &candidate.target_model)
+        };
 
         let response = match client
             .post(&url)
@@ -319,7 +354,17 @@ async fn forward_inference(
                 .unwrap_or(false);
 
         let mut builder = Response::builder().status(status);
-        if let Some(ct) = content_type {
+        if needs_anthropic_to_openai {
+            builder = builder.header(
+                "content-type",
+                if response_is_stream {
+                    HeaderValue::from_static("text/event-stream; charset=utf-8")
+                } else {
+                    HeaderValue::from_static("application/json")
+                },
+            );
+            builder = builder.header("x-balancehub-translated", HeaderValue::from_static("1"));
+        } else if let Some(ct) = content_type {
             builder = builder.header("content-type", ct);
         }
         if let Ok(v) = HeaderValue::from_str(&provider_name) {
@@ -332,8 +377,10 @@ async fn forward_inference(
         }
 
         if response_is_stream {
-            // 流式透传：边读边吐，在流结束时落盘耗时指标。
+            // 流式透传或跨协议流式翻译：边读边吐，在流结束时落盘耗时、Token 与估算费用。
             let telemetry = Arc::clone(&state.telemetry);
+            let provider_snapshot = provider.clone();
+            let resolved_model_for_cost = candidate.target_model.clone();
             let record_base = GatewayRequestRecord {
                 id: request_id,
                 timestamp_ms,
@@ -350,33 +397,195 @@ async fn forward_inference(
                 failover_count,
                 failover_chain,
                 stream: true,
+                translated: needs_anthropic_to_openai,
+                input_tokens: None,
+                output_tokens: None,
+                cached_tokens: None,
+                estimated_cost_usd: None,
                 error: None,
             };
 
+            if needs_anthropic_to_openai {
+                let translator =
+                    OpenAiToAnthropicSseTranslator::new(if !requested_model.is_empty() {
+                        requested_model.clone()
+                    } else {
+                        candidate.target_model.clone()
+                    });
+                let body_stream = stream::unfold(
+                    (
+                        response,
+                        translator,
+                        Some(record_base),
+                        telemetry,
+                        provider_snapshot,
+                        resolved_model_for_cost,
+                        started,
+                    ),
+                    |(
+                        mut resp,
+                        mut translator,
+                        mut record_opt,
+                        telemetry,
+                        provider_snap,
+                        cost_model,
+                        started,
+                    )| async move {
+                        loop {
+                            match resp.chunk().await {
+                                Ok(Some(chunk)) => {
+                                    let out = translator.feed(&chunk);
+                                    if out.is_empty() {
+                                        continue;
+                                    }
+                                    return Some((
+                                        Ok::<Bytes, std::io::Error>(Bytes::from(out)),
+                                        (
+                                            resp,
+                                            translator,
+                                            record_opt,
+                                            telemetry,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                                Ok(None) => {
+                                    let (tail, usage) = translator.finish();
+                                    if let Some(mut rec) = record_opt.take() {
+                                        rec.duration_ms = started.elapsed().as_millis() as u64;
+                                        rec.input_tokens = usage.input_tokens;
+                                        rec.output_tokens = usage.output_tokens;
+                                        rec.cached_tokens = usage.cached_tokens;
+                                        rec.estimated_cost_usd =
+                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
+                                        telemetry.record(rec);
+                                    }
+                                    if !tail.is_empty() {
+                                        return Some((
+                                            Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
+                                            (
+                                                resp,
+                                                translator,
+                                                None,
+                                                telemetry,
+                                                provider_snap,
+                                                cost_model,
+                                                started,
+                                            ),
+                                        ));
+                                    }
+                                    return None;
+                                }
+                                Err(err) => {
+                                    let (_, usage) = translator.finish();
+                                    if let Some(mut rec) = record_opt.take() {
+                                        rec.duration_ms = started.elapsed().as_millis() as u64;
+                                        rec.input_tokens = usage.input_tokens;
+                                        rec.output_tokens = usage.output_tokens;
+                                        rec.cached_tokens = usage.cached_tokens;
+                                        rec.estimated_cost_usd =
+                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
+                                        rec.error = Some(format!("流式读取中断: {err}"));
+                                        telemetry.record(rec);
+                                    }
+                                    return Some((
+                                        Err(std::io::Error::other(err)),
+                                        (
+                                            resp,
+                                            translator,
+                                            None,
+                                            telemetry,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    },
+                );
+                return builder
+                    .body(Body::from_stream(body_stream))
+                    .unwrap_or_else(|_| {
+                        json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建跨协议流式响应失败")
+                    });
+            }
+
+            let tracker = SseUsageTracker::new(effective_protocol);
             let body_stream = stream::unfold(
-                (response, Some(record_base), telemetry, started),
-                |(mut resp, mut record_opt, telemetry, started)| async move {
+                (
+                    response,
+                    tracker,
+                    Some(record_base),
+                    telemetry,
+                    provider_snapshot,
+                    resolved_model_for_cost,
+                    started,
+                ),
+                |(
+                    mut resp,
+                    mut tracker,
+                    mut record_opt,
+                    telemetry,
+                    provider_snap,
+                    cost_model,
+                    started,
+                )| async move {
                     match resp.chunk().await {
-                        Ok(Some(chunk)) => Some((
-                            Ok::<Bytes, std::io::Error>(chunk),
-                            (resp, record_opt, telemetry, started),
-                        )),
+                        Ok(Some(chunk)) => {
+                            tracker.feed(&chunk);
+                            Some((
+                                Ok::<Bytes, std::io::Error>(chunk),
+                                (
+                                    resp,
+                                    tracker,
+                                    record_opt,
+                                    telemetry,
+                                    provider_snap,
+                                    cost_model,
+                                    started,
+                                ),
+                            ))
+                        }
                         Ok(None) => {
+                            let usage = tracker.finish();
                             if let Some(mut rec) = record_opt.take() {
                                 rec.duration_ms = started.elapsed().as_millis() as u64;
+                                rec.input_tokens = usage.input_tokens;
+                                rec.output_tokens = usage.output_tokens;
+                                rec.cached_tokens = usage.cached_tokens;
+                                rec.estimated_cost_usd =
+                                    estimate_cost_usd(&provider_snap, &cost_model, &usage);
                                 telemetry.record(rec);
                             }
                             None
                         }
                         Err(err) => {
+                            let usage = tracker.finish();
                             if let Some(mut rec) = record_opt.take() {
                                 rec.duration_ms = started.elapsed().as_millis() as u64;
+                                rec.input_tokens = usage.input_tokens;
+                                rec.output_tokens = usage.output_tokens;
+                                rec.cached_tokens = usage.cached_tokens;
+                                rec.estimated_cost_usd =
+                                    estimate_cost_usd(&provider_snap, &cost_model, &usage);
                                 rec.error = Some(format!("流式读取中断: {err}"));
                                 telemetry.record(rec);
                             }
                             Some((
                                 Err(std::io::Error::other(err)),
-                                (resp, None, telemetry, started),
+                                (
+                                    resp,
+                                    tracker,
+                                    None,
+                                    telemetry,
+                                    provider_snap,
+                                    cost_model,
+                                    started,
+                                ),
                             ))
                         }
                     }
@@ -390,7 +599,7 @@ async fn forward_inference(
                 });
         }
 
-        let bytes = match response.bytes().await {
+        let raw_bytes = match response.bytes().await {
             Ok(bytes) => bytes,
             Err(err) => {
                 let err_msg = format!("读取上游响应体失败: {err}");
@@ -410,11 +619,55 @@ async fn forward_inference(
                     failover_count,
                     failover_chain,
                     stream: false,
+                    translated: needs_anthropic_to_openai,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    estimated_cost_usd: None,
                     error: Some(err_msg.clone()),
                 });
                 return json_error(StatusCode::BAD_GATEWAY, &err_msg);
             }
         };
+
+        let (final_bytes, usage) = if needs_anthropic_to_openai && status.is_success() {
+            match translate_openai_to_anthropic_response(&raw_bytes, &requested_model) {
+                Ok((encoded, extracted)) => (Bytes::from(encoded), extracted),
+                Err(err) => {
+                    state.telemetry.record(GatewayRequestRecord {
+                        id: request_id,
+                        timestamp_ms,
+                        protocol: protocol.as_str().to_string(),
+                        requested_model: plan.requested_model,
+                        resolved_model: candidate.target_model.clone(),
+                        group_id: plan.group_id,
+                        group_name: plan.group_name,
+                        provider_id: Some(provider_id),
+                        provider_name: Some(provider_name),
+                        status_code: StatusCode::BAD_GATEWAY.as_u16(),
+                        ttft_ms: Some(ttft_ms),
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        failover_count,
+                        failover_chain,
+                        stream: false,
+                        translated: true,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cached_tokens: None,
+                        estimated_cost_usd: None,
+                        error: Some(err.clone()),
+                    });
+                    return json_error(StatusCode::BAD_GATEWAY, &err);
+                }
+            }
+        } else {
+            let extracted = serde_json::from_slice::<Value>(&raw_bytes)
+                .map(|val| extract_usage_from_value(effective_protocol, &val))
+                .unwrap_or_default();
+            (raw_bytes, extracted)
+        };
+
+        let estimated_cost_usd = estimate_cost_usd(provider, &candidate.target_model, &usage);
 
         state.telemetry.record(GatewayRequestRecord {
             id: request_id,
@@ -432,6 +685,11 @@ async fn forward_inference(
             failover_count,
             failover_chain,
             stream: false,
+            translated: needs_anthropic_to_openai,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_tokens: usage.cached_tokens,
+            estimated_cost_usd,
             error: if status.is_success() {
                 None
             } else {
@@ -440,7 +698,7 @@ async fn forward_inference(
         });
 
         return builder
-            .body(Body::from(bytes))
+            .body(Body::from(final_bytes))
             .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败"));
     }
 
@@ -461,6 +719,11 @@ async fn forward_inference(
         failover_count: failover_chain.len().saturating_sub(1) as u8,
         failover_chain,
         stream: is_stream,
+        translated: false,
+        input_tokens: None,
+        output_tokens: None,
+        cached_tokens: None,
+        estimated_cost_usd: None,
         error: Some(last_error_message.clone()),
     });
 

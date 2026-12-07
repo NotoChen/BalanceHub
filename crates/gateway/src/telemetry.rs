@@ -94,6 +94,10 @@ pub struct TelemetryCounters {
     pub success: u64,
     pub failover: u64,
     pub failed: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_usd: f64,
 }
 
 #[derive(Default)]
@@ -102,6 +106,10 @@ pub struct TelemetryStore {
     success: AtomicU64,
     failover: AtomicU64,
     failed: AtomicU64,
+    input_tokens: AtomicU64,
+    output_tokens: AtomicU64,
+    cached_tokens: AtomicU64,
+    cost_micro_usd: AtomicU64,
     logs: Mutex<VecDeque<GatewayRequestRecord>>,
 }
 
@@ -115,6 +123,21 @@ impl TelemetryStore {
             self.success.fetch_add(1, Ordering::Relaxed);
         } else {
             self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(tokens) = record.input_tokens {
+            self.input_tokens.fetch_add(tokens, Ordering::Relaxed);
+        }
+        if let Some(tokens) = record.output_tokens {
+            self.output_tokens.fetch_add(tokens, Ordering::Relaxed);
+        }
+        if let Some(tokens) = record.cached_tokens {
+            self.cached_tokens.fetch_add(tokens, Ordering::Relaxed);
+        }
+        if let Some(cost) = record.estimated_cost_usd {
+            if cost.is_finite() && cost > 0.0 {
+                let micro = (cost * 1_000_000.0).round() as u64;
+                self.cost_micro_usd.fetch_add(micro, Ordering::Relaxed);
+            }
         }
 
         if let Ok(payload) = serde_json::to_value(&record) {
@@ -134,6 +157,10 @@ impl TelemetryStore {
             success: self.success.load(Ordering::Relaxed),
             failover: self.failover.load(Ordering::Relaxed),
             failed: self.failed.load(Ordering::Relaxed),
+            input_tokens: self.input_tokens.load(Ordering::Relaxed),
+            output_tokens: self.output_tokens.load(Ordering::Relaxed),
+            cached_tokens: self.cached_tokens.load(Ordering::Relaxed),
+            cost_usd: self.cost_micro_usd.load(Ordering::Relaxed) as f64 / 1_000_000.0,
         }
     }
 

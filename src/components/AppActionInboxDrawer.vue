@@ -7,10 +7,11 @@ import {
   CheckCircle2,
   KeyRound,
   Power,
+  Radio,
   RefreshCw,
   Wallet,
 } from "@lucide/vue";
-import type { AgentCliDescriptor, AgentCliKind, Provider } from "../stores/providers";
+import type { AgentCliDescriptor, AgentCliKind, GatewayCooldownInfo, Provider } from "../stores/providers";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
 import { useAgentLifecycleStore } from "../stores/agent-lifecycle";
 import {
@@ -29,6 +30,7 @@ const props = defineProps<{
   agents: AgentCliDescriptor[];
   agentAvailable: boolean;
   globalCheckInInProgress: boolean;
+  gatewayCooldowns?: GatewayCooldownInfo[];
 }>();
 
 const emit = defineEmits<{
@@ -40,6 +42,7 @@ const emit = defineEmits<{
   toggleProvider: [provider: Provider];
   editProvider: [provider: Provider];
   openAgent: [kind: AgentCliKind];
+  openGateway: [];
 }>();
 
 const cliStore = useCliRuntimeStore();
@@ -118,7 +121,8 @@ const totalCount = computed(
     errorProviders.value.length
     + pendingCheckInProviders.value.length
     + exhaustedProviders.value.length
-    + updatableAgents.value.length,
+    + updatableAgents.value.length
+    + (props.gatewayCooldowns?.length ?? 0),
 );
 
 function runAndMaybeClose(fn: () => void, shouldClose = false) {
@@ -296,6 +300,28 @@ function runAndMaybeClose(fn: () => void, shouldClose = false) {
                   type="outline"
                   @click="runAndMaybeClose(() => emit('openAgent', item.kind), true)"
                 >前往查看</a-button>
+              </div>
+            </li>
+          </ul>
+        </section>
+        <!-- 5. 本地网关冷却中的节点 -->
+        <section v-if="gatewayCooldowns?.length" class="action-inbox-section">
+          <header class="action-inbox-section-head">
+            <span class="action-inbox-section-title is-warn">
+              <Radio :size="15" aria-hidden="true" />
+              本地网关冷却节点
+            </span>
+            <a-button
+              size="mini"
+              type="outline"
+              @click="runAndMaybeClose(() => emit('openGateway'), true)"
+            >打开网关</a-button>
+          </header>
+          <ul class="action-inbox-list">
+            <li v-for="item in gatewayCooldowns" :key="item.providerId" class="action-inbox-item is-compact">
+              <div class="action-inbox-item-main">
+                <strong>{{ item.providerName }}</strong>
+                <p class="action-inbox-item-sub">{{ item.reason }} · 剩余冷却 {{ item.remainingSecs }}s</p>
               </div>
             </li>
           </ul>

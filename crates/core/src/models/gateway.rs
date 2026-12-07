@@ -92,6 +92,17 @@ impl Default for GatewayFailoverPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GatewayUpstreamProtocol {
+    /// 与调用方同协议直接透传（默认）。
+    #[default]
+    Passthrough,
+    /// 将 Anthropic Messages 请求跨协议转换为 OpenAI Chat Completions 转发给上游，
+    /// 并将流式/非流式响应（含工具调用与思考块）还原为 Anthropic 格式。
+    OpenAiChat,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GatewayMember {
@@ -100,6 +111,8 @@ pub struct GatewayMember {
     pub api_key_local_id: Option<String>,
     #[serde(default)]
     pub model_override: Option<String>,
+    #[serde(default)]
+    pub upstream_protocol: GatewayUpstreamProtocol,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -110,6 +123,7 @@ impl Default for GatewayMember {
             provider_id: String::new(),
             api_key_local_id: None,
             model_override: None,
+            upstream_protocol: GatewayUpstreamProtocol::Passthrough,
             enabled: true,
         }
     }
@@ -282,6 +296,10 @@ pub struct GatewayStatus {
     pub success_requests: u64,
     pub failover_requests: u64,
     pub failed_requests: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cached_tokens: u64,
+    pub total_cost_usd: f64,
     pub active_cooldowns: Vec<GatewayCooldownInfo>,
 }
 
@@ -303,5 +321,10 @@ pub struct GatewayRequestRecord {
     pub failover_count: u8,
     pub failover_chain: Vec<String>,
     pub stream: bool,
+    pub translated: bool,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub estimated_cost_usd: Option<f64>,
     pub error: Option<String>,
 }

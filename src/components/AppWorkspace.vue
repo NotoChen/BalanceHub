@@ -124,6 +124,9 @@ const inboxAttentionCount = computed(() => {
     );
     total += updatable.size;
   }
+  if (gatewayStatus.value?.activeCooldowns?.length) {
+    total += gatewayStatus.value.activeCooldowns.length;
+  }
   return total;
 });
 const dashboard = ref<{ refresh: () => unknown } | null>(null);
@@ -399,6 +402,7 @@ const emit = defineEmits<{
     :agents="cliRuntime.agents"
     :agent-available="agentAvailable"
     :global-check-in-in-progress="globalCheckInInProgress"
+    :gateway-cooldowns="gatewayStatus?.activeCooldowns ?? []"
     @close="actionInboxVisible = false"
     @reauthorize="emit('reauthorizeCard', $event)"
     @refresh-provider="emit('refresh', $event)"
@@ -407,6 +411,7 @@ const emit = defineEmits<{
     @toggle-provider="emit('toggle', $event)"
     @edit-provider="openProvider($event, true)"
     @open-agent="(kind) => { agentWorkspace.setView('agents'); agentWorkspace.openPage('overview'); agentWorkspace.agentFilter = kind; }"
+    @open-gateway="gatewayVisible = true"
   />
   <LocalGatewayDrawer
     v-if="gatewayOpened"
