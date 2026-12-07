@@ -49,12 +49,26 @@ const props = withDefaults(defineProps<{
   inboxErrorCount?: number;
   gatewayRunning?: boolean;
   gatewayPort?: number | null;
+  gatewayCooldownCount?: number;
+  gatewayBudgetExceeded?: boolean;
+  gatewayInFlight?: number;
   backgroundTasks: BackgroundTask[];
   recentBackgroundTasks: BackgroundTask[];
   backgroundTaskCount: number;
   backgroundTaskAttentionCount: number;
   backgroundTaskAmbientCount: number;
-}>(), { workspaceView: "providers", agentAvailable: true, searchPlaceholder: "搜索名称、URL、用户或模型", inboxAttentionCount: 0, inboxErrorCount: 0, backgroundTaskAttentionCount: 0, backgroundTaskAmbientCount: 0 });
+}>(), {
+  workspaceView: "providers",
+  agentAvailable: true,
+  searchPlaceholder: "搜索名称、URL、用户或模型",
+  inboxAttentionCount: 0,
+  inboxErrorCount: 0,
+  gatewayCooldownCount: 0,
+  gatewayBudgetExceeded: false,
+  gatewayInFlight: 0,
+  backgroundTaskAttentionCount: 0,
+  backgroundTaskAmbientCount: 0,
+});
 
 const { commandAvailable, ensure: ensureHostCapabilities } = useHostCapabilities();
 void ensureHostCapabilities();
@@ -92,6 +106,35 @@ function updateSearchQuery(event: Event) {
 const searchInput = ref<HTMLInputElement | null>(null);
 const isMacPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 const commandShortcutLabel = isMacPlatform ? "⌘K" : "Ctrl K";
+const gatewayShortcutLabel = isMacPlatform ? "⌘G" : "Ctrl G";
+const inboxShortcutLabel = isMacPlatform ? "⌘I" : "Ctrl I";
+const settingsShortcutLabel = isMacPlatform ? "⌘," : "Ctrl ,";
+
+const gatewayPillTooltip = computed(() => {
+  if (!props.gatewayRunning) {
+    return `打开本地智能路由网关 (${gatewayShortcutLabel})`;
+  }
+  const port = props.gatewayPort ?? 18765;
+  if (props.gatewayBudgetExceeded) {
+    return `本地网关运行中 (:${port}) · 已触发 24h 预算上限 (${gatewayShortcutLabel})`;
+  }
+  if ((props.gatewayCooldownCount ?? 0) > 0) {
+    return `本地网关运行中 (:${port}) · ${props.gatewayCooldownCount} 个节点冷却中 (${gatewayShortcutLabel})`;
+  }
+  if ((props.gatewayInFlight ?? 0) > 0) {
+    return `本地网关运行中 (:${port}) · 当前 ${props.gatewayInFlight} 个在途请求 (${gatewayShortcutLabel})`;
+  }
+  return `本地智能路由网关运行中 (:${port}) (${gatewayShortcutLabel})`;
+});
+
+const gatewayPillLabel = computed(() => {
+  if (!props.gatewayRunning) return "网关";
+  const port = props.gatewayPort ?? 18765;
+  if (props.gatewayBudgetExceeded) return `:${port} · 预算`;
+  if ((props.gatewayCooldownCount ?? 0) > 0) return `:${port} · ${props.gatewayCooldownCount}冷`;
+  if ((props.gatewayInFlight ?? 0) > 0) return `:${port} · ${props.gatewayInFlight}`;
+  return `:${port}`;
+});
 
 /// 搜索框里按 Esc 清空筛选，空状态下再按一次离开输入框；type=search 的
 /// 原生清空行为在 WebView 里并不一致，这里自己收口。
@@ -421,20 +464,24 @@ const announcementTooltip = computed(() => {
           </span>
         </span>
       </a-tooltip>
-      <a-tooltip :content="gatewayRunning ? `本地智能路由网关运行中 (:${gatewayPort ?? 18765})` : '打开本地智能路由网关'">
+      <a-tooltip :content="gatewayPillTooltip">
         <button
           type="button"
           class="topbar-gateway-pill"
-          :class="{ 'is-running': gatewayRunning }"
+          :class="{
+            'is-running': gatewayRunning,
+            'is-warn': gatewayRunning && (gatewayCooldownCount ?? 0) > 0 && !gatewayBudgetExceeded,
+            'is-budget-alert': gatewayRunning && gatewayBudgetExceeded,
+          }"
           aria-label="打开本地智能路由网关"
           @click="emit('openGateway')"
         >
           <span class="topbar-gateway-dot" aria-hidden="true" />
           <Radio :size="14" aria-hidden="true" />
-          <span>{{ gatewayRunning ? `:${gatewayPort ?? 18765}` : "网关" }}</span>
+          <span>{{ gatewayPillLabel }}</span>
         </button>
       </a-tooltip>
-      <a-tooltip :content="inboxAttentionCount > 0 ? `待处理与异常中心（${inboxAttentionCount} 项待处理）` : '待处理与异常中心（当前正常）'">
+      <a-tooltip :content="inboxAttentionCount > 0 ? `待处理与异常中心（${inboxAttentionCount} 项待处理 · ${inboxShortcutLabel}）` : `待处理与异常中心（当前正常 · ${inboxShortcutLabel}）`">
         <span class="topbar-action-anchor">
           <a-button
             class="topbar-icon-button topbar-icon-inbox"
@@ -457,7 +504,7 @@ const announcementTooltip = computed(() => {
           </span>
         </span>
       </a-tooltip>
-      <a-tooltip content="应用设置">
+      <a-tooltip :content="`应用设置 (${settingsShortcutLabel})`">
         <a-button
           class="topbar-icon-button topbar-icon-settings"
           shape="circle"

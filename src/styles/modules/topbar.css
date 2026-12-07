@@ -480,6 +480,18 @@
   color: #008f67;
 }
 
+.topbar-gateway-pill.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #d97706;
+}
+
+.topbar-gateway-pill.is-budget-alert {
+  border-color: rgba(225, 29, 72, 0.45);
+  background: rgba(225, 29, 72, 0.12);
+  color: #e11d48;
+}
+
 .topbar-gateway-dot {
   width: 6px;
   height: 6px;

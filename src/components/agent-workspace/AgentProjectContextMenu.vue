@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from "vue";
 import { Message } from "@arco-design/web-vue";
-import { Check, Copy, ExternalLink, EyeOff, Folder, FolderOpen, MessageSquare, Play, Terminal } from "@lucide/vue";
+import { Check, Copy, ExternalLink, EyeOff, Folder, FolderOpen, MessageSquare, Play, Radio, Terminal } from "@lucide/vue";
 import { openLocalDirectory } from "../../api/app";
 import { isWebHost } from "../../api/transport";
 import type { AgentProject } from "../../stores/agent-project-types";
@@ -21,6 +21,7 @@ const emit = defineEmits<{
   close: [];
   resume: [project: AgentProject];
   launch: [project: AgentProject];
+  launchGateway: [project: AgentProject];
   details: [project: AgentProject];
   sessions: [project: AgentProject];
   setColor: [project: AgentProject, color: AgentProjectColor];
@@ -118,6 +119,12 @@ function pickLaunch() {
   if (project) emit("launch", project);
 }
 
+function pickLaunchGateway() {
+  const project = props.project;
+  emit("close");
+  if (project) emit("launchGateway", project);
+}
+
 async function openInFileManager() {
   const project = props.project;
   emit("close");
@@ -150,6 +157,9 @@ async function openInFileManager() {
     </button>
     <button v-if="canLaunch" type="button" role="menuitem" @click="pickLaunch">
       <Terminal :size="14" />新会话一键开工
+    </button>
+    <button type="button" role="menuitem" @click="pickLaunchGateway">
+      <Radio :size="14" />通过本地网关开工
     </button>
     <button type="button" role="menuitem" @click="pickDetails">
       <FolderOpen :size="14" />打开项目详情

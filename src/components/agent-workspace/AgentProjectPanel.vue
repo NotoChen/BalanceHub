@@ -32,6 +32,10 @@ import {
 import AgentProjectContextMenu from "./AgentProjectContextMenu.vue";
 import { useAgentWorkspaceStore } from "../../stores/agent-workspace";
 import { useAgentSessionResumeStore } from "../../stores/agent-session-resume";
+import { useGatewayStore } from "../../stores/gateway";
+import { useSettingsStore } from "../../stores/settings";
+import { startGateway } from "../../api/gateway";
+import { createVirtualGatewayProvider } from "../../utils/gatewayProvider";
 import { useAgentSessions } from "../../composables/useAgentSessions";
 import {
   getAgentProjects,
@@ -96,6 +100,9 @@ const preferredLaunchProvider = computed(() => {
   );
 });
 
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
+
 function quickLaunchProject(project: AgentProject) {
   const provider = preferredLaunchProvider.value;
   if (!provider) {
@@ -106,6 +113,27 @@ function quickLaunchProject(project: AgentProject) {
     ?? props.cliRuntime.agents[0]?.kind
     ?? "claudeCode";
   emit("launch", provider, preferredAgent, { workdir: project.path });
+}
+
+async function quickLaunchProjectViaGateway(project: AgentProject) {
+  try {
+    let status = gatewayStore.status;
+    if (!status || !status.running) {
+      status = await startGateway();
+      gatewayStore.setStatus(status);
+    }
+    const virtualProvider = createVirtualGatewayProvider(
+      status,
+      settingsStore.settings.gateway,
+      props.providers,
+    );
+    const preferredAgent = project.agents[0]?.cliKind
+      ?? props.cliRuntime.agents[0]?.kind
+      ?? "claudeCode";
+    emit("launch", virtualProvider, preferredAgent, { workdir: project.path });
+  } catch (err) {
+    Message.error(err instanceof Error ? err.message : String(err));
+  }
 }
 
 const VIEW_STORAGE_KEY = "balancehub.agent-projects.view";
@@ -1100,6 +1128,7 @@ onBeforeUnmount(() => {
       @close="closeContextMenu"
       @resume="(project) => void quickResume(project)"
       @launch="quickLaunchProject"
+      @launch-gateway="(project) => void quickLaunchProjectViaGateway(project)"
       @details="openProject"
       @sessions="openProjectSessions"
       @set-color="(project, color) => void setColor(project, color)"
