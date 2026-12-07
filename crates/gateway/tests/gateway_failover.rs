@@ -905,6 +905,7 @@ async fn gateway_weighted_rr_concurrency_limit_and_recommendations() {
                             upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                             weight: 3,
                             max_concurrency: 1,
+                            max_rpm: 0,
                             enabled: true,
                         },
                         GatewayMember {
@@ -914,6 +915,7 @@ async fn gateway_weighted_rr_concurrency_limit_and_recommendations() {
                             upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                             weight: 1,
                             max_concurrency: 4,
+                            max_rpm: 0,
                             enabled: true,
                         },
                     ],
@@ -1438,6 +1440,235 @@ async fn gateway_group_scoped_endpoint_embeddings_responses_auto_fallback_and_si
     assert_eq!(manager.status().active_cooldowns[0].provider_id, "node-429");
     manager.clear_provider_cooldown("node-429");
     assert!(manager.status().active_cooldowns.is_empty());
+
+    manager.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
+    let node_a_url = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async move {
+            Json(json!({
+                "id": "chatcmpl-rpm-a",
+                "object": "chat.completion",
+                "model": "gpt-4o",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "from-node-a" },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+            }))
+        }),
+    ))
+    .await;
+
+    let node_b_url = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async move {
+            Json(json!({
+                "id": "chatcmpl-rpm-b",
+                "object": "chat.completion",
+                "model": "gpt-4o",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "from-node-b" },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+            }))
+        }),
+    ))
+    .await;
+
+    let node_retry_after_url = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async move {
+            Response::builder()
+                .status(StatusCode::TOO_MANY_REQUESTS)
+                .header("content-type", "application/json")
+                .header("retry-after", "5")
+                .body(Body::from(r#"{"error":{"message":"rate limit"}}"#))
+                .unwrap()
+        }),
+    ))
+    .await;
+
+    let mut data = AppData::default();
+    let mut node_a = make_provider("node-a", "Node A", &node_a_url, "sk-a", 100.0);
+    node_a.capabilities.available_models = vec!["gpt-4o".to_string()];
+    let mut node_b = make_provider("node-b", "Node B", &node_b_url, "sk-b", 100.0);
+    node_b.capabilities.available_models = vec!["gpt-4o".to_string()];
+    let mut node_ra = make_provider(
+        "node-ra",
+        "Node RetryAfter",
+        &node_retry_after_url,
+        "sk-ra",
+        100.0,
+    );
+    node_ra.capabilities.available_models = vec!["claude-sonnet-4-5".to_string()];
+
+    data.providers = vec![node_a, node_b, node_ra];
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: 0,
+        api_key: "bh-gw-rpm".to_string(),
+        default_group_id: Some("grp-rpm".to_string()),
+        routing_groups: vec![
+            GatewayRoutingGroup {
+                id: "grp-rpm".to_string(),
+                name: "RPM 测试池".to_string(),
+                enabled: true,
+                strategy: GatewayRoutingStrategy::Priority,
+                model_patterns: vec!["gpt-*".to_string()],
+                members: vec![
+                    GatewayMember {
+                        provider_id: "node-a".to_string(),
+                        max_rpm: 1,
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                    GatewayMember {
+                        provider_id: "node-b".to_string(),
+                        max_rpm: 10,
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                ],
+            },
+            GatewayRoutingGroup {
+                id: "grp-ra".to_string(),
+                name: "RetryAfter 池".to_string(),
+                enabled: true,
+                strategy: GatewayRoutingStrategy::Priority,
+                model_patterns: vec!["claude-*".to_string()],
+                members: vec![
+                    GatewayMember {
+                        provider_id: "node-ra".to_string(),
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                    GatewayMember {
+                        provider_id: "node-b".to_string(),
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                ],
+            },
+        ],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            cooldown_429_secs: 120,
+            sticky_session_ttl_secs: 0,
+            notify_on_failover: false,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 第一发命中 node-a（消耗掉 max_rpm=1 的配额）
+    let first = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-rpm")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "one"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(
+        first
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-a")
+    );
+
+    // 2. 第二发在 60 秒内立刻超过 node-a 的 RPM 上限，路由自动降权并直达 node-b
+    let preview = manager.preview_route("gpt-4o", Some("openaiChat"));
+    assert_eq!(preview.candidates[0].provider_id, "node-b");
+    let node_a_preview = preview
+        .candidates
+        .iter()
+        .find(|c| c.provider_id == "node-a")
+        .unwrap();
+    assert_eq!(node_a_preview.max_rpm, 1);
+    assert_eq!(node_a_preview.current_rpm, 1);
+
+    let second = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-rpm")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "two"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(
+        second
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-b")
+    );
+
+    // 3. 上游返回 429 + Retry-After: 5 时，优先按 5 秒冷却而非默认的 120 秒
+    let ra_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-rpm")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ra_resp.status(), StatusCode::OK);
+    let cooldowns = manager.status().active_cooldowns;
+    let ra_cd = cooldowns
+        .iter()
+        .find(|c| c.provider_id == "node-ra")
+        .expect("node-ra should be in cooldown");
+    assert!(
+        ra_cd.remaining_secs <= 6,
+        "expected Retry-After cooldown <= 6s, got {}",
+        ra_cd.remaining_secs
+    );
+    assert!(
+        ra_cd.reason.contains("Retry-After 5s"),
+        "unexpected cooldown reason: {}",
+        ra_cd.reason
+    );
+
+    // 4. GET /v1/models/{id} 与 /g/{group_id}/v1/models/{id} 兼容单模型查询
+    let model_ok = client
+        .get(format!("{}/v1/models/gpt-4o", status.base_url))
+        .header("authorization", "Bearer bh-gw-rpm")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(model_ok.status(), StatusCode::OK);
+    let model_json: Value = model_ok.json().await.unwrap();
+    assert_eq!(model_json["id"], "gpt-4o");
+    assert_eq!(model_json["object"], "model");
+
+    let model_missing = client
+        .get(format!("{}/v1/models/unknown-model-xyz", status.base_url))
+        .header("authorization", "Bearer bh-gw-rpm")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(model_missing.status(), StatusCode::NOT_FOUND);
 
     manager.stop().await;
 }

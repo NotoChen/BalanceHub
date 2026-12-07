@@ -25,6 +25,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 | --- | --- | --- |
 | `GET /health` | 探活脚本 | 返回网关运行状态与版本号 |
 | `GET /v1/models` | 全部 OpenAI / Anthropic 客户端 | 汇总全部已启用中转站可用模型及模型别名 |
+| `GET /v1/models/{id}` | OpenAI SDK / 探活客户端 | 查询单个模型或别名是否存在于网关目录或路由组规则中 |
 | `POST /v1/chat/completions` | OpenCode / OpenAI SDK | 支持流式 SSE、工具调用，以及转译为上游 Anthropic Messages |
 | `POST /v1/responses` | Codex CLI | 原生透传与流式 Token 统计；当上游未实现该接口（返回 `404/405/501`）或节点显式设为「转 OpenAI」时，自动跨协议转译为 `/v1/chat/completions`（含工具调用与流式 SSE），零配置开箱即用 |
 | `POST /v1/embeddings` | RAG / Cursor / OpenAI SDK | 透传向量生成请求、故障转移与 Token 统计 |
@@ -43,7 +44,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 - **单站点多 API Key 精准绑定**：同一中转站拥有多把令牌时，可在路由组成员内独立指定具体 API Key。
 - **双向跨协议流式互转**：每个节点可独立选择 `同协议透传`、`转 OpenAI` 或 `转 Anthropic`，完整转换 `system/developer` 提示词、`tool_use ↔ tool_calls`、`thinking_delta ↔ reasoning_content` 与流式用量。
 - **Prompt-Cache 粘性会话**：自动识别请求头（`x-session-id` 等）、`prompt_cache_key`、`metadata.user_id` 或首轮会话指纹，在 TTL 窗口内将同一对话锁在同一健康节点以保住缓存命中率；节点一旦限流或异常立即解除粘性并无缝切换。
-- **单节点并发限流与指数退避冷却**：为每个节点设置最大在途并发数（流式连接全程占用，结束或断开自动释放），超限时自动溢出至下一健康节点；遇到 `429` / `5xx` / 网络超时自动冷却并按设置推送节流告警至已配置的通知渠道。
+- **单节点并发/RPM 限流与智能冷却**：为每个节点独立设置最大在途并发数（`maxConcurrency`）与 60 秒滑动窗口每分钟请求上限（`maxRpm`），超限时自动溢出至下一健康节点；遇到上游 `429` 时优先解析响应头 `Retry-After` 动态设定冷却秒数（裁剪至 3–900 秒），遇到 `5xx` / 网络超时按指数退避冷却并按设置推送节流告警至已配置的通知渠道。
 - **24 小时滚动日消费预算护栏**：可设置 24 小时消费上限（USD），超限时支持 `仅告警提醒`（附带 `x-balancehub-budget-warning: 1` 响应头）或 `熔断拦截`（返回 `HTTP 429` 防止 Agent 死循环烧费）。
 
 ## 观测、预演与持久化报表

@@ -66,6 +66,7 @@ function addRoutingGroup() {
       upstreamProtocol: "passthrough",
       weight: 1,
       maxConcurrency: 0,
+      maxRpm: 0,
       enabled: true,
     })),
   });
@@ -96,6 +97,7 @@ function addMemberToGroup(group: GatewayRoutingGroup, providerId: string) {
     upstreamProtocol: "passthrough",
     weight: 1,
     maxConcurrency: 0,
+    maxRpm: 0,
     enabled: true,
   });
 }
@@ -263,6 +265,18 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
                 @update:model-value="member.maxConcurrency = Math.max(0, Number($event) || 0)"
               />
             </label>
+            <label class="gateway-mini-num" title="单节点 60 秒滑动窗口 RPM 上限（0 表示不限），超限自动切下一站">
+              <span>RPM</span>
+              <a-input-number
+                :model-value="member.maxRpm ?? 0"
+                size="mini"
+                :min="0"
+                :max="10000"
+                hide-button
+                style="width: 48px"
+                @update:model-value="member.maxRpm = Math.max(0, Number($event) || 0)"
+              />
+            </label>
             <div class="gateway-member-ops">
               <button type="button" :disabled="mIdx === 0" title="上移" @click="moveMember(group, mIdx, -1)">
                 <ArrowUp :size="12" />
@@ -365,6 +379,9 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
             <span v-if="(cand.maxConcurrency ?? 0) > 0" class="gateway-tag is-meta">
               并发 {{ cand.activeInFlight ?? 0 }}/{{ cand.maxConcurrency }}
             </span>
+            <span v-if="(cand.maxRpm ?? 0) > 0" class="gateway-tag is-meta">
+              RPM {{ cand.currentRpm ?? 0 }}/{{ cand.maxRpm }}
+            </span>
             <span v-if="cand.willTranslate" class="gateway-tag is-translate">跨协议互转</span>
             <span v-if="cand.cooledRemainingSecs != null" class="gateway-tag is-warn">
               冷却 {{ cand.cooledRemainingSecs }}s
@@ -390,7 +407,7 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
           <a-input-number v-model="draft.failover.stickySessionTtlSecs" size="small" :min="0" :max="3600" />
         </label>
         <label class="gateway-field">
-          <span>429 限流冷却（秒）</span>
+          <span>429 限流冷却（秒，优先遵循 Retry-After）</span>
           <a-input-number v-model="draft.failover.cooldown429Secs" size="small" :min="5" :max="3600" />
         </label>
         <label class="gateway-field">

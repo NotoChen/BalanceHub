@@ -60,6 +60,9 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
       if (typeof member.maxConcurrency !== "number" || member.maxConcurrency < 0) {
         member.maxConcurrency = 0;
       }
+      if (typeof member.maxRpm !== "number" || member.maxRpm < 0) {
+        member.maxRpm = 0;
+      }
     }
   }
   return copy;

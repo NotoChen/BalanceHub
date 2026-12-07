@@ -4,7 +4,7 @@ use balancehub_core::models::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::telemetry::{ConcurrencyTracker, CooldownStore};
+use crate::telemetry::{ConcurrencyTracker, CooldownStore, RpmTracker};
 
 #[derive(Debug, Clone)]
 pub struct RoutedCandidate {
@@ -15,6 +15,8 @@ pub struct RoutedCandidate {
     pub weight: u16,
     pub max_concurrency: u16,
     pub active_in_flight: usize,
+    pub max_rpm: u32,
+    pub current_rpm: usize,
     pub cooled_remaining_ms: Option<i64>,
 }
 
@@ -186,6 +188,7 @@ struct RawCandidateMember {
     upstream_protocol: GatewayUpstreamProtocol,
     weight: u16,
     max_concurrency: u16,
+    max_rpm: u32,
 }
 
 struct MatchedPool {
@@ -201,6 +204,7 @@ pub fn preview_candidates(
     requested_model: &str,
     cooldowns: &CooldownStore,
     concurrency: Option<&ConcurrencyTracker>,
+    rpm: Option<&RpmTracker>,
 ) -> RoutingPlan {
     let dummy_rr = AtomicU64::new(0);
     select_candidates(
@@ -208,18 +212,21 @@ pub fn preview_candidates(
         requested_model,
         cooldowns,
         concurrency,
+        rpm,
         &dummy_rr,
         None,
         None,
     )
 }
 
-/// 根据当前中转站池、路由组策略、余额、冷却表、在途并发与粘性会话偏好计算有序候选链路。
+/// 根据当前中转站池、路由组策略、余额、冷却表、在途并发、RPM 限流与粘性会话偏好计算有序候选链路。
+#[allow(clippy::too_many_arguments)]
 pub fn select_candidates(
     data: &AppData,
     requested_model: &str,
     cooldowns: &CooldownStore,
     concurrency: Option<&ConcurrencyTracker>,
+    rpm: Option<&RpmTracker>,
     rr_counter: &AtomicU64,
     sticky_provider_id: Option<&str>,
     forced_group_id: Option<&str>,
@@ -261,6 +268,7 @@ pub fn select_candidates(
                     upstream_protocol: member.upstream_protocol,
                     weight: member.weight.clamp(1, 100),
                     max_concurrency: member.max_concurrency,
+                    max_rpm: member.max_rpm,
                 })
             })
             .collect();
@@ -289,6 +297,7 @@ pub fn select_candidates(
                 upstream_protocol: GatewayUpstreamProtocol::Passthrough,
                 weight: 1,
                 max_concurrency: 0,
+                max_rpm: 0,
             })
             .collect();
         MatchedPool {
@@ -308,6 +317,9 @@ pub fn select_candidates(
         let active_in_flight = concurrency
             .map(|tracker| tracker.active_for(&member.provider.identity.id))
             .unwrap_or(0);
+        let current_rpm = rpm
+            .map(|tracker| tracker.current_rpm(&member.provider.identity.id))
+            .unwrap_or(0);
         let candidate = RoutedCandidate {
             provider: member.provider,
             api_key_local_id: member.api_key_local_id,
@@ -316,13 +328,17 @@ pub fn select_candidates(
             weight: member.weight,
             max_concurrency: member.max_concurrency,
             active_in_flight,
+            max_rpm: member.max_rpm,
+            current_rpm,
             cooled_remaining_ms,
         };
+        let concurrency_saturated = candidate.max_concurrency > 0
+            && candidate.active_in_flight >= candidate.max_concurrency as usize;
+        let rpm_saturated =
+            candidate.max_rpm > 0 && candidate.current_rpm >= candidate.max_rpm as usize;
         if cooled_remaining_ms.is_some() {
             cooled.push(candidate);
-        } else if candidate.max_concurrency > 0
-            && candidate.active_in_flight >= candidate.max_concurrency as usize
-        {
+        } else if concurrency_saturated || rpm_saturated {
             saturated.push(candidate);
         } else {
             active.push(candidate);
@@ -437,6 +453,7 @@ pub fn recommend_routing_groups(data: &AppData) -> Vec<GatewayRoutingGroup> {
             upstream_protocol: GatewayUpstreamProtocol::Passthrough,
             weight,
             max_concurrency: 0,
+            max_rpm: 0,
             enabled: true,
         }
     };

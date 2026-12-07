@@ -235,6 +235,55 @@ impl ConcurrencyTracker {
     }
 }
 
+/// 单节点 60 秒滑动窗口 RPM 限流器，防止高频连发触发上游中转站 429 封禁。
+#[derive(Default)]
+pub struct RpmTracker {
+    windows: Mutex<HashMap<String, VecDeque<i64>>>,
+}
+
+impl RpmTracker {
+    const WINDOW_MS: i64 = 60_000;
+
+    fn prune(queue: &mut VecDeque<i64>, cutoff_ms: i64) {
+        while let Some(&ts) = queue.front() {
+            if ts <= cutoff_ms {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// 当 `max_rpm > 0` 且最近 60 秒请求数已达上限时返回 `false`；否则记录本次时间戳并返回 `true`。
+    pub fn try_acquire(&self, provider_id: &str, max_rpm: u32) -> bool {
+        let now = unix_millis() as i64;
+        let cutoff = now - Self::WINDOW_MS;
+        let mut guard = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = guard.entry(provider_id.to_string()).or_default();
+        Self::prune(queue, cutoff);
+        if max_rpm > 0 && queue.len() >= max_rpm as usize {
+            return false;
+        }
+        queue.push_back(now);
+        true
+    }
+
+    pub fn current_rpm(&self, provider_id: &str) -> usize {
+        let now = unix_millis() as i64;
+        let cutoff = now - Self::WINDOW_MS;
+        let mut guard = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(queue) = guard.get_mut(provider_id) else {
+            return 0;
+        };
+        Self::prune(queue, cutoff);
+        let count = queue.len();
+        if count == 0 {
+            guard.remove(provider_id);
+        }
+        count
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TelemetryCounters {
     pub total: u64,

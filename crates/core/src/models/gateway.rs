@@ -158,6 +158,9 @@ pub struct GatewayMember {
     /// 单节点最大并发在途请求数（0 表示不限制）；超限时自动切到下一健康节点。
     #[serde(default)]
     pub max_concurrency: u16,
+    /// 单节点每分钟最大请求数（60 秒滑动窗口，0 表示不限制）；超限时自动切到下一健康节点。
+    #[serde(default)]
+    pub max_rpm: u32,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -171,6 +174,7 @@ impl Default for GatewayMember {
             upstream_protocol: GatewayUpstreamProtocol::Passthrough,
             weight: default_member_weight(),
             max_concurrency: 0,
+            max_rpm: 0,
             enabled: true,
         }
     }
@@ -296,6 +300,7 @@ impl GatewayConfig {
                     .map(ToOwned::to_owned);
                 member.weight = member.weight.clamp(1, 100);
                 member.max_concurrency = member.max_concurrency.min(256);
+                member.max_rpm = member.max_rpm.min(10_000);
             }
             group.members.retain(|m| !m.provider_id.is_empty());
         }
@@ -408,6 +413,10 @@ pub struct GatewayRoutePreviewCandidate {
     pub max_concurrency: u16,
     #[serde(default)]
     pub active_in_flight: usize,
+    #[serde(default)]
+    pub max_rpm: u32,
+    #[serde(default)]
+    pub current_rpm: usize,
     pub available_balance: Option<f64>,
     pub unlimited: bool,
     pub cooled_remaining_secs: Option<u64>,

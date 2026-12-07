@@ -29,7 +29,9 @@ use std::sync::{
 };
 use tokio::sync::oneshot;
 
-use crate::telemetry::{ConcurrencyTracker, CooldownStore, StickySessionStore, TelemetryStore};
+use crate::telemetry::{
+    ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore, TelemetryStore,
+};
 
 struct RunningServer {
     bind_host: String,
@@ -47,6 +49,7 @@ pub struct GatewayManager {
     cooldowns: Arc<CooldownStore>,
     sticky_sessions: Arc<StickySessionStore>,
     concurrency: Arc<ConcurrencyTracker>,
+    rpm: Arc<RpmTracker>,
     telemetry: Arc<TelemetryStore>,
     rr_counter: Arc<AtomicU64>,
 }
@@ -60,6 +63,7 @@ impl GatewayManager {
             cooldowns: Arc::new(CooldownStore::default()),
             sticky_sessions: Arc::new(StickySessionStore::default()),
             concurrency: Arc::new(ConcurrencyTracker::default()),
+            rpm: Arc::new(RpmTracker::default()),
             telemetry: Arc::new(TelemetryStore::with_host_persistence()),
             rr_counter: Arc::new(AtomicU64::new(0)),
         }
@@ -103,6 +107,7 @@ impl GatewayManager {
             cooldowns: Arc::clone(&self.cooldowns),
             sticky_sessions: Arc::clone(&self.sticky_sessions),
             concurrency: Arc::clone(&self.concurrency),
+            rpm: Arc::clone(&self.rpm),
             telemetry: Arc::clone(&self.telemetry),
             rr_counter: Arc::clone(&self.rr_counter),
         };
@@ -264,8 +269,13 @@ impl GatewayManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let proto_str = protocol.unwrap_or("anthropicMessages");
-        let plan =
-            router::preview_candidates(&data, model, &self.cooldowns, Some(&self.concurrency));
+        let plan = router::preview_candidates(
+            &data,
+            model,
+            &self.cooldowns,
+            Some(&self.concurrency),
+            Some(&self.rpm),
+        );
         let candidates = plan
             .candidates
             .into_iter()
@@ -285,6 +295,8 @@ impl GatewayManager {
                     weight: candidate.weight,
                     max_concurrency: candidate.max_concurrency,
                     active_in_flight: candidate.active_in_flight,
+                    max_rpm: candidate.max_rpm,
+                    current_rpm: candidate.current_rpm,
                     available_balance: candidate
                         .provider
                         .quota

@@ -480,6 +480,7 @@ onBeforeUnmount(() => {
         :launching-cli="launchingCli"
         :daily-budget-usd="draft.failover.dailyBudgetUsd"
         :budget-action="draft.failover.budgetAction"
+        :routing-groups="draft.routingGroups"
         @toggle-reveal-key="revealKey = !revealKey"
         @copy="copy"
         @reset-key="resetKey"

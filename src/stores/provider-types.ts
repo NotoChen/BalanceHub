@@ -2174,6 +2174,7 @@ export interface GatewayMember {
   upstreamProtocol?: GatewayUpstreamProtocol;
   weight?: number;
   maxConcurrency?: number;
+  maxRpm?: number;
   enabled: boolean;
 }
 
@@ -2268,6 +2269,8 @@ export interface GatewayRoutePreviewCandidate {
   weight?: number;
   maxConcurrency?: number;
   activeInFlight?: number;
+  maxRpm?: number;
+  currentRpm?: number;
   availableBalance: number | null;
   unlimited: boolean;
   cooledRemainingSecs: number | null;

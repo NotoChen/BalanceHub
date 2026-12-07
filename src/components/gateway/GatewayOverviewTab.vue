@@ -14,6 +14,7 @@ import type {
   AgentCliKind,
   GatewayBudgetAction,
   GatewayHealthProbeResult,
+  GatewayRoutingGroup,
   GatewayStatus,
 } from "../../stores/provider-types";
 import {
@@ -32,6 +33,7 @@ const props = defineProps<{
   launchingCli: boolean;
   dailyBudgetUsd?: number | null;
   budgetAction?: GatewayBudgetAction;
+  routingGroups?: GatewayRoutingGroup[];
 }>();
 
 const emit = defineEmits<{
@@ -241,7 +243,25 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
     </div>
 
     <div class="gateway-card">
-      <h4>手动接入环境变量（支持 OpenAI / Responses / Anthropic / count_tokens）</h4>
+      <h4>手动接入环境变量（支持 OpenAI / Responses / Embeddings / Anthropic）</h4>
+      <div
+        v-if="routingGroups && routingGroups.some((g) => g.enabled)"
+        class="gateway-group-endpoints"
+      >
+        <span class="gateway-group-endpoints-label">路由组专属入口：</span>
+        <button
+          v-for="group in routingGroups.filter((g) => g.enabled)"
+          :key="group.id"
+          type="button"
+          class="gateway-group-endpoint-pill"
+          :title="`复制路由组「${group.name || group.id}」专属地址：${endpointBase}/g/${group.id}`"
+          @click="emit('copy', `${endpointBase}/g/${group.id}`, `${group.name || group.id} 专属地址`)"
+        >
+          <span>{{ group.name || group.id }}</span>
+          <code>/g/{{ group.id }}</code>
+          <Copy :size="11" />
+        </button>
+      </div>
       <div class="gateway-snippet-block">
         <div class="gateway-snippet-head">
           <span>Claude Code（Anthropic Messages）</span>
@@ -593,6 +613,43 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
   line-height: 1.5;
   overflow-x: auto;
   color: var(--text-primary);
+}
+
+.gateway-group-endpoints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gateway-group-endpoints-label {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.gateway-group-endpoint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.gateway-group-endpoint-pill:hover {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+
+.gateway-group-endpoint-pill code {
+  font-size: 10.5px;
+  color: var(--accent-primary);
 }
 
 @media (max-width: 640px) {

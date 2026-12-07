@@ -20,8 +20,10 @@ use std::{
 };
 
 use crate::{
-    router::{resolve_model_alias, select_candidates},
-    telemetry::{ConcurrencyTracker, CooldownStore, StickySessionStore, TelemetryStore},
+    router::{matches_model_pattern, resolve_model_alias, select_candidates},
+    telemetry::{
+        ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore, TelemetryStore,
+    },
     translate::{
         translate_anthropic_to_openai_request, translate_anthropic_to_openai_response,
         translate_openai_to_anthropic_request, translate_openai_to_anthropic_response,
@@ -54,6 +56,7 @@ pub struct GatewayAppState {
     pub cooldowns: Arc<CooldownStore>,
     pub sticky_sessions: Arc<StickySessionStore>,
     pub concurrency: Arc<ConcurrencyTracker>,
+    pub rpm: Arc<RpmTracker>,
     pub telemetry: Arc<TelemetryStore>,
     pub rr_counter: Arc<AtomicU64>,
 }
@@ -62,6 +65,7 @@ pub fn build_router(state: GatewayAppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(list_models))
+        .route("/v1/models/{model_id}", get(get_model))
         .route("/v1/chat/completions", post(handle_openai_chat))
         .route("/v1/responses", post(handle_openai_responses))
         .route("/v1/embeddings", post(handle_openai_embeddings))
@@ -71,7 +75,8 @@ pub fn build_router(state: GatewayAppState) -> Router {
             post(handle_anthropic_count_tokens),
         )
         // 分组专属虚拟入口：允许不同项目或 CLI 直接锁定某个路由组，无需改写模型名。
-        .route("/g/{group_id}/v1/models", get(list_models))
+        .route("/g/{group_id}/v1/models", get(list_group_models))
+        .route("/g/{group_id}/v1/models/{model_id}", get(get_group_model))
         .route(
             "/g/{group_id}/v1/chat/completions",
             post(handle_group_openai_chat),
@@ -132,7 +137,59 @@ fn unauthorized_response() -> Response {
     )
 }
 
-async fn list_models(State(state): State<GatewayAppState>, headers: HeaderMap) -> Response {
+fn collect_available_models(
+    data: &balancehub_core::models::AppData,
+    forced_group_id: Option<&str>,
+) -> BTreeSet<String> {
+    let mut models = BTreeSet::new();
+    for alias in &data.settings.gateway.model_aliases {
+        if !alias.from.trim().is_empty() {
+            models.insert(alias.from.trim().to_string());
+        }
+    }
+
+    let scoped_provider_ids: Option<BTreeSet<&str>> = forced_group_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .and_then(|group_id| {
+            data.settings
+                .gateway
+                .routing_groups
+                .iter()
+                .find(|g| g.id == group_id)
+                .map(|g| {
+                    g.members
+                        .iter()
+                        .filter(|m| m.enabled)
+                        .map(|m| m.provider_id.as_str())
+                        .collect()
+                })
+        });
+
+    for provider in &data.providers {
+        if !provider.runtime.enabled {
+            continue;
+        }
+        if let Some(ref allowed) = scoped_provider_ids {
+            if !allowed.contains(provider.identity.id.as_str()) {
+                continue;
+            }
+        }
+        for model in &provider.capabilities.available_models {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() {
+                models.insert(trimmed.to_string());
+            }
+        }
+    }
+    models
+}
+
+async fn list_models_impl(
+    state: GatewayAppState,
+    headers: HeaderMap,
+    forced_group_id: Option<String>,
+) -> Response {
     let data = state
         .core
         .data
@@ -143,24 +200,7 @@ async fn list_models(State(state): State<GatewayAppState>, headers: HeaderMap) -
         return unauthorized_response();
     }
 
-    let mut models = BTreeSet::new();
-    for alias in &data.settings.gateway.model_aliases {
-        if !alias.from.trim().is_empty() {
-            models.insert(alias.from.trim().to_string());
-        }
-    }
-    for provider in &data.providers {
-        if !provider.runtime.enabled {
-            continue;
-        }
-        for model in &provider.capabilities.available_models {
-            let trimmed = model.trim();
-            if !trimmed.is_empty() {
-                models.insert(trimmed.to_string());
-            }
-        }
-    }
-
+    let models = collect_available_models(&data, forced_group_id.as_deref());
     let payload: Vec<Value> = models
         .into_iter()
         .map(|id| {
@@ -177,6 +217,87 @@ async fn list_models(State(state): State<GatewayAppState>, headers: HeaderMap) -
         "data": payload,
     }))
     .into_response()
+}
+
+async fn list_models(State(state): State<GatewayAppState>, headers: HeaderMap) -> Response {
+    list_models_impl(state, headers, None).await
+}
+
+async fn list_group_models(
+    State(state): State<GatewayAppState>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    list_models_impl(state, headers, Some(group_id)).await
+}
+
+async fn get_model_impl(
+    state: GatewayAppState,
+    headers: HeaderMap,
+    model_id: String,
+    forced_group_id: Option<String>,
+) -> Response {
+    let data = state
+        .core
+        .data
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !is_local_auth_valid(&headers, &data.settings.gateway.api_key) {
+        return unauthorized_response();
+    }
+
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return json_error(StatusCode::NOT_FOUND, "模型 ID 不能为空");
+    }
+
+    let models = collect_available_models(&data, forced_group_id.as_deref());
+    let resolved = resolve_model_alias(&data.settings.gateway, trimmed);
+    let matches_group = data.settings.gateway.routing_groups.iter().any(|group| {
+        if !group.enabled {
+            return false;
+        }
+        if let Some(target_gid) = forced_group_id.as_deref() {
+            if group.id != target_gid {
+                return false;
+            }
+        }
+        group
+            .model_patterns
+            .iter()
+            .any(|pattern| matches_model_pattern(pattern, &resolved))
+    });
+
+    if models.contains(trimmed) || models.contains(&resolved) || matches_group {
+        Json(json!({
+            "id": trimmed,
+            "object": "model",
+            "owned_by": "balancehub-gateway",
+        }))
+        .into_response()
+    } else {
+        json_error(
+            StatusCode::NOT_FOUND,
+            &format!("本地网关未找到模型：{trimmed}"),
+        )
+    }
+}
+
+async fn get_model(
+    State(state): State<GatewayAppState>,
+    Path(model_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    get_model_impl(state, headers, model_id, None).await
+}
+
+async fn get_group_model(
+    State(state): State<GatewayAppState>,
+    Path((group_id, model_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    get_model_impl(state, headers, model_id, Some(group_id)).await
 }
 
 async fn handle_openai_chat(
@@ -338,6 +459,7 @@ async fn forward_anthropic_count_tokens(
         &requested_model,
         &state.cooldowns,
         Some(&state.concurrency),
+        Some(&state.rpm),
         &state.rr_counter,
         None,
         forced_group_id.as_deref(),
@@ -697,6 +819,7 @@ async fn forward_inference(
         &requested_model,
         &state.cooldowns,
         Some(&state.concurrency),
+        Some(&state.rpm),
         &state.rr_counter,
         sticky_provider_id.as_deref(),
         forced_group_id.as_deref(),
@@ -766,6 +889,17 @@ async fn forward_inference(
             );
             continue;
         };
+
+        if !state.rpm.try_acquire(&provider_id, candidate.max_rpm) {
+            drop(in_flight_guard);
+            failover_chain.push(format!("{provider_name}(RPM上限 {})", candidate.max_rpm));
+            last_status = StatusCode::TOO_MANY_REQUESTS;
+            last_error_message = format!(
+                "中转站 {provider_name} 已达每分钟请求上限 {}",
+                candidate.max_rpm
+            );
+            continue;
+        }
 
         let Some(api_key) =
             resolve_upstream_api_key(provider, candidate.api_key_local_id.as_deref())
@@ -913,13 +1047,21 @@ async fn forward_inference(
             .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
 
         if should_failover_status(status_u16) {
+            let retry_after_secs = if status_u16 == 429 {
+                parse_retry_after_secs(response.headers())
+            } else {
+                None
+            };
             let cooldown_secs = if status_u16 == 429 {
-                data.settings.gateway.failover.cooldown_429_secs
+                retry_after_secs.unwrap_or(data.settings.gateway.failover.cooldown_429_secs)
             } else {
                 data.settings.gateway.failover.cooldown_5xx_secs
             };
             let err_bytes = response.bytes().await.unwrap_or_default();
-            let reason = format!("HTTP {status_u16}");
+            let reason = match retry_after_secs {
+                Some(secs) => format!("HTTP 429 (Retry-After {secs}s)"),
+                None => format!("HTTP {status_u16}"),
+            };
             state
                 .cooldowns
                 .record_failure(&provider_id, cooldown_secs, reason.clone());
@@ -1624,6 +1766,23 @@ async fn forward_inference(
             .unwrap_or_else(|_| json_error(last_status, &last_error_message));
     }
     json_error(last_status, &last_error_message)
+}
+
+/// 从上游 429 响应中解析 `Retry-After`（数值秒，支持整数或小数），范围裁剪至 3..=900 秒。
+fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parsed = raw.parse::<f64>().ok()?;
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return None;
+    }
+    Some((parsed.ceil() as u64).clamp(3, 900))
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
