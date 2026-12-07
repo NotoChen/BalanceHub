@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_GATEWAY_BIND_HOST: &str = "127.0.0.1";
 pub const DEFAULT_GATEWAY_PORT: u16 = 18765;
+/// 临时 CLI 直连本机网关时使用的虚拟中转站标识。
+pub const LOCAL_GATEWAY_PROVIDER_ID: &str = "__balancehub_local_gateway__";
 
 fn default_true() -> bool {
     true
@@ -33,6 +35,10 @@ fn default_connect_timeout_secs() -> u64 {
 
 fn default_read_timeout_secs() -> u64 {
     180
+}
+
+fn default_sticky_session_ttl_secs() -> u64 {
+    300
 }
 
 /// 生成随机本机网关访问密钥（`bh-gw-` 前缀 + 32 位十六进制），防止本机无关进程误调。
@@ -77,6 +83,9 @@ pub struct GatewayFailoverPolicy {
     pub read_timeout_secs: u64,
     #[serde(default = "default_true")]
     pub skip_zero_balance: bool,
+    /// Prompt-Cache 粘性会话保持时长（秒）；为 `0` 表示关闭粘性路由。
+    #[serde(default = "default_sticky_session_ttl_secs")]
+    pub sticky_session_ttl_secs: u64,
 }
 
 impl Default for GatewayFailoverPolicy {
@@ -88,6 +97,7 @@ impl Default for GatewayFailoverPolicy {
             connect_timeout_secs: default_connect_timeout_secs(),
             read_timeout_secs: default_read_timeout_secs(),
             skip_zero_balance: true,
+            sticky_session_ttl_secs: default_sticky_session_ttl_secs(),
         }
     }
 }
@@ -221,6 +231,7 @@ impl GatewayConfig {
         self.failover.cooldown_5xx_secs = self.failover.cooldown_5xx_secs.clamp(5, 3600);
         self.failover.connect_timeout_secs = self.failover.connect_timeout_secs.clamp(3, 120);
         self.failover.read_timeout_secs = self.failover.read_timeout_secs.clamp(10, 900);
+        self.failover.sticky_session_ttl_secs = self.failover.sticky_session_ttl_secs.min(3600);
         for group in &mut self.routing_groups {
             group.id = group.id.trim().to_string();
             group.name = group.name.trim().to_string();
@@ -303,6 +314,8 @@ pub struct GatewayStatus {
     pub total_output_tokens: u64,
     pub total_cached_tokens: u64,
     pub total_cost_usd: f64,
+    #[serde(default)]
+    pub active_sticky_sessions: usize,
     pub active_cooldowns: Vec<GatewayCooldownInfo>,
 }
 
@@ -325,6 +338,8 @@ pub struct GatewayRequestRecord {
     pub failover_chain: Vec<String>,
     pub stream: bool,
     pub translated: bool,
+    #[serde(default)]
+    pub sticky_hit: bool,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,
@@ -364,4 +379,53 @@ pub struct GatewayHealthProbeResult {
     pub latency_ms: u64,
     pub model_count: usize,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayAnalyticsBucket {
+    pub key: String,
+    pub label: String,
+    pub requests: u64,
+    pub success_requests: u64,
+    pub failover_requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_usd: f64,
+    pub avg_latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayHourlyPoint {
+    pub bucket_start_ms: i64,
+    pub label: String,
+    pub requests: u64,
+    pub failed_requests: u64,
+    pub tokens: u64,
+    pub cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayAnalytics {
+    pub window_hours: Option<u32>,
+    pub total_requests: u64,
+    pub success_requests: u64,
+    pub failover_requests: u64,
+    pub failed_requests: u64,
+    pub sticky_hit_requests: u64,
+    pub translated_requests: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cached_tokens: u64,
+    pub cache_hit_rate: f64,
+    pub total_cost_usd: f64,
+    pub avg_latency_ms: u64,
+    pub p95_latency_ms: u64,
+    pub by_model: Vec<GatewayAnalyticsBucket>,
+    pub by_provider: Vec<GatewayAnalyticsBucket>,
+    pub by_group: Vec<GatewayAnalyticsBucket>,
+    pub hourly_series: Vec<GatewayHourlyPoint>,
 }

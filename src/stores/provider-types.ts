@@ -2139,6 +2139,8 @@ export interface AppSettings {
   gateway?: GatewayConfig;
 }
 
+export const LOCAL_GATEWAY_PROVIDER_ID = "__balancehub_local_gateway__";
+
 export type GatewayRoutingStrategy =
   | "priority"
   | "healthFirst"
@@ -2152,6 +2154,7 @@ export interface GatewayFailoverPolicy {
   connectTimeoutSecs: number;
   readTimeoutSecs: number;
   skipZeroBalance: boolean;
+  stickySessionTtlSecs?: number;
 }
 
 export type GatewayUpstreamProtocol =
@@ -2217,6 +2220,7 @@ export interface GatewayStatus {
   totalOutputTokens: number;
   totalCachedTokens: number;
   totalCostUsd: number;
+  activeStickySessions?: number;
   activeCooldowns: GatewayCooldownInfo[];
 }
 
@@ -2237,6 +2241,7 @@ export interface GatewayRequestRecord {
   failoverChain: string[];
   stream: boolean;
   translated: boolean;
+  stickyHit?: boolean;
   inputTokens: number | null;
   outputTokens: number | null;
   cachedTokens: number | null;
@@ -2270,6 +2275,49 @@ export interface GatewayHealthProbeResult {
   latencyMs: number;
   modelCount: number;
   message: string;
+}
+
+export interface GatewayAnalyticsBucket {
+  key: string;
+  label: string;
+  requests: number;
+  successRequests: number;
+  failoverRequests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  costUsd: number;
+  avgLatencyMs: number;
+}
+
+export interface GatewayHourlyPoint {
+  bucketStartMs: number;
+  label: string;
+  requests: number;
+  failedRequests: number;
+  tokens: number;
+  costUsd: number;
+}
+
+export interface GatewayAnalytics {
+  windowHours: number | null;
+  totalRequests: number;
+  successRequests: number;
+  failoverRequests: number;
+  failedRequests: number;
+  stickyHitRequests: number;
+  translatedRequests: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCachedTokens: number;
+  cacheHitRate: number;
+  totalCostUsd: number;
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  byModel: GatewayAnalyticsBucket[];
+  byProvider: GatewayAnalyticsBucket[];
+  byGroup: GatewayAnalyticsBucket[];
+  hourlySeries: GatewayHourlyPoint[];
 }
 
 export interface LivenessPlaceholderPool {

@@ -1,0 +1,303 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { RefreshCw, Trash2 } from "@lucide/vue";
+import type { GatewayRequestRecord } from "../../stores/provider-types";
+import {
+  formatGatewayTime,
+  formatGatewayTokens,
+  formatGatewayUsd,
+  protocolLabel,
+} from "./gatewayFormat";
+
+const props = defineProps<{
+  logs: GatewayRequestRecord[];
+  busy: boolean;
+}>();
+
+const emit = defineEmits<{
+  refresh: [];
+  clearLogs: [];
+}>();
+
+const searchText = ref("");
+const filterMode = ref<"all" | "ok" | "failover" | "error" | "sticky" | "translated">("all");
+
+const filteredLogs = computed(() => {
+  const q = searchText.value.trim().toLowerCase();
+  return props.logs.filter((rec) => {
+    const isOk = rec.statusCode >= 200 && rec.statusCode < 300 && !rec.error;
+    if (filterMode.value === "ok" && !isOk) return false;
+    if (filterMode.value === "failover" && rec.failoverCount === 0) return false;
+    if (filterMode.value === "error" && isOk) return false;
+    if (filterMode.value === "sticky" && !rec.stickyHit) return false;
+    if (filterMode.value === "translated" && !rec.translated) return false;
+    if (!q) return true;
+    return (
+      rec.resolvedModel.toLowerCase().includes(q) ||
+      rec.requestedModel.toLowerCase().includes(q) ||
+      (rec.providerName ?? "").toLowerCase().includes(q) ||
+      (rec.groupName ?? "").toLowerCase().includes(q) ||
+      (rec.error ?? "").toLowerCase().includes(q)
+    );
+  });
+});
+
+const filterOptions: { key: typeof filterMode.value; label: string }[] = [
+  { key: "all", label: "全部" },
+  { key: "ok", label: "成功" },
+  { key: "failover", label: "故障转移" },
+  { key: "sticky", label: "粘性命中" },
+  { key: "translated", label: "跨协议" },
+  { key: "error", label: "异常" },
+];
+</script>
+
+<template>
+  <div class="gateway-section-stack">
+    <div class="gateway-logs-controls">
+      <a-input
+        v-model="searchText"
+        size="small"
+        allow-clear
+        placeholder="按模型、中转站、路由组或错误信息筛选…"
+      />
+      <a-button size="mini" type="text" :disabled="busy" @click="emit('refresh')">
+        <template #icon><RefreshCw :size="12" /></template>
+        刷新
+      </a-button>
+      <a-button
+        size="mini"
+        type="text"
+        status="danger"
+        :disabled="busy || logs.length === 0"
+        @click="emit('clearLogs')"
+      >
+        <template #icon><Trash2 :size="12" /></template>
+        清空
+      </a-button>
+    </div>
+
+    <div class="gateway-filter-chips">
+      <button
+        v-for="opt in filterOptions"
+        :key="opt.key"
+        type="button"
+        class="gateway-filter-chip"
+        :class="{ 'is-active': filterMode === opt.key }"
+        @click="filterMode = opt.key"
+      >
+        {{ opt.label }}
+      </button>
+      <span class="gateway-filter-count">显示 {{ filteredLogs.length }} / {{ logs.length }} 条</span>
+    </div>
+
+    <div v-if="filteredLogs.length === 0" class="gateway-empty-logs">
+      {{ logs.length === 0 ? "暂无代理请求记录。通过本地网关发送请求后，这里会实时展示路由命中、故障转移链路与耗时。" : "没有匹配当前筛选条件的记录。" }}
+    </div>
+
+    <div v-else class="gateway-log-list">
+      <div
+        v-for="rec in filteredLogs"
+        :key="rec.id"
+        class="gateway-log-row"
+        :class="{ 'is-error': rec.statusCode >= 400 || Boolean(rec.error) }"
+      >
+        <div class="gateway-log-top">
+          <span class="gateway-log-status" :class="rec.statusCode < 300 && !rec.error ? 'is-ok' : 'is-err'">
+            {{ rec.statusCode }}
+          </span>
+          <span class="gateway-log-proto">{{ protocolLabel(rec.protocol) }}</span>
+          <strong class="gateway-log-model">{{ rec.resolvedModel || rec.requestedModel || "(未知模型)" }}</strong>
+          <span v-if="rec.stickyHit" class="gateway-log-sticky">粘性</span>
+          <span v-if="rec.translated" class="gateway-log-translate">跨协议</span>
+          <span v-if="rec.failoverCount > 0" class="gateway-log-failover">转移 {{ rec.failoverCount }} 次</span>
+          <span class="gateway-log-time">{{ formatGatewayTime(rec.timestampMs) }}</span>
+        </div>
+        <div class="gateway-log-meta">
+          <span>节点：{{ rec.providerName || "未命中" }}</span>
+          <span v-if="rec.groupName">组：{{ rec.groupName }}</span>
+          <span v-if="rec.ttftMs != null">TTFT {{ rec.ttftMs }}ms</span>
+          <span>耗时 {{ rec.durationMs }}ms</span>
+          <span v-if="rec.stream">流式</span>
+          <span v-if="rec.inputTokens != null || rec.outputTokens != null">
+            Token {{ formatGatewayTokens(rec.inputTokens) }}/{{ formatGatewayTokens(rec.outputTokens) }}
+            <template v-if="rec.cachedTokens"> (缓存 {{ formatGatewayTokens(rec.cachedTokens) }})</template>
+          </span>
+          <span v-if="rec.estimatedCostUsd && rec.estimatedCostUsd > 0">
+            {{ formatGatewayUsd(rec.estimatedCostUsd) }}
+          </span>
+        </div>
+        <div v-if="rec.failoverChain.length > 0" class="gateway-log-chain">
+          切换链路：{{ rec.failoverChain.join(" → ") }} → {{ rec.providerName || "失败" }}
+        </div>
+        <div v-if="rec.error" class="gateway-log-error">{{ rec.error }}</div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.gateway-section-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gateway-logs-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gateway-filter-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gateway-filter-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.gateway-filter-chip.is-active {
+  border-color: var(--accent-primary, #3b82f6);
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--accent-primary, #3b82f6);
+  font-weight: 600;
+}
+
+.gateway-filter-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.gateway-empty-logs {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+  border: 1px dashed var(--border-subtle);
+  border-radius: 10px;
+}
+
+.gateway-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gateway-log-row {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gateway-log-row.is-error {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.gateway-log-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.gateway-log-status {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.gateway-log-status.is-ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.gateway-log-status.is-err {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+.gateway-log-proto {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.gateway-log-model {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-log-sticky {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.gateway-log-translate {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(139, 92, 246, 0.14);
+  color: #8b5cf6;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.gateway-log-failover {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.15);
+  color: #d97706;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.gateway-log-time {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.gateway-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.gateway-log-chain {
+  font-size: 11.5px;
+  color: #d97706;
+}
+
+.gateway-log-error {
+  font-size: 11.5px;
+  color: #ef4444;
+}
+</style>

@@ -85,6 +85,8 @@ pub(crate) fn run() {
             save_gateway_config,
             regenerate_gateway_api_key,
             list_gateway_logs,
+            clear_gateway_logs,
+            get_gateway_analytics,
             clear_gateway_cooldowns,
             preview_gateway_route,
             probe_gateway_health,

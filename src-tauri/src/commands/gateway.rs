@@ -1,7 +1,7 @@
 use crate::{
     models::{
-        GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord, GatewayRoutePreview,
-        GatewayStatus,
+        GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord,
+        GatewayRoutePreview, GatewayStatus,
     },
     state::AppState,
 };
@@ -45,6 +45,21 @@ pub(crate) async fn list_gateway_logs(
     limit: Option<usize>,
 ) -> Result<Vec<GatewayRequestRecord>, String> {
     balancehub_gateway::api::list_logs(&state.gateway, limit)
+}
+
+#[tauri::command]
+pub(crate) async fn clear_gateway_logs(
+    state: State<'_, AppState>,
+) -> Result<GatewayStatus, String> {
+    balancehub_gateway::api::clear_logs(&state.gateway)
+}
+
+#[tauri::command]
+pub(crate) async fn get_gateway_analytics(
+    state: State<'_, AppState>,
+    window_hours: Option<u32>,
+) -> Result<GatewayAnalytics, String> {
+    balancehub_gateway::api::get_analytics(&state.gateway, window_hours)
 }
 
 #[tauri::command]

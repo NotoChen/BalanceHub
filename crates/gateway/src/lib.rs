@@ -15,8 +15,8 @@ pub mod usage;
 
 use balancehub_core::{
     models::{
-        GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord, GatewayRoutePreview,
-        GatewayRoutePreviewCandidate, GatewayStatus, GatewayUpstreamProtocol,
+        GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord,
+        GatewayRoutePreview, GatewayRoutePreviewCandidate, GatewayStatus, GatewayUpstreamProtocol,
     },
     state::CoreState,
     util::unix_millis,
@@ -27,7 +27,7 @@ use std::sync::{
 };
 use tokio::sync::oneshot;
 
-use crate::telemetry::{CooldownStore, TelemetryStore};
+use crate::telemetry::{CooldownStore, StickySessionStore, TelemetryStore};
 
 struct RunningServer {
     bind_host: String,
@@ -43,6 +43,7 @@ pub struct GatewayManager {
     runtime: Mutex<Option<RunningServer>>,
     last_error: Mutex<Option<String>>,
     cooldowns: Arc<CooldownStore>,
+    sticky_sessions: Arc<StickySessionStore>,
     telemetry: Arc<TelemetryStore>,
     rr_counter: Arc<AtomicU64>,
 }
@@ -54,7 +55,8 @@ impl GatewayManager {
             runtime: Mutex::new(None),
             last_error: Mutex::new(None),
             cooldowns: Arc::new(CooldownStore::default()),
-            telemetry: Arc::new(TelemetryStore::default()),
+            sticky_sessions: Arc::new(StickySessionStore::default()),
+            telemetry: Arc::new(TelemetryStore::with_host_persistence()),
             rr_counter: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -95,6 +97,7 @@ impl GatewayManager {
         let app_state = server::GatewayAppState {
             core: Arc::clone(&self.core),
             cooldowns: Arc::clone(&self.cooldowns),
+            sticky_sessions: Arc::clone(&self.sticky_sessions),
             telemetry: Arc::clone(&self.telemetry),
             rr_counter: Arc::clone(&self.rr_counter),
         };
@@ -208,6 +211,7 @@ impl GatewayManager {
             total_output_tokens: counts.output_tokens,
             total_cached_tokens: counts.cached_tokens,
             total_cost_usd: counts.cost_usd,
+            active_sticky_sessions: self.sticky_sessions.active_count(),
             active_cooldowns,
         }
     }
@@ -216,8 +220,17 @@ impl GatewayManager {
         self.telemetry.recent(limit)
     }
 
+    pub fn analytics(&self, window_hours: Option<u32>) -> GatewayAnalytics {
+        self.telemetry.analytics(window_hours)
+    }
+
+    pub fn clear_logs(&self) {
+        self.telemetry.clear_logs();
+    }
+
     pub fn clear_cooldowns(&self) {
         self.cooldowns.clear_all();
+        self.sticky_sessions.clear_all();
     }
 
     pub fn core(&self) -> &Arc<CoreState> {

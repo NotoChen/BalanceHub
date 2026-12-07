@@ -2,8 +2,8 @@
 
 use balancehub_core::{
     models::{
-        generate_gateway_api_key, GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord,
-        GatewayRoutePreview, GatewayStatus,
+        generate_gateway_api_key, GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult,
+        GatewayRequestRecord, GatewayRoutePreview, GatewayStatus,
     },
     storage,
 };
@@ -20,6 +20,8 @@ pub const COMMANDS: &[&str] = &[
     "save_gateway_config",
     "regenerate_gateway_api_key",
     "list_gateway_logs",
+    "clear_gateway_logs",
+    "get_gateway_analytics",
     "clear_gateway_cooldowns",
     "preview_gateway_route",
     "probe_gateway_health",
@@ -131,6 +133,18 @@ pub fn list_logs(
     Ok(manager.recent_logs(limit.unwrap_or(100)))
 }
 
+pub fn clear_logs(manager: &GatewayManager) -> Result<GatewayStatus, String> {
+    manager.clear_logs();
+    Ok(manager.status())
+}
+
+pub fn get_analytics(
+    manager: &GatewayManager,
+    window_hours: Option<u32>,
+) -> Result<GatewayAnalytics, String> {
+    Ok(manager.analytics(window_hours))
+}
+
 pub fn clear_cooldowns(manager: &GatewayManager) -> Result<GatewayStatus, String> {
     manager.clear_cooldowns();
     Ok(manager.status())
@@ -164,6 +178,11 @@ pub async fn dispatch(command: &str, args: Value) -> Result<Value, String> {
         "list_gateway_logs" => {
             let limit: Option<usize> = opt_arg(&args, "limit")?;
             to_value(list_logs(mgr, limit)?).map_err(|e| e.to_string())
+        }
+        "clear_gateway_logs" => to_value(clear_logs(mgr)?).map_err(|e| e.to_string()),
+        "get_gateway_analytics" => {
+            let window_hours: Option<u32> = opt_arg(&args, "windowHours")?;
+            to_value(get_analytics(mgr, window_hours)?).map_err(|e| e.to_string())
         }
         "clear_gateway_cooldowns" => to_value(clear_cooldowns(mgr)?).map_err(|e| e.to_string()),
         "preview_gateway_route" => {

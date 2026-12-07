@@ -113,6 +113,18 @@ impl Default for ProviderInput {
 }
 
 impl Provider {
+    /// 构造指向本机内置路由网关的虚拟中转站，供临时 CLI 启动器无缝复用现有终端与工作区链路。
+    pub fn local_gateway_virtual(gateway: &crate::models::GatewayConfig) -> Self {
+        let mut input = ProviderInput::default();
+        input.identity.name = "BalanceHub 本地网关".to_string();
+        input.identity.base_url = gateway.base_url();
+        input.identity.protocol = ProviderProtocol::Api;
+        input.auth.mode = AuthMode::ApiKey;
+        input.auth.api_key = gateway.api_key.trim().to_string();
+        input.proxy.mode = ProviderProxyMode::NoProxy;
+        Self::from_input(input, crate::models::LOCAL_GATEWAY_PROVIDER_ID.to_string())
+    }
+
     pub fn from_input(input: ProviderInput, id: String) -> Self {
         let mut input = input;
         input.normalize_advanced();

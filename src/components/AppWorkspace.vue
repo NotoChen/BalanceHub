@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref, watch, type CSSProperties } from "vue";
-import { getGatewayStatus, isGatewayAvailable } from "../api/gateway";
+import { Message } from "@arco-design/web-vue";
+import { getGatewayStatus, isGatewayAvailable, startGateway } from "../api/gateway";
 import type { GatewayStatus } from "../stores/provider-types";
+import { useSettingsStore } from "../stores/settings";
+import { createVirtualGatewayProvider } from "../utils/gatewayProvider";
 import OAuthWorkspace from "./oauth/OAuthWorkspace.vue";
 import { useOAuthAccountStore } from "../stores/oauth-accounts";
 import type { ProviderProtocol } from "../stores/provider-types";
@@ -76,6 +79,7 @@ const props = defineProps<{
 }>();
 
 const oauth = useOAuthAccountStore();
+const settingsStore = useSettingsStore();
 const searchQuery = ref("");
 const agentWorkspace = useAgentWorkspaceStore();
 const { agentAvailable, ensure: ensureHostCapabilities } = useHostCapabilities();
@@ -171,6 +175,9 @@ function executeCommandPaletteAction(action: import("./AppCommandPalette.vue").C
     case "openGateway":
       gatewayVisible.value = true;
       break;
+    case "launchGatewayCli":
+      void launchCliThroughGateway(action.kind);
+      break;
     case "checkForUpdate":
       emit("checkForUpdate");
       break;
@@ -209,6 +216,25 @@ function openProvider(provider: Provider, editing: boolean) {
 }
 function clearSearch() {
   searchQuery.value = "";
+}
+
+async function launchCliThroughGateway(cliKind: AgentCliKind, knownStatus?: GatewayStatus) {
+  try {
+    let current = knownStatus ?? gatewayStatus.value;
+    if (!current || !current.running) {
+      current = await startGateway();
+      gatewayStatus.value = current;
+    }
+    const virtualProvider = createVirtualGatewayProvider(
+      current,
+      settingsStore.settings.gateway,
+      props.providers,
+    );
+    gatewayVisible.value = false;
+    emit("launchTemporaryCli", virtualProvider, cliKind);
+  } catch (err) {
+    Message.error(err instanceof Error ? err.message : String(err));
+  }
 }
 
 const emit = defineEmits<{
@@ -419,5 +445,6 @@ const emit = defineEmits<{
     :providers="providers"
     @close="gatewayVisible = false"
     @status-change="gatewayStatus = $event"
+    @launch-cli="(cliKind, status) => void launchCliThroughGateway(cliKind, status)"
   />
 </template>

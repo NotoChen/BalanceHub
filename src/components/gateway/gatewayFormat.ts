@@ -1,0 +1,110 @@
+import type {
+  GatewayConfig,
+  GatewayRoutingStrategy,
+  Provider,
+} from "../../stores/provider-types";
+import {
+  providerCardStatusTone,
+  providerCardTitle,
+  providerProtocolLabel,
+} from "../../utils/provider-display";
+
+export const GATEWAY_STRATEGY_OPTIONS: {
+  value: GatewayRoutingStrategy;
+  label: string;
+  hint: string;
+}[] = [
+  { value: "priority", label: "优先级顺序", hint: "按列表顺序优先，故障时切换下一站" },
+  { value: "healthFirst", label: "健康度优先", hint: "综合测活成功率与延迟自动择优" },
+  { value: "cheapest", label: "低成本优先", hint: "按已采集价目表优先低价健康节点" },
+  { value: "roundRobin", label: "轮询分摊", hint: "在健康成员间轮流分发请求" },
+];
+
+export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
+  const base = source ?? {
+    enabled: false,
+    bindHost: "127.0.0.1",
+    port: 18765,
+    apiKey: "",
+    defaultGroupId: null,
+    routingGroups: [],
+    modelAliases: [],
+    failover: {
+      maxAttempts: 3,
+      cooldown429Secs: 60,
+      cooldown5xxSecs: 30,
+      connectTimeoutSecs: 15,
+      readTimeoutSecs: 180,
+      skipZeroBalance: true,
+      stickySessionTtlSecs: 300,
+    },
+  };
+  const copy = JSON.parse(JSON.stringify(base)) as GatewayConfig;
+  if (typeof copy.failover.stickySessionTtlSecs !== "number") {
+    copy.failover.stickySessionTtlSecs = 300;
+  }
+  return copy;
+}
+
+export function protocolLabel(protocol: string): string {
+  if (protocol === "anthropic_messages" || protocol === "anthropicMessages") return "Anthropic";
+  if (protocol === "openai_responses") return "Responses";
+  return "OpenAI";
+}
+
+export function formatGatewayTime(ms: number): string {
+  const date = new Date(ms);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:${String(date.getSeconds()).padStart(2, "0")}`;
+}
+
+export function formatBucketLabel(ms: number, windowHours: number | null): string {
+  const date = new Date(ms);
+  if (windowHours !== null && windowHours <= 48) {
+    return `${String(date.getHours()).padStart(2, "0")}:00`;
+  }
+  return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+export function formatGatewayTokens(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(Math.round(value));
+}
+
+export function formatGatewayUsd(cost: number | null | undefined): string {
+  if (cost == null || !Number.isFinite(cost) || cost <= 0) return "$0.0000";
+  if (cost >= 1) return `$${cost.toFixed(2)}`;
+  if (cost >= 0.01) return `$${cost.toFixed(3)}`;
+  return `$${cost.toFixed(4)}`;
+}
+
+export function formatPercent(ratio: number): string {
+  if (!Number.isFinite(ratio) || ratio <= 0) return "0%";
+  return `${Math.min(100, ratio * 100).toFixed(1)}%`;
+}
+
+export function providerDisplayName(providers: Provider[], providerId: string): string {
+  const found = providers.find((item) => item.identity.id === providerId);
+  return found ? providerCardTitle(found) : providerId;
+}
+
+export function providerOptionLabel(provider: Provider): string {
+  return `${providerCardTitle(provider)} (${providerProtocolLabel(provider)})`;
+}
+
+export function providerSummaryBadge(
+  providers: Provider[],
+  providerId: string,
+): { text: string; tone: string } | null {
+  const found = providers.find((item) => item.identity.id === providerId);
+  if (!found) return { text: "已移除", tone: "error" };
+  if (!found.runtime.enabled) return { text: "已停用", tone: "muted" };
+  const tone = providerCardStatusTone(found);
+  if (found.quota.unlimited) return { text: "无限额", tone };
+  if (found.quota.known) {
+    const sym = found.quota.currencySymbol || "$";
+    return { text: `${sym}${found.quota.available.toFixed(2)}`, tone };
+  }
+  return { text: tone === "error" ? "异常" : "可用", tone };
+}

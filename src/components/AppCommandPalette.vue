@@ -44,6 +44,7 @@ export type CommandPaletteAction =
   | { type: "openAnnouncements" }
   | { type: "openActionInbox" }
   | { type: "openGateway" }
+  | { type: "launchGatewayCli"; kind: AgentCliKind }
   | { type: "checkForUpdate" }
   | { type: "settings" };
 
@@ -132,11 +133,35 @@ const allEntries = computed<PaletteEntry[]>(() => {
       id: "action:gateway",
       group: "快捷动作",
       label: "打开本地智能路由网关",
-      subtitle: "多协议路由组、429/5xx 自动故障转移与实时请求流",
+      subtitle: "多协议路由组、粘性会话、统计报表与实时请求流",
       keywords: "gateway proxy router magpie 网关 路由 故障转移 代理",
       icon: "action",
       action: { type: "openGateway" },
     },
+    ...(props.agentAvailable
+      ? [
+          {
+            id: "action:gateway-cli-claude",
+            group: "快捷动作",
+            label: "以本地网关启动 Claude Code",
+            subtitle: "自动拉起本地路由网关并注入临时环境变量，支持跨协议与故障转移",
+            keywords: "gateway claude code cli 网关 启动 临时终端",
+            icon: "agent" as const,
+            agentKind: "claudeCode" as AgentCliKind,
+            action: { type: "launchGatewayCli" as const, kind: "claudeCode" as AgentCliKind },
+          },
+          {
+            id: "action:gateway-cli-codex",
+            group: "快捷动作",
+            label: "以本地网关启动 Codex CLI",
+            subtitle: "通过本地路由网关自动故障转移与模型别名映射运行 Codex",
+            keywords: "gateway codex cli 网关 启动 临时终端",
+            icon: "agent" as const,
+            agentKind: "codex" as AgentCliKind,
+            action: { type: "launchGatewayCli" as const, kind: "codex" as AgentCliKind },
+          },
+        ]
+      : []),
     {
       id: "action:inbox",
       group: "快捷动作",

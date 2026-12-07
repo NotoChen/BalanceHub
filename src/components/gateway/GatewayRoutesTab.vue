@@ -1,0 +1,623 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import {
+  ArrowDown,
+  ArrowUp,
+  Compass,
+  Plus,
+  Trash2,
+} from "@lucide/vue";
+import type {
+  GatewayConfig,
+  GatewayRoutePreview,
+  GatewayRoutingGroup,
+  GatewayUpstreamProtocol,
+  Provider,
+} from "../../stores/provider-types";
+import {
+  GATEWAY_STRATEGY_OPTIONS,
+  providerDisplayName,
+  providerOptionLabel,
+  providerSummaryBadge,
+} from "./gatewayFormat";
+
+const props = defineProps<{
+  draft: GatewayConfig;
+  providers: Provider[];
+  saving: boolean;
+  previewLoading: boolean;
+  routePreview: GatewayRoutePreview | null;
+}>();
+
+const emit = defineEmits<{
+  save: [];
+  previewRoute: [model: string, protocol: "anthropicMessages" | "openaiChat"];
+}>();
+
+const previewModel = ref("claude-sonnet-4-5");
+const previewProtocol = ref<"anthropicMessages" | "openaiChat">("anthropicMessages");
+
+const enabledProviders = computed(() =>
+  props.providers.filter((provider) => provider.runtime.enabled),
+);
+
+function addRoutingGroup() {
+  const index = props.draft.routingGroups.length + 1;
+  const id = `group-${Date.now()}-${index}`;
+  props.draft.routingGroups.push({
+    id,
+    name: index === 1 ? "Claude 主力池" : `路由组 ${index}`,
+    enabled: true,
+    strategy: "priority",
+    modelPatterns: index === 1 ? ["claude-*"] : ["*"],
+    members: enabledProviders.value.slice(0, 3).map((provider) => ({
+      providerId: provider.identity.id,
+      apiKeyLocalId: null,
+      modelOverride: null,
+      upstreamProtocol: "passthrough",
+      enabled: true,
+    })),
+  });
+}
+
+function removeRoutingGroup(index: number) {
+  const removed = props.draft.routingGroups.splice(index, 1)[0];
+  const currentDefaultId = props.draft.defaultGroupId;
+  if (removed && currentDefaultId === removed.id) {
+    props.draft.defaultGroupId = props.draft.routingGroups[0]?.id ?? null;
+  }
+}
+
+function updateGroupPatterns(group: GatewayRoutingGroup, raw: string) {
+  group.modelPatterns = raw
+    .split(/[,，\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function addMemberToGroup(group: GatewayRoutingGroup, providerId: string) {
+  if (!providerId) return;
+  if (group.members.some((item) => item.providerId === providerId)) return;
+  group.members.push({
+    providerId,
+    apiKeyLocalId: null,
+    modelOverride: null,
+    upstreamProtocol: "passthrough",
+    enabled: true,
+  });
+}
+
+function moveMember(group: GatewayRoutingGroup, index: number, delta: number) {
+  const next = index + delta;
+  if (next < 0 || next >= group.members.length) return;
+  const [item] = group.members.splice(index, 1);
+  group.members.splice(next, 0, item);
+}
+
+function removeMember(group: GatewayRoutingGroup, index: number) {
+  group.members.splice(index, 1);
+}
+
+function addModelAlias() {
+  props.draft.modelAliases.push({ from: "", to: "" });
+}
+
+function removeModelAlias(index: number) {
+  props.draft.modelAliases.splice(index, 1);
+}
+</script>
+
+<template>
+  <div class="gateway-section-stack">
+    <div class="gateway-card">
+      <h4>基础监听</h4>
+      <div class="gateway-form-grid">
+        <label class="gateway-field">
+          <span>监听主机</span>
+          <a-input v-model="draft.bindHost" size="small" placeholder="127.0.0.1" />
+        </label>
+        <label class="gateway-field">
+          <span>监听端口</span>
+          <a-input-number v-model="draft.port" size="small" :min="1024" :max="65535" />
+        </label>
+      </div>
+    </div>
+
+    <div class="gateway-card">
+      <div class="gateway-card-head">
+        <h4>路由组与候选池</h4>
+        <a-button size="mini" type="outline" @click="addRoutingGroup">
+          <template #icon><Plus :size="12" /></template>
+          新建路由组
+        </a-button>
+      </div>
+
+      <p v-if="draft.routingGroups.length === 0" class="gateway-muted-note">
+        当前未配置路由组：所有请求将自动按「全部已启用且有可用密钥的中转站」按顺序故障转移。新建路由组可针对
+        <code>claude-*</code>、<code>gpt-*</code> 定制专属候选池、跨协议互转、低成本或健康度优先策略。
+      </p>
+
+      <div v-for="(group, groupIdx) in draft.routingGroups" :key="group.id" class="gateway-group-box">
+        <div class="gateway-group-head">
+          <a-input v-model="group.name" size="small" placeholder="路由组名称" style="max-width: 180px" />
+          <a-select v-model="group.strategy" size="small" style="max-width: 140px">
+            <a-option v-for="opt in GATEWAY_STRATEGY_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </a-option>
+          </a-select>
+          <a-button size="mini" type="text" status="danger" @click="removeRoutingGroup(groupIdx)">
+            <template #icon><Trash2 :size="13" /></template>
+          </a-button>
+        </div>
+        <label class="gateway-field">
+          <span>匹配模型规则（逗号分隔，如 <code>claude-*</code>, <code>gpt-*</code>, <code>*</code>）</span>
+          <a-input
+            :model-value="group.modelPatterns.join(', ')"
+            size="small"
+            placeholder="claude-*, *"
+            @update:model-value="updateGroupPatterns(group, String($event))"
+          />
+        </label>
+
+        <div class="gateway-members">
+          <div v-for="(member, mIdx) in group.members" :key="`${group.id}-${member.providerId}`" class="gateway-member-row">
+            <span class="gateway-member-rank">{{ mIdx + 1 }}</span>
+            <strong class="gateway-member-name">{{ providerDisplayName(providers, member.providerId) }}</strong>
+            <span
+              v-if="providerSummaryBadge(providers, member.providerId)"
+              class="gateway-member-balance"
+              :class="`is-${providerSummaryBadge(providers, member.providerId)?.tone}`"
+            >
+              {{ providerSummaryBadge(providers, member.providerId)?.text }}
+            </span>
+            <a-select
+              :model-value="member.upstreamProtocol ?? 'passthrough'"
+              size="mini"
+              style="max-width: 124px"
+              title="同协议透传，或执行 Anthropic ↔ OpenAI 双向流式互转"
+              @update:model-value="member.upstreamProtocol = $event as GatewayUpstreamProtocol"
+            >
+              <a-option value="passthrough">同协议透传</a-option>
+              <a-option value="openaiChat">转 OpenAI</a-option>
+              <a-option value="anthropicMessages">转 Anthropic</a-option>
+            </a-select>
+            <a-input
+              :model-value="member.modelOverride ?? ''"
+              size="mini"
+              placeholder="可选：覆写模型名"
+              style="max-width: 130px"
+              @update:model-value="member.modelOverride = String($event).trim() || null"
+            />
+            <div class="gateway-member-ops">
+              <button type="button" :disabled="mIdx === 0" title="上移" @click="moveMember(group, mIdx, -1)">
+                <ArrowUp :size="12" />
+              </button>
+              <button type="button" :disabled="mIdx === group.members.length - 1" title="下移" @click="moveMember(group, mIdx, 1)">
+                <ArrowDown :size="12" />
+              </button>
+              <button type="button" class="is-danger" title="移除" @click="removeMember(group, mIdx)">
+                <Trash2 :size="12" />
+              </button>
+            </div>
+          </div>
+          <a-select
+            placeholder="添加中转站到候选池…"
+            size="small"
+            :model-value="''"
+            @change="addMemberToGroup(group, String($event))"
+          >
+            <a-option
+              v-for="provider in enabledProviders"
+              :key="provider.identity.id"
+              :value="provider.identity.id"
+              :disabled="group.members.some((m) => m.providerId === provider.identity.id)"
+            >
+              {{ providerOptionLabel(provider) }}
+            </a-option>
+          </a-select>
+        </div>
+      </div>
+    </div>
+
+    <div class="gateway-card">
+      <div class="gateway-card-head">
+        <h4>模型别名映射</h4>
+        <a-button size="mini" type="outline" @click="addModelAlias">
+          <template #icon><Plus :size="12" /></template>
+          添加别名
+        </a-button>
+      </div>
+      <p v-if="draft.modelAliases.length === 0" class="gateway-muted-note">
+        可将简写或统一别名（如 <code>claude-sonnet</code>、<code>fast</code>）自动改写为实际目标模型后再进入路由匹配。
+      </p>
+      <div v-else class="gateway-alias-list">
+        <div v-for="(alias, idx) in draft.modelAliases" :key="idx" class="gateway-alias-row">
+          <a-input v-model="alias.from" size="small" placeholder="客户端请求名（如 claude-sonnet）" />
+          <span class="gateway-alias-arrow">→</span>
+          <a-input v-model="alias.to" size="small" placeholder="实际路由模型（如 claude-sonnet-4-5）" />
+          <button type="button" class="gateway-icon-btn is-danger" title="删除" @click="removeModelAlias(idx)">
+            <Trash2 :size="12" />
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="gateway-card">
+      <div class="gateway-card-head">
+        <h4>路由链路实时预演（Dry-Run）</h4>
+        <a-button
+          size="mini"
+          type="outline"
+          :loading="previewLoading"
+          @click="emit('previewRoute', previewModel, previewProtocol)"
+        >
+          <template #icon><Compass :size="12" /></template>
+          模拟命中链路
+        </a-button>
+      </div>
+      <div class="gateway-preview-controls">
+        <a-input
+          v-model="previewModel"
+          size="small"
+          placeholder="输入待测模型名，如 claude-sonnet-4-5"
+          @press-enter="emit('previewRoute', previewModel, previewProtocol)"
+        />
+        <a-select v-model="previewProtocol" size="small" style="max-width: 155px">
+          <a-option value="anthropicMessages">Anthropic 入口</a-option>
+          <a-option value="openaiChat">OpenAI Chat 入口</a-option>
+        </a-select>
+      </div>
+      <div v-if="routePreview" class="gateway-preview-result">
+        <div class="gateway-preview-summary">
+          <span>
+            命中组：<strong>{{ routePreview.groupName || "全局默认池" }}</strong>
+          </span>
+          <span v-if="routePreview.resolvedModel !== routePreview.requestedModel">
+            别名解析：<code>{{ routePreview.requestedModel }}</code> → <code>{{ routePreview.resolvedModel }}</code>
+          </span>
+          <span>候选数：<strong>{{ routePreview.candidates.length }}</strong></span>
+        </div>
+        <div v-if="routePreview.candidates.length === 0" class="gateway-muted-note">
+          当前没有可用的健康候选节点（请检查启用状态、API Key 或冷却状态）。
+        </div>
+        <div v-else class="gateway-preview-list">
+          <div v-for="(cand, idx) in routePreview.candidates" :key="`${cand.providerId}-${idx}`" class="gateway-preview-row">
+            <span class="gateway-member-rank">{{ idx + 1 }}</span>
+            <strong>{{ cand.providerName }}</strong>
+            <code class="gateway-preview-model">{{ cand.targetModel }}</code>
+            <span v-if="cand.willTranslate" class="gateway-tag is-translate">跨协议互转</span>
+            <span v-if="cand.cooledRemainingSecs != null" class="gateway-tag is-warn">
+              冷却 {{ cand.cooledRemainingSecs }}s
+            </span>
+            <span v-else-if="cand.unlimited" class="gateway-tag is-ok">无限额</span>
+            <span v-else-if="cand.availableBalance != null" class="gateway-tag is-ok">
+              ${{ cand.availableBalance.toFixed(2) }}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="gateway-card">
+      <h4>故障转移、熔断与粘性会话策略</h4>
+      <div class="gateway-form-grid">
+        <label class="gateway-field">
+          <span>单次最大尝试节点数</span>
+          <a-input-number v-model="draft.failover.maxAttempts" size="small" :min="1" :max="8" />
+        </label>
+        <label class="gateway-field">
+          <span>粘性会话保持时长（秒，0 为关闭）</span>
+          <a-input-number v-model="draft.failover.stickySessionTtlSecs" size="small" :min="0" :max="3600" />
+        </label>
+        <label class="gateway-field">
+          <span>429 限流冷却（秒）</span>
+          <a-input-number v-model="draft.failover.cooldown429Secs" size="small" :min="5" :max="3600" />
+        </label>
+        <label class="gateway-field">
+          <span>5xx / 超时冷却（秒）</span>
+          <a-input-number v-model="draft.failover.cooldown5xxSecs" size="small" :min="5" :max="3600" />
+        </label>
+        <label class="gateway-field">
+          <span>读超时（秒）</span>
+          <a-input-number v-model="draft.failover.readTimeoutSecs" size="small" :min="10" :max="900" />
+        </label>
+      </div>
+      <label class="gateway-switch-row">
+        <a-switch v-model="draft.failover.skipZeroBalance" size="small" />
+        <span>自动跳过已确认余额为 0 的中转站</span>
+      </label>
+      <p class="gateway-muted-note">
+        粘性会话可让 Claude Code / Codex 同一对话的多轮请求优先留在同一健康节点，大幅提升 Prompt Cache 命中率；节点一旦限流或故障将自动解除粘性并无缝切换。
+      </p>
+    </div>
+
+    <div class="gateway-save-bar">
+      <a-button type="primary" :loading="saving" @click="emit('save')">保存配置并热更新</a-button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.gateway-section-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gateway-card {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gateway-card h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.gateway-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gateway-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gateway-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gateway-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.gateway-muted-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-tertiary);
+}
+
+.gateway-group-box {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gateway-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gateway-members {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gateway-member-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.gateway-member-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.gateway-member-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-member-balance {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gateway-member-balance.is-ok {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+
+.gateway-member-balance.is-warning {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
+.gateway-member-balance.is-error {
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+}
+
+.gateway-member-balance.is-muted,
+.gateway-member-balance.is-syncing {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+}
+
+.gateway-member-ops {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.gateway-member-ops button {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.gateway-member-ops button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.gateway-member-ops button.is-danger:hover {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.gateway-alias-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gateway-alias-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gateway-alias-arrow {
+  color: var(--text-tertiary);
+  font-size: 13px;
+}
+
+.gateway-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.gateway-icon-btn.is-danger:hover {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.gateway-preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gateway-preview-result {
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gateway-preview-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gateway-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gateway-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.gateway-preview-model {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.gateway-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.gateway-tag.is-translate {
+  background: rgba(139, 92, 246, 0.14);
+  color: #8b5cf6;
+}
+
+.gateway-tag.is-warn {
+  background: rgba(245, 158, 11, 0.15);
+  color: #d97706;
+}
+
+.gateway-tag.is-ok {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+
+.gateway-save-bar {
+  display: flex;
+  justify-content: flex-end;
+}
+</style>

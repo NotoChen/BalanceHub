@@ -236,6 +236,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
             connect_timeout_secs: 5,
             read_timeout_secs: 15,
             skip_zero_balance: true,
+            ..GatewayFailoverPolicy::default()
         },
     };
 
@@ -624,6 +625,189 @@ async fn gateway_translates_openai_chat_to_anthropic_messages_and_previews_route
     assert_eq!(logs[0].input_tokens, Some(400));
     assert_eq!(logs[0].output_tokens, Some(90));
     assert_eq!(logs[0].cached_tokens, Some(100));
+
+    manager.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_sticky_session_count_tokens_and_analytics_persistence() {
+    let upstream_a = spawn_mock_upstream(
+        Router::new()
+            .route(
+                "/v1/messages",
+                post(|| async {
+                    Json(json!({
+                        "id": "msg_a",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "claude-sonnet-4-5",
+                        "content": [{"type": "text", "text": "from-a"}],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 500}
+                    }))
+                }),
+            )
+            .route(
+                "/v1/messages/count_tokens",
+                post(|| async { Json(json!({ "input_tokens": 777 })) }),
+            ),
+    )
+    .await;
+
+    let upstream_b = spawn_mock_upstream(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            Json(json!({
+                "id": "msg_b",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5",
+                "content": [{"type": "text", "text": "from-b"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 80, "output_tokens": 15}
+            }))
+        }),
+    ))
+    .await;
+
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut data = AppData {
+        providers: vec![
+            make_provider("node-a", "节点A", &upstream_a, "sk-a", 10.0),
+            make_provider("node-b", "节点B", &upstream_b, "sk-b", 10.0),
+        ],
+        ..Default::default()
+    };
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-sticky".to_string(),
+        default_group_id: Some("rr".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "rr".to_string(),
+            name: "轮询组".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::RoundRobin,
+            model_patterns: vec!["claude-*".to_string()],
+            members: vec![
+                GatewayMember {
+                    provider_id: "node-a".to_string(),
+                    api_key_local_id: None,
+                    model_override: None,
+                    upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+                    enabled: true,
+                },
+                GatewayMember {
+                    provider_id: "node-b".to_string(),
+                    api_key_local_id: None,
+                    model_override: None,
+                    upstream_protocol: GatewayUpstreamProtocol::Passthrough,
+                    enabled: true,
+                },
+            ],
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            sticky_session_ttl_secs: 120,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 同一 x-session-id 在 RoundRobin 策略下连续 3 次请求均粘滞到同一节点
+    let mut first_provider = String::new();
+    for turn in 0..3 {
+        let resp = client
+            .post(format!("{}/v1/messages", status.base_url))
+            .header("x-api-key", "bh-gw-sticky")
+            .header("x-session-id", "sess-cache-001")
+            .json(&json!({
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": format!("turn {turn}")}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let provider = resp
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_string();
+        let sticky_hdr = resp
+            .headers()
+            .get("x-balancehub-sticky")
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+        if turn == 0 {
+            first_provider = provider;
+            assert_eq!(sticky_hdr, None);
+        } else {
+            assert_eq!(provider, first_provider);
+            assert_eq!(sticky_hdr.as_deref(), Some("1"));
+        }
+    }
+
+    // 2. /v1/messages/count_tokens 命中原生上游（或未实现时回退本地估算）
+    let ct_resp = client
+        .post(format!("{}/v1/messages/count_tokens", status.base_url))
+        .header("x-api-key", "bh-gw-sticky")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "system": "You are a helpful coding assistant.",
+            "messages": [{"role": "user", "content": "Count my tokens please."}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ct_resp.status(), StatusCode::OK);
+    let ct_json: Value = ct_resp.json().await.unwrap();
+    assert!(ct_json["input_tokens"].as_u64().unwrap_or(0) > 0);
+
+    // 3. 验证聚合报表（粘性命中次数、缓存命中率、按模型与中转站分组）
+    let analytics = manager.analytics(Some(24));
+    assert_eq!(analytics.total_requests, 3);
+    assert_eq!(analytics.success_requests, 3);
+    assert_eq!(analytics.sticky_hit_requests, 2);
+    assert_eq!(analytics.by_model.len(), 1);
+    assert_eq!(analytics.by_provider.len(), 1);
+    assert_eq!(analytics.hourly_series.len(), 24);
+
+    // 4. 验证 JSONL 持久化落盘与重启恢复
+    let temp_jsonl = std::env::temp_dir().join(format!(
+        "balancehub-gw-telemetry-{}.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&temp_jsonl);
+    {
+        let store = balancehub_gateway::telemetry::TelemetryStore::with_persistence_path(Some(
+            temp_jsonl.clone(),
+        ));
+        for rec in manager.recent_logs(10) {
+            store.record(rec);
+        }
+        assert_eq!(store.counters().total, 3);
+    }
+    {
+        let reloaded = balancehub_gateway::telemetry::TelemetryStore::with_persistence_path(Some(
+            temp_jsonl.clone(),
+        ));
+        assert_eq!(reloaded.counters().total, 3);
+        assert_eq!(reloaded.recent(10).len(), 3);
+        reloaded.clear_logs();
+        assert_eq!(reloaded.counters().total, 0);
+        assert!(!temp_jsonl.exists());
+    }
 
     manager.stop().await;
 }

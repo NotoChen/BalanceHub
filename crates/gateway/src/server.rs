@@ -20,8 +20,8 @@ use std::{
 };
 
 use crate::{
-    router::select_candidates,
-    telemetry::{CooldownStore, TelemetryStore},
+    router::{resolve_model_alias, select_candidates},
+    telemetry::{CooldownStore, StickySessionStore, TelemetryStore},
     translate::{
         translate_anthropic_to_openai_request, translate_anthropic_to_openai_response,
         translate_openai_to_anthropic_request, translate_openai_to_anthropic_response,
@@ -47,6 +47,7 @@ const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub struct GatewayAppState {
     pub core: Arc<CoreState>,
     pub cooldowns: Arc<CooldownStore>,
+    pub sticky_sessions: Arc<StickySessionStore>,
     pub telemetry: Arc<TelemetryStore>,
     pub rr_counter: Arc<AtomicU64>,
 }
@@ -58,6 +59,10 @@ pub fn build_router(state: GatewayAppState) -> Router {
         .route("/v1/chat/completions", post(handle_openai_chat))
         .route("/v1/responses", post(handle_openai_responses))
         .route("/v1/messages", post(handle_anthropic_messages))
+        .route(
+            "/v1/messages/count_tokens",
+            post(handle_anthropic_count_tokens),
+        )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -169,6 +174,262 @@ async fn handle_anthropic_messages(
     forward_inference(state, headers, body, GatewayProtocol::AnthropicMessages).await
 }
 
+/// 兼容 Claude Code 的 `/v1/messages/count_tokens`：优先透传至原生 Anthropic 节点，
+/// 若命中跨协议上游或上游未实现该接口（404/405/501），则无缝回退至确定性本地估算，避免客户端报错。
+async fn handle_anthropic_count_tokens(
+    State(state): State<GatewayAppState>,
+    incoming_headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let data = state
+        .core
+        .data
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !is_local_auth_valid(&incoming_headers, &data.settings.gateway.api_key) {
+        return unauthorized_response();
+    }
+
+    let parsed_body = serde_json::from_slice::<Value>(&body).ok();
+    let requested_model = parsed_body
+        .as_ref()
+        .and_then(|v| v.get("model"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let plan = select_candidates(
+        &data,
+        &requested_model,
+        &state.cooldowns,
+        &state.rr_counter,
+        None,
+    );
+
+    for candidate in plan.candidates.iter().take(2) {
+        if candidate.upstream_protocol != GatewayUpstreamProtocol::Passthrough {
+            continue;
+        }
+        let provider = &candidate.provider;
+        let Some(api_key) =
+            resolve_upstream_api_key(provider, candidate.api_key_local_id.as_deref())
+        else {
+            continue;
+        };
+        let Ok(client) = build_upstream_client(&data.settings, provider) else {
+            continue;
+        };
+        let messages_url = resolve_upstream_url(
+            &provider.identity.base_url,
+            GatewayProtocol::AnthropicMessages,
+        );
+        let url = format!("{messages_url}/count_tokens");
+        let upstream_headers = build_upstream_headers(
+            &incoming_headers,
+            GatewayProtocol::AnthropicMessages,
+            &api_key,
+        );
+        let payload = rewrite_request_model(&body, &requested_model, &candidate.target_model);
+
+        if let Ok(resp) = client
+            .post(&url)
+            .headers(upstream_headers)
+            .body(payload)
+            .send()
+            .await
+        {
+            let status_u16 = resp.status().as_u16();
+            if (200..300).contains(&status_u16) {
+                if let Ok(raw) = resp.bytes().await {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", HeaderValue::from_static("application/json"))
+                        .header(
+                            "x-balancehub-count-tokens-source",
+                            HeaderValue::from_static("upstream"),
+                        )
+                        .body(Body::from(raw))
+                        .unwrap_or_else(|_| {
+                            json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败")
+                        });
+                }
+            }
+        }
+    }
+
+    let estimated = parsed_body
+        .as_ref()
+        .map(estimate_anthropic_input_tokens)
+        .unwrap_or(1);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", HeaderValue::from_static("application/json"))
+        .header(
+            "x-balancehub-count-tokens-source",
+            HeaderValue::from_static("local-estimate"),
+        )
+        .body(Body::from(json!({ "input_tokens": estimated }).to_string()))
+        .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败"))
+}
+
+fn estimate_anthropic_input_tokens(body: &Value) -> u64 {
+    fn accumulate_text(value: &Value, chars: &mut usize) {
+        match value {
+            Value::String(s) => *chars += s.chars().count(),
+            Value::Array(items) => {
+                for item in items {
+                    accumulate_text(item, chars);
+                }
+            }
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if matches!(
+                        k.as_str(),
+                        "text" | "content" | "thinking" | "name" | "description" | "input"
+                    ) {
+                        accumulate_text(v, chars);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut total_chars = 0usize;
+    if let Some(sys) = body.get("system") {
+        accumulate_text(sys, &mut total_chars);
+    }
+    if let Some(messages) = body.get("messages") {
+        accumulate_text(messages, &mut total_chars);
+    }
+    if let Some(tools) = body.get("tools") {
+        accumulate_text(tools, &mut total_chars);
+    }
+    // 中英混合文本按 ~3.2 字符/token 估算，保守向上取整，至少返回 1。
+    ((total_chars as f64 / 3.2).ceil() as u64).max(1)
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn extract_first_text(value: &Value, max_bytes: usize) -> String {
+    let mut out = String::new();
+    match value {
+        Value::String(s) => out.push_str(s),
+        Value::Array(items) => {
+            for item in items {
+                if let Some(text) = item.get("text").and_then(Value::as_str) {
+                    out.push_str(text);
+                } else if let Some(s) = item.as_str() {
+                    out.push_str(s);
+                }
+                if out.len() >= max_bytes {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+    if out.len() > max_bytes {
+        let mut end = max_bytes;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
+}
+
+/// 提取稳定的会话亲和键，用于 Prompt-Cache 粘性路由。
+fn extract_session_key(
+    headers: &HeaderMap,
+    body: Option<&Value>,
+    protocol: GatewayProtocol,
+    resolved_model: &str,
+) -> Option<String> {
+    for header_name in [
+        "x-session-id",
+        "x-claude-session-id",
+        "session_id",
+        "x-conversation-id",
+    ] {
+        if let Some(value) = headers
+            .get(header_name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(format!(
+                "hdr:{}:{resolved_model}:{value}",
+                protocol.as_str()
+            ));
+        }
+    }
+
+    let body = body?;
+    if let Some(cache_key) = body
+        .get("prompt_cache_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        return Some(format!(
+            "pck:{}:{resolved_model}:{cache_key}",
+            protocol.as_str()
+        ));
+    }
+    if let Some(user_id) = body
+        .get("metadata")
+        .and_then(|m| m.get("user_id"))
+        .and_then(Value::as_str)
+        .or_else(|| body.get("user").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        return Some(format!(
+            "usr:{}:{resolved_model}:{user_id}",
+            protocol.as_str()
+        ));
+    }
+
+    // 兜底：基于 system + 首条 user 消息前缀构造确定性会话指纹，同一长对话的多轮请求自然命中同一节点。
+    let mut seed = String::new();
+    seed.push_str(protocol.as_str());
+    seed.push('|');
+    seed.push_str(resolved_model);
+    seed.push('|');
+    if let Some(sys) = body.get("system") {
+        seed.push_str(&extract_first_text(sys, 256));
+    } else if let Some(instructions) = body.get("instructions") {
+        seed.push_str(&extract_first_text(instructions, 256));
+    }
+    seed.push('|');
+    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
+        if let Some(first_user) = messages
+            .iter()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .and_then(|m| m.get("content"))
+        {
+            seed.push_str(&extract_first_text(first_user, 256));
+        }
+    } else if let Some(input) = body.get("input") {
+        seed.push_str(&extract_first_text(input, 256));
+    }
+
+    if seed.len() <= protocol.as_str().len() + resolved_model.len() + 3 {
+        return None;
+    }
+    Some(format!("fp:{:016x}", fnv1a_64(seed.as_bytes())))
+}
+
 async fn forward_inference(
     state: GatewayAppState,
     incoming_headers: HeaderMap,
@@ -206,7 +467,29 @@ async fn forward_inference(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let plan = select_candidates(&data, &requested_model, &state.cooldowns, &state.rr_counter);
+    let sticky_ttl_secs = data.settings.gateway.failover.sticky_session_ttl_secs;
+    let resolved_for_session = resolve_model_alias(&data.settings.gateway, &requested_model);
+    let session_key = if sticky_ttl_secs > 0 {
+        extract_session_key(
+            &incoming_headers,
+            parsed_body.as_ref(),
+            protocol,
+            &resolved_for_session,
+        )
+    } else {
+        None
+    };
+    let sticky_provider_id = session_key
+        .as_deref()
+        .and_then(|key| state.sticky_sessions.lookup(key));
+
+    let plan = select_candidates(
+        &data,
+        &requested_model,
+        &state.cooldowns,
+        &state.rr_counter,
+        sticky_provider_id.as_deref(),
+    );
 
     if plan.candidates.is_empty() {
         let error =
@@ -228,6 +511,7 @@ async fn forward_inference(
             failover_chain: Vec::new(),
             stream: is_stream,
             translated: false,
+            sticky_hit: false,
             input_tokens: None,
             output_tokens: None,
             cached_tokens: None,
@@ -335,6 +619,7 @@ async fn forward_inference(
                     data.settings.gateway.failover.cooldown_5xx_secs,
                     reason.clone(),
                 );
+                state.sticky_sessions.invalidate_provider(&provider_id);
                 failover_chain.push(format!("{provider_name}(连接异常)"));
                 last_status = StatusCode::BAD_GATEWAY;
                 last_error_message = reason;
@@ -361,6 +646,7 @@ async fn forward_inference(
             state
                 .cooldowns
                 .record_failure(&provider_id, cooldown_secs, reason.clone());
+            state.sticky_sessions.invalidate_provider(&provider_id);
             failover_chain.push(format!("{provider_name}({status_u16})"));
             last_status = status;
             last_error_message = format!("{provider_name} 返回 {reason}");
@@ -372,7 +658,13 @@ async fn forward_inference(
         // 成功命中上游（或收到 400 等客户端参数错误，不适合切换节点），直接回传。
         if status.is_success() {
             state.cooldowns.record_success(&provider_id);
+            if let Some(key) = session_key.as_deref() {
+                state
+                    .sticky_sessions
+                    .pin(key, &provider_id, sticky_ttl_secs);
+            }
         }
+        let sticky_hit = plan.sticky_hit && attempt_idx == 0;
 
         let ttft_ms = started.elapsed().as_millis() as u64;
         let failover_count = attempt_idx as u8;
@@ -397,8 +689,16 @@ async fn forward_inference(
         } else if let Some(ct) = content_type {
             builder = builder.header("content-type", ct);
         }
+        if let Ok(v) = HeaderValue::from_str(&provider_id) {
+            builder = builder.header("x-balancehub-provider-id", v);
+        }
         if let Ok(v) = HeaderValue::from_str(&provider_name) {
             builder = builder.header("x-balancehub-provider", v);
+        } else if let Ok(v) = HeaderValue::from_str(&provider_id) {
+            builder = builder.header("x-balancehub-provider", v);
+        }
+        if sticky_hit {
+            builder = builder.header("x-balancehub-sticky", HeaderValue::from_static("1"));
         }
         if failover_count > 0 {
             if let Ok(v) = HeaderValue::from_str(&failover_count.to_string()) {
@@ -428,6 +728,7 @@ async fn forward_inference(
                 failover_chain,
                 stream: true,
                 translated: is_translated,
+                sticky_hit,
                 input_tokens: None,
                 output_tokens: None,
                 cached_tokens: None,
@@ -759,6 +1060,7 @@ async fn forward_inference(
                     failover_chain,
                     stream: false,
                     translated: is_translated,
+                    sticky_hit,
                     input_tokens: None,
                     output_tokens: None,
                     cached_tokens: None,
@@ -799,6 +1101,7 @@ async fn forward_inference(
                         failover_chain,
                         stream: false,
                         translated: true,
+                        sticky_hit,
                         input_tokens: None,
                         output_tokens: None,
                         cached_tokens: None,
@@ -834,6 +1137,7 @@ async fn forward_inference(
             failover_chain,
             stream: false,
             translated: is_translated,
+            sticky_hit,
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cached_tokens: usage.cached_tokens,
@@ -868,6 +1172,7 @@ async fn forward_inference(
         failover_chain,
         stream: is_stream,
         translated: false,
+        sticky_hit: false,
         input_tokens: None,
         output_tokens: None,
         cached_tokens: None,

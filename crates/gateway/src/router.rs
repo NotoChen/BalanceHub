@@ -22,6 +22,7 @@ pub struct RoutingPlan {
     pub group_id: Option<String>,
     pub group_name: Option<String>,
     pub strategy: GatewayRoutingStrategy,
+    pub sticky_hit: bool,
     pub candidates: Vec<RoutedCandidate>,
 }
 
@@ -188,15 +189,16 @@ pub fn preview_candidates(
     cooldowns: &CooldownStore,
 ) -> RoutingPlan {
     let dummy_rr = AtomicU64::new(0);
-    select_candidates(data, requested_model, cooldowns, &dummy_rr)
+    select_candidates(data, requested_model, cooldowns, &dummy_rr, None)
 }
 
-/// 根据当前中转站池、路由组策略、余额与冷却表计算有序候选链路。
+/// 根据当前中转站池、路由组策略、余额、冷却表与粘性会话偏好计算有序候选链路。
 pub fn select_candidates(
     data: &AppData,
     requested_model: &str,
     cooldowns: &CooldownStore,
     rr_counter: &AtomicU64,
+    sticky_provider_id: Option<&str>,
 ) -> RoutingPlan {
     let config = &data.settings.gateway;
     let resolved_model = resolve_model_alias(config, requested_model);
@@ -316,6 +318,22 @@ pub fn select_candidates(
         }
     }
 
+    // 若命中粘性会话且目标节点仍处于健康活跃池，将其置顶以最大化 Prompt Cache 命中率；
+    // 若节点已进入冷却或余额耗尽，则自然按策略回退并在成功后重新绑定新节点。
+    let mut sticky_hit = false;
+    if let Some(pinned_id) = sticky_provider_id.filter(|id| !id.is_empty()) {
+        if let Some(pos) = active
+            .iter()
+            .position(|candidate| candidate.provider.identity.id == pinned_id)
+        {
+            if pos > 0 {
+                let preferred = active.remove(pos);
+                active.insert(0, preferred);
+            }
+            sticky_hit = true;
+        }
+    }
+
     // 冷却中的节点按剩余冷却时间升序附在末尾作为最后兜底，避免全员冷却时彻底无路可走。
     cooled.sort_by_key(|item| item.cooled_remaining_ms.unwrap_or(i64::MAX));
     active.extend(cooled);
@@ -326,6 +344,7 @@ pub fn select_candidates(
         group_id: pool.group_id,
         group_name: pool.group_name,
         strategy: pool.strategy,
+        sticky_hit,
         candidates: active,
     }
 }

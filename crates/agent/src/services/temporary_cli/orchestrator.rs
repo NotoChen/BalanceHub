@@ -101,12 +101,19 @@ impl TemporaryCliLaunchService {
         input: TemporaryCliLaunchInput,
     ) -> Result<PreparedTemporaryCliLaunch, String> {
         let data = crate::state::app_data();
-        let provider = data
-            .providers
-            .iter()
-            .find(|provider| provider.identity.id == input.provider_id)
-            .cloned()
-            .ok_or_else(|| "中转站不存在".to_string())?;
+        let provider = if input.provider_id == crate::models::LOCAL_GATEWAY_PROVIDER_ID {
+            let gateway = &data.settings.gateway;
+            if gateway.api_key.trim().is_empty() {
+                return Err("本地网关尚未生成访问密钥，请先启动本地网关".to_string());
+            }
+            Provider::local_gateway_virtual(gateway)
+        } else {
+            data.providers
+                .iter()
+                .find(|provider| provider.identity.id == input.provider_id)
+                .cloned()
+                .ok_or_else(|| "中转站不存在".to_string())?
+        };
         let cli_kind = input.cli_kind;
         let session_mode = input.session_mode;
         let requested_key_id = input.api_key_local_id.trim();

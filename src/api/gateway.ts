@@ -1,5 +1,6 @@
 import { invoke } from "./transport.ts";
 import type {
+  GatewayAnalytics,
   GatewayConfig,
   GatewayHealthProbeResult,
   GatewayRequestRecord,
@@ -34,6 +35,16 @@ export function regenerateGatewayApiKey(): Promise<GatewayStatus> {
 
 export function listGatewayLogs(limit = 100): Promise<GatewayRequestRecord[]> {
   return invoke<GatewayRequestRecord[]>("list_gateway_logs", { limit });
+}
+
+export function clearGatewayLogs(): Promise<GatewayStatus> {
+  return invoke<GatewayStatus>("clear_gateway_logs");
+}
+
+export function getGatewayAnalytics(windowHours?: number | null): Promise<GatewayAnalytics> {
+  return invoke<GatewayAnalytics>("get_gateway_analytics", {
+    windowHours: windowHours ?? null,
+  });
 }
 
 export function clearGatewayCooldowns(): Promise<GatewayStatus> {
