@@ -36,8 +36,22 @@ const nativeAssets = computed(() => new Map((props.catalog?.inventory.assets ?? 
 function affectedAssets(ids: string[]) {
   return ids.map((id) => ({ id, native: nativeAssets.value.get(id) ?? null }));
 }
+const installedKinds = computed(() =>
+  new Set((props.catalog?.inventory.installations ?? []).map((item) => item.agentKind)),
+);
+const sortedChoices = computed(() => {
+  const installed = installedKinds.value;
+  return props.choices
+    .map((choice, index) => ({
+      choice,
+      index,
+      rank: (choice.available ? 0 : 2) + (installed.has(choice.agentKind) ? 0 : 1),
+    }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ choice }) => choice);
+});
 const availableChoiceIds = computed(() =>
-  props.choices.filter((choice) => choice.available).map((choice) => choice.id),
+  sortedChoices.value.filter((choice) => choice.available).map((choice) => choice.id),
 );
 const allAvailableSelected = computed(() =>
   availableChoiceIds.value.length > 0
@@ -88,7 +102,7 @@ function toggle(id: string, checked: boolean) {
         </a-button>
       </header>
       <div class="agent-target-choices">
-        <label v-for="choice in choices" :key="choice.id" class="agent-target-choice" :class="{ 'is-unavailable': !choice.available, 'is-selected': selected.includes(choice.id) }">
+        <label v-for="choice in sortedChoices" :key="choice.id" class="agent-target-choice" :class="{ 'is-unavailable': !choice.available, 'is-selected': selected.includes(choice.id) }">
           <input type="checkbox" :checked="selected.includes(choice.id)" :disabled="!choice.available" @change="toggle(choice.id, ($event.target as HTMLInputElement).checked)" />
           <AgentCliIcon :kind="choice.agentKind" :size="20" /><span><strong>{{ choice.label }}</strong><small>{{ choice.detail }}</small><small v-if="choice.reason">{{ choice.reason }}</small></span>
         </label>

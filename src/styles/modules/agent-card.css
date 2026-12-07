@@ -117,6 +117,81 @@ button.agent-overview-status:hover { color: var(--surface-accent); }
 .workspace-card-chip.agent-card-file { display: inline-flex; min-width: 0; max-width: 100%; min-height: 24px; align-items: center; gap: 5px; padding: 2px 7px; color: var(--color-text-2); font: inherit; font-size: 11px; line-height: 18px; text-align: left; cursor: pointer; }
 .agent-card-file > svg { flex: 0 0 auto; color: var(--card-action-copy); }
 .agent-card-file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-card.agent-overview-card.is-uninstalled {
+  border-style: dashed;
+  opacity: 0.64;
+  transition: opacity 0.16s ease, border-color 0.16s ease;
+}
+.workspace-card.agent-overview-card.is-uninstalled:hover,
+.workspace-card.agent-overview-card.is-uninstalled:focus-within {
+  opacity: 0.94;
+}
+.workspace-card.agent-overview-card.is-uninstalled .agent-cli-icon {
+  filter: grayscale(0.9) opacity(0.72);
+  transition: filter 0.16s ease;
+}
+.workspace-card.agent-overview-card.is-uninstalled:hover .agent-cli-icon,
+.workspace-card.agent-overview-card.is-uninstalled:focus-within .agent-cli-icon {
+  filter: grayscale(0.25) opacity(0.95);
+}
+.workspace-card.agent-overview-card.is-uninstalled .agent-card-statistic > strong {
+  color: var(--color-text-3);
+}
+.agent-overview-uninstalled-section {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-overview-uninstalled-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 5px 10px;
+  border: 1px dashed var(--color-border-3);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+.agent-overview-uninstalled-toggle:hover {
+  color: var(--color-text-1);
+  border-color: var(--color-border-4);
+  background: var(--color-fill-1);
+}
+.agent-overview-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.agent-overview-summary-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--color-fill-2);
+  color: var(--color-text-2);
+}
+.agent-overview-summary-pill.is-running {
+  background: rgba(var(--green-6), 0.12);
+  color: rgb(var(--green-6));
+}
+.agent-overview-summary-pill.is-update {
+  background: rgba(var(--orange-6), 0.12);
+  color: rgb(var(--orange-6));
+}
+.agent-workspace-agent-option.is-uninstalled {
+  opacity: 0.58;
+}
+.agent-workspace-agent-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgb(var(--green-6));
+  flex: 0 0 auto;
+}
 .agent-card-file-state { flex: 0 0 auto; color: var(--color-text-3); font-size: 10px; }
 .agent-card-file-empty { min-height: 24px; margin: 0; padding: 0 6px; color: var(--color-text-3); font-size: 12px; line-height: 24px; }
 

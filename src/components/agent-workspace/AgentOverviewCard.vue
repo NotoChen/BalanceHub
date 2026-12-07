@@ -19,6 +19,7 @@ import type { AgentSettingValueSummary } from "../../stores/agent-settings-types
 import type { AgentLifecycleTarget } from "../../stores/agent-lifecycle-types";
 import type { AgentSessionCount } from "../../stores/agent-session-types";
 import type { AgentConfigurationSnapshot } from "../../stores/agent-configuration-types";
+import type { AgentPresenceTier } from "../../utils/agent-presence";
 import "../../styles/modules/agent-card.css";
 
 interface AgentBindingSummary {
@@ -57,7 +58,8 @@ const props = withDefaults(defineProps<{
   binding?: AgentBindingSummary | null;
   /// 列表布局：保持同一套卡片 DOM，由样式把正文折成一行。
   list?: boolean;
-}>(), { configurationSnapshot: null, configurationLoading: false, configurationError: "", configurationStale: true, modelSummary: null, binding: null, lastActivityAt: null, list: false });
+  presenceTier?: AgentPresenceTier;
+}>(), { configurationSnapshot: null, configurationLoading: false, configurationError: "", configurationStale: true, modelSummary: null, binding: null, lastActivityAt: null, list: false, presenceTier: undefined });
 const emit = defineEmits<{
   assets: [category: "skill" | "mcp" | "extension"];
   hooks: [];
@@ -137,6 +139,9 @@ const versionSummary = computed(() => {
   }
   return props.selectedPath || props.canLaunch ? "版本未读取" : "";
 });
+const isUninstalled = computed(() =>
+  props.presenceTier === "notInstalled" && !props.loading,
+);
 const showInstallationGuide = computed(() => props.inventoryReady && !props.installations.length
   && !props.selectedPath && !props.selectedVersion && !props.canLaunch && !props.loading);
 const installationStatus = computed(() => {
@@ -273,7 +278,7 @@ function openStatistic(key: Statistic["key"]) {
 </script>
 
 <template>
-  <WorkspaceCard class="agent-overview-card" :class="{ 'workspace-card-list': list }" :fixed-height="false" :data-agent-kind="agent.kind" :aria-label="agent.label" :style="{ '--workspace-card-state': cardAccent }">
+  <WorkspaceCard class="agent-overview-card" :class="{ 'workspace-card-list': list, 'is-uninstalled': isUninstalled }" :fixed-height="false" :data-agent-kind="agent.kind" :aria-label="agent.label" :style="{ '--workspace-card-state': cardAccent }">
     <template #header>
       <WorkspaceCardHeader :title="agent.label" heading-tag="h2">
         <template #title><a class="agent-overview-name" :href="agentDocumentationUrls[agent.kind]" title="打开官方文档" :aria-label="`打开 ${agent.label} 官方文档`" @click.prevent="emit('documentation')">{{ agent.label }}</a></template>
@@ -309,7 +314,7 @@ function openStatistic(key: Statistic["key"]) {
     <AgentCardConfigurationSummary :label="agent.label" :list="list" :snapshot="configurationSnapshot" :loading="configurationLoading" :error="configurationError" :stale="configurationStale"
       @open-file="emit('openFile', $event)" @refresh="emit('refresh')" />
     <AgentCardActions :label="agent.label" :can-configure="Boolean(visualConfigurationSource)" :can-launch="canLaunch" :show-installation-guide="showInstallationGuide" :refreshing="refreshing || configurationLoading"
-      @configure="openVisualConfiguration" @installation-guide="emit('installationGuide')" @launch="emit('launch')"
+      @configure="openVisualConfiguration" @installation="emit('installation')" @installation-guide="emit('installationGuide')" @launch="emit('launch')"
       @refresh="emit('refresh')" />
   </WorkspaceCard>
 </template>

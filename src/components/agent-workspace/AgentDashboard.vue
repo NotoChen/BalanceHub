@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, reactive, ref, toRef, watch } from "vue";
-import { RefreshCw, History, ShieldCheck, Sparkles } from "@lucide/vue";
+import { ChevronDown, ChevronRight, RefreshCw, History, ShieldCheck, Sparkles } from "@lucide/vue";
+import { isAgentDetectedTier } from "../../utils/agent-presence";
 import { useAgentMaintenanceStore } from "../../stores/agent-maintenance";
 import { useWorkspaceLayoutStore } from "../../stores/workspace-layout";
 import WorkspaceLayoutSwitch from "../WorkspaceLayoutSwitch.vue";
@@ -176,10 +177,29 @@ const projectsOpened = ref(model.navigation.page === "projects");
 watch(() => model.navigation.page, (page) => { if (page === "projects") projectsOpened.value = true; });
 const catalogOpened = useFirstOpenLatch(() => !["overview", "projects", "sessions", "instructions", "environments"].includes(model.navigation.page));
 const recommendationOpened = useFirstOpenLatch(() => recommendationVisible.value);
+const installedCards = computed(() =>
+  model.cards.filter((card) => isAgentDetectedTier(card.presenceTier)),
+);
+const uninstalledCards = computed(() =>
+  model.cards.filter((card) => !isAgentDetectedTier(card.presenceTier)),
+);
+const showUninstalledManual = ref(false);
+const uninstalledExpanded = computed(() =>
+  showUninstalledManual.value
+  || installedCards.value.length === 0
+  || Boolean(model.navigation.query.trim())
+  || Boolean(model.navigation.agentFilter),
+);
+const installedAgentsForSelect = computed(() =>
+  props.cliRuntime.agents.filter((agent) => model.detectedKinds.has(agent.kind)),
+);
+const uninstalledAgentsForSelect = computed(() =>
+  props.cliRuntime.agents.filter((agent) => !model.detectedKinds.has(agent.kind)),
+);
 const drag = reactive(useCardDragSort({
-  items: computed(() => model.cards),
+  items: installedCards,
   getId: (card) => card.agent.kind,
-  gridSelector: ".agent-overview-grid",
+  gridSelector: ".agent-overview-grid.is-installed-grid",
   dataId: "agentKind",
   reorder: model.reorderCards,
   onError: (error) => Message.error(error instanceof Error ? error.message : String(error)),
@@ -321,7 +341,17 @@ defineExpose({ refresh });
       <div class="agent-workspace-context">
         <a-button type="text" size="small" @click="historyVisible = true"><template #icon><History :size="16" /></template>配置历史</a-button>
         <a-select v-if="!['instructions', 'environments'].includes(model.navigation.page)" :model-value="model.navigation.agentFilter || ''" size="small" class="agent-workspace-agent-select" aria-label="筛选 Agent" @change="selectAgent">
-          <a-option value="">全部 Agent</a-option><a-option v-for="agent in cliRuntime.agents" :key="agent.kind" :value="agent.kind"><span class="agent-workspace-agent-option"><AgentCliIcon :kind="agent.kind" :size="16" />{{ agent.label }}</span></a-option>
+          <a-option value="">全部 Agent</a-option>
+          <a-optgroup v-if="installedAgentsForSelect.length" :label="`已检测到 (${installedAgentsForSelect.length})`">
+            <a-option v-for="agent in installedAgentsForSelect" :key="agent.kind" :value="agent.kind">
+              <span class="agent-workspace-agent-option"><span class="agent-workspace-agent-dot" aria-hidden="true" /><AgentCliIcon :kind="agent.kind" :size="16" />{{ agent.label }}</span>
+            </a-option>
+          </a-optgroup>
+          <a-optgroup v-if="uninstalledAgentsForSelect.length" :label="`未安装 (${uninstalledAgentsForSelect.length})`">
+            <a-option v-for="agent in uninstalledAgentsForSelect" :key="agent.kind" :value="agent.kind">
+              <span class="agent-workspace-agent-option is-uninstalled"><AgentCliIcon :kind="agent.kind" :size="16" />{{ agent.label }}</span>
+            </a-option>
+          </a-optgroup>
         </a-select>
         <div v-if="!['sessions', 'projects', 'environments'].includes(model.navigation.page)" class="agent-workspace-scope"><AgentWorkspaceScopeSelect :model-value="model.navigation.workspacePath || ''" :options="model.workspaceOptions" @update:model-value="model.navigation.selectWorkspace($event || undefined)" /></div>
       </div>
@@ -346,21 +376,64 @@ defineExpose({ refresh });
     <div ref="content" class="agent-dashboard-content" :class="{ 'has-catalog': !['overview', 'projects', 'sessions'].includes(model.navigation.page), 'has-project-wall': model.navigation.page === 'projects', 'has-sessions': model.navigation.page === 'sessions' }" @scroll="cancelCardDrag">
       <p v-if="taskRecoveryError" class="agent-workspace-error" role="alert">{{ taskRecoveryError }}<a-button type="text" size="small" :loading="model.catalogStore.recovering || model.lifecycleStore.recovering || maintenance.recovering" @click="recoverTasks">重新读取任务状态</a-button></p>
       <template v-if="model.navigation.page === 'overview'">
-        <header class="agent-section-toolbar agent-overview-toolbar"><p>{{ model.cards.length }} 个 Agent</p><div class="agent-inline-actions"><WorkspaceLayoutSwitch :model-value="layout" @update:model-value="layoutStore.setBoardLayout('agents', $event)" /><a-button size="small" @click="recommendationVisible = true"><template #icon><Sparkles :size="16" /></template>中转站推荐</a-button><a-button size="small" @click="model.openSelfCheck()"><template #icon><ShieldCheck :size="16" /></template>环境自检</a-button><a-button size="small" :loading="model.lifecycleStore.checkingVersions" @click="model.lifecycleStore.refresh('force')"><template #icon><RefreshCw :size="16" /></template>检查更新</a-button></div></header>
+        <header class="agent-section-toolbar agent-overview-toolbar">
+          <p class="agent-overview-summary">
+            <span>已检测到 <strong>{{ model.installedCount }}</strong> / 共 {{ model.cards.length }} 个 Agent</span>
+            <span v-if="model.runningAgentCount > 0" class="agent-overview-summary-pill is-running">{{ model.runningAgentCount }} 个运行中</span>
+            <span v-if="model.updatableCount > 0" class="agent-overview-summary-pill is-update">{{ model.updatableCount }} 个可更新</span>
+          </p>
+          <div class="agent-inline-actions"><WorkspaceLayoutSwitch :model-value="layout" @update:model-value="layoutStore.setBoardLayout('agents', $event)" /><a-button size="small" @click="recommendationVisible = true"><template #icon><Sparkles :size="16" /></template>中转站推荐</a-button><a-button size="small" @click="model.openSelfCheck()"><template #icon><ShieldCheck :size="16" /></template>环境自检</a-button><a-button size="small" :loading="model.lifecycleStore.checkingVersions" @click="model.lifecycleStore.refresh('force')"><template #icon><RefreshCw :size="16" /></template>检查更新</a-button></div>
+        </header>
         <p v-if="model.error || model.lifecycleStore.error" class="agent-workspace-error" role="alert">{{ model.error || model.lifecycleStore.error }}</p>
         <div v-if="!model.cards.length" class="agent-workspace-empty">
           <span>{{ model.navigation.query ? '没有匹配的 Agent，可清空搜索后查看全部' : model.loading ? '正在检测本机 Agent CLI…' : '未发现可用的 Agent CLI。安装后可在这里管理配置、Skill 和会话。' }}</span>
           <a-button v-if="!model.loading && !model.navigation.query" size="small" @click="model.refresh()">重新检测</a-button>
         </div>
-        <TransitionGroup v-else tag="div" name="agent-card-sort" class="agent-overview-grid" :class="{ 'is-list': layout === 'list' }"><AgentOverviewCard v-for="card in orderedCards" :key="card.agent.kind" v-bind="card" :binding="bindingFor(card.agent.kind)" :loading="model.loading" :list="layout === 'list'"
-          class="agent-card-sortable" :class="{ 'agent-card-sort-placeholder': drag.state.dragging && drag.state.id === card.agent.kind, 'agent-card-sort-target': drag.overId === card.agent.kind }"
-          tabindex="0" :aria-label="`${card.agent.label}，可拖拽排序，按 Alt 加方向键调整位置`"
-          @pointerdown="drag.handlePointerDown(card, $event)" @dragstart.prevent @click.capture="suppressDragClick" @keydown="moveCard(card.agent.kind, $event)"
-          @assets="model.navigation.openPage($event, card.agent.kind)" @hooks="model.navigation.openPage('hook', card.agent.kind)"
-          @open-file="model.openConfigurationFile(card.agent.kind, $event)"
-          @refresh="refreshCard(card.agent.kind)" @documentation="model.openDocumentation(card.agent.kind)"
-          @installation="model.installation.open(card.agent.kind)" @installation-guide="model.openDocumentation(card.agent.kind, 'installation')"
-          @history="model.navigation.openSessions('history', card.agent.kind)" @runtime="model.navigation.openSessions('active', card.agent.kind)" @launch="model.launchKind = card.agent.kind" /></TransitionGroup>
+        <template v-else>
+          <TransitionGroup v-if="orderedCards.length" tag="div" name="agent-card-sort" class="agent-overview-grid is-installed-grid" :class="{ 'is-list': layout === 'list' }"><AgentOverviewCard v-for="card in orderedCards" :key="card.agent.kind" v-bind="card" :binding="bindingFor(card.agent.kind)" :loading="model.loading" :list="layout === 'list'"
+            class="agent-card-sortable" :class="{ 'agent-card-sort-placeholder': drag.state.dragging && drag.state.id === card.agent.kind, 'agent-card-sort-target': drag.overId === card.agent.kind }"
+            tabindex="0" :aria-label="`${card.agent.label}，可拖拽排序，按 Alt 加方向键调整位置`"
+            @pointerdown="drag.handlePointerDown(card, $event)" @dragstart.prevent @click.capture="suppressDragClick" @keydown="moveCard(card.agent.kind, $event)"
+            @assets="model.navigation.openPage($event, card.agent.kind)" @hooks="model.navigation.openPage('hook', card.agent.kind)"
+            @open-file="model.openConfigurationFile(card.agent.kind, $event)"
+            @refresh="refreshCard(card.agent.kind)" @documentation="model.openDocumentation(card.agent.kind)"
+            @installation="model.installation.open(card.agent.kind)" @installation-guide="model.openDocumentation(card.agent.kind, 'installation')"
+            @history="model.navigation.openSessions('history', card.agent.kind)" @runtime="model.navigation.openSessions('active', card.agent.kind)" @launch="model.launchKind = card.agent.kind" /></TransitionGroup>
+          <section v-if="uninstalledCards.length" class="agent-overview-uninstalled-section" aria-label="未安装的 Agent">
+            <button
+              v-if="installedCards.length > 0 && !model.navigation.query.trim() && !model.navigation.agentFilter"
+              type="button"
+              class="agent-overview-uninstalled-toggle"
+              :aria-expanded="uninstalledExpanded"
+              @click="showUninstalledManual = !showUninstalledManual"
+            >
+              <ChevronDown v-if="uninstalledExpanded" :size="14" aria-hidden="true" />
+              <ChevronRight v-else :size="14" aria-hidden="true" />
+              <span>未安装的 Agent（{{ uninstalledCards.length }}）</span>
+              <span>{{ uninstalledExpanded ? '点击收起' : '点击展开查看或指定路径' }}</span>
+            </button>
+            <div v-if="uninstalledExpanded" class="agent-overview-grid" :class="{ 'is-list': layout === 'list' }">
+              <AgentOverviewCard
+                v-for="card in uninstalledCards"
+                :key="card.agent.kind"
+                v-bind="card"
+                :binding="bindingFor(card.agent.kind)"
+                :loading="model.loading"
+                :list="layout === 'list'"
+                @assets="model.navigation.openPage($event, card.agent.kind)"
+                @hooks="model.navigation.openPage('hook', card.agent.kind)"
+                @open-file="model.openConfigurationFile(card.agent.kind, $event)"
+                @refresh="refreshCard(card.agent.kind)"
+                @documentation="model.openDocumentation(card.agent.kind)"
+                @installation="model.installation.open(card.agent.kind)"
+                @installation-guide="model.openDocumentation(card.agent.kind, 'installation')"
+                @history="model.navigation.openSessions('history', card.agent.kind)"
+                @runtime="model.navigation.openSessions('active', card.agent.kind)"
+                @launch="model.launchKind = card.agent.kind"
+              />
+            </div>
+          </section>
+        </template>
         <span class="agent-card-sort-announcement" role="status">{{ sortAnnouncement }}</span>
         <Teleport to="body"><AgentOverviewCard v-if="drag.draggedItem" v-bind="drag.draggedItem" :loading="model.loading" :list="layout === 'list'" class="agent-card-sort-preview" :style="drag.dragStyle" aria-hidden="true" inert /></Teleport>
       </template>

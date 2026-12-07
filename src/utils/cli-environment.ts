@@ -102,7 +102,11 @@ export function registeredCliTools(
   capability?: keyof AgentCliCapabilities,
 ): CliToolProbeResult[] {
   if (!probe) return [];
-  return probe.tools.filter((tool) => !capability || tool.capabilities[capability]);
+  const filtered = probe.tools.filter((tool) => !capability || tool.capabilities[capability]);
+  return [
+    ...filtered.filter((tool) => tool.available),
+    ...filtered.filter((tool) => !tool.available),
+  ];
 }
 
 export function availableCliOptions(

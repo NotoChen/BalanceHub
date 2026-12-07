@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconBook, IconPlayArrow, IconRefresh, IconSettings } from "@arco-design/web-vue/es/icon";
+import { IconBook, IconFolder, IconPlayArrow, IconRefresh, IconSettings } from "@arco-design/web-vue/es/icon";
 import CardIconButton from "../workspace-card/CardIconButton.vue";
 import WorkspaceCardFooter from "../workspace-card/WorkspaceCardFooter.vue";
 import WorkspaceCardActionGroup from "../workspace-card/WorkspaceCardActionGroup.vue";
@@ -8,7 +8,7 @@ defineProps<{
   label: string; canConfigure: boolean; canLaunch: boolean; showInstallationGuide: boolean; refreshing: boolean;
 }>();
 const emit = defineEmits<{
-  configure: []; installationGuide: []; launch: []; refresh: [];
+  configure: []; installation: []; installationGuide: []; launch: []; refresh: [];
 }>();
 </script>
 
@@ -16,6 +16,7 @@ const emit = defineEmits<{
   <WorkspaceCardFooter class="agent-card-footer" :label="`${label} 快捷操作`">
     <WorkspaceCardActionGroup label="Agent 工具">
       <CardIconButton v-if="canConfigure" class="agent-card-labeled-action" tone="configuration" :aria-label="'配置 ' + label" title="打开可视化配置" @click="emit('configure')"><IconSettings aria-hidden="true" /><span>配置</span></CardIconButton>
+      <CardIconButton v-if="showInstallationGuide" class="agent-card-labeled-action" tone="configuration" :aria-label="`为 ${label} 指定本机路径`" title="手动指定本机安装路径" @click="emit('installation')"><IconFolder aria-hidden="true" /><span>指定路径</span></CardIconButton>
       <CardIconButton tone="refresh" :title="refreshing ? '正在刷新' : '刷新'" :aria-label="`刷新 ${label}`" :disabled="refreshing" :aria-busy="refreshing || undefined" @click="emit('refresh')"><IconRefresh :class="{ 'agent-card-spinning': refreshing }" aria-hidden="true" /></CardIconButton>
     </WorkspaceCardActionGroup>
     <WorkspaceCardActionGroup label="启动 Agent">
