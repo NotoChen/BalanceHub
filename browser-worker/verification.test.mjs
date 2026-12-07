@@ -2,7 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { BrowserWorker } from "./worker.mjs";
-import { describeBrowserError, browserLaunchFailure, chromiumArgs, NeedsHuman, WorkerCancelled, WorkerError } from "./launch.mjs";
+import {
+  assertLoopbackCdpEndpoint,
+  attachRemoteContext,
+  browserLaunchFailure,
+  chromiumArgs,
+  closeBrowserContext,
+  describeBrowserError,
+  isRemoteContext,
+  NeedsHuman,
+  showBrowserWindow,
+  WorkerCancelled,
+  WorkerError,
+} from "./launch.mjs";
 import { renderTurnstile, verificationFailure } from "./verification.mjs";
 
 const empty = () => ({ token: "", error: "", interactive: false, expired: false, timedOut: false, unsupported: false });
@@ -187,4 +199,60 @@ test("runtime browser failures reach the task center as actionable reasons", () 
   const generic = describeBrowserError(new Error("unexpected https://user:secret@example.test"));
   assert.doesNotMatch(generic, /secret|example/);
   assert.match(generic, /浏览器操作失败/);
+});
+
+test("remote CDP endpoints enforce loopback addresses and produce actionable diagnostics", () => {
+  assert.equal(assertLoopbackCdpEndpoint("http://127.0.0.1:9222"), "http://127.0.0.1:9222/");
+  assert.equal(assertLoopbackCdpEndpoint("http://localhost:9222"), "http://localhost:9222/");
+  assert.equal(assertLoopbackCdpEndpoint("ws://[::1]:9222/devtools/browser/1"), "ws://[::1]:9222/devtools/browser/1");
+  assert.throws(() => assertLoopbackCdpEndpoint("http://192.168.1.5:9222"), /回环地址/);
+  assert.throws(() => assertLoopbackCdpEndpoint("https://127.0.0.1:9222"), /http:\/\/ 或 ws:\/\//);
+  assert.throws(() => assertLoopbackCdpEndpoint("http://127.0.0.1"), /回环地址/);
+  assert.match(
+    browserLaunchFailure("connect ECONNREFUSED 127.0.0.1:9222", { cdpEndpoint: "http://127.0.0.1:9222" }),
+    /--remote-debugging-port/,
+  );
+  assert.match(
+    browserLaunchFailure("Timeout 15000ms exceeded", { cdpEndpoint: "http://127.0.0.1:9222" }),
+    /超时/,
+  );
+});
+
+test("remote CDP cleanup only closes BalanceHub tabs and disconnects without closing user context", async () => {
+  let userTabClosed = false;
+  let ownedTabClosed = false;
+  let contextClosed = false;
+  let browserDisconnected = false;
+  let ownedFocused = 0;
+  let windowBoundsCalled = false;
+  const userTab = {
+    isClosed: () => userTabClosed,
+    close: async () => { userTabClosed = true; },
+    bringToFront: async () => { throw new Error("user tab must not be focused when preferred owned page exists"); },
+  };
+  const ownedTab = {
+    isClosed: () => ownedTabClosed,
+    close: async () => { ownedTabClosed = true; },
+    bringToFront: async () => { ownedFocused++; },
+  };
+  const browser = {
+    close: async () => { browserDisconnected = true; },
+  };
+  const context = {
+    pages: () => [userTab, ownedTab],
+    newCDPSession: async () => { windowBoundsCalled = true; throw new Error("remote showWindow must not resize user window"); },
+    close: async () => { contextClosed = true; },
+  };
+  attachRemoteContext(context, browser);
+  assert.equal(isRemoteContext(context), true);
+  assert.deepEqual(await showBrowserWindow(context, ownedTab), { shown: true });
+  assert.equal(ownedFocused, 1);
+  assert.equal(windowBoundsCalled, false);
+
+  await closeBrowserContext(context, [ownedTab]);
+  assert.equal(ownedTabClosed, true);
+  assert.equal(userTabClosed, false);
+  assert.equal(contextClosed, false);
+  assert.equal(browserDisconnected, true);
+  assert.equal(isRemoteContext(context), false);
 });

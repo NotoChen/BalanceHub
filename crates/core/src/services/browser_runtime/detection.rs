@@ -70,6 +70,7 @@ pub(super) fn managed_browser(directory: &Path) -> Option<BrowserInfo> {
         managed: true,
         version: Some(manifest().browser_version.clone()),
         experimental: false,
+        cdp_endpoint: None,
     })
 }
 
@@ -105,6 +106,7 @@ pub(super) fn system_browsers() -> Vec<BrowserInfo> {
                 managed: false,
                 version: None,
                 experimental,
+                cdp_endpoint: None,
             })
         })
         .collect();
@@ -168,6 +170,7 @@ pub fn inspect(path: &Path) -> Result<BrowserInfo, String> {
         managed: false,
         version: None,
         experimental,
+        cdp_endpoint: None,
     })
 }
 

@@ -93,9 +93,11 @@ impl BrowserSession {
         // cookies and the remaining protocol parameters untouched.
         for name in ["profileDir", "executablePath"] {
             if let Some(Value::String(path)) = params.get_mut(name) {
-                *path = compatible_path(Path::new(path))
-                    .to_string_lossy()
-                    .into_owned();
+                if !path.is_empty() {
+                    *path = compatible_path(Path::new(path))
+                        .to_string_lossy()
+                        .into_owned();
+                }
             }
         }
         // 外层超时只是最后的安全网：必须晚于 worker 自己的启动、导航和验证

@@ -128,7 +128,7 @@ pub(super) async fn login(
     };
     let outcome = session.request("login", json!({
         "url": provider.identity.base_url, "providerName": provider.display_label(),
-        "profileDir": directory, "proxy": proxy.browser(&url)?, "executablePath": runtime.browser,
+        "profileDir": directory, "proxy": proxy.browser(&url)?, "executablePath": runtime.executable_path(), "cdpEndpoint": runtime.cdp_endpoint,
         "accountName": account.name, "expectedPlatform": account.platform, "expectedIdentity": account.identity,
         "expectedUserId": expected_user, "requireFreshLogin": true,
         "headless": headless, "timeoutMs": timeout_ms,

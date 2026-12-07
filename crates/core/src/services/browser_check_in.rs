@@ -74,7 +74,7 @@ pub async fn run(
             provider,
             verification,
             task,
-            &runtime.browser,
+            &runtime,
             &mut session,
         ),
     )
@@ -95,7 +95,7 @@ async fn execute(
     provider: &Provider,
     verification: CheckInVerificationRequest,
     task: &CheckInContext,
-    executable: &std::path::Path,
+    runtime: &browser_runtime::RuntimeSession,
     session: &mut BrowserSession,
 ) -> Result<ProviderOperationOutcome<ProviderCheckInResult>, CheckInError> {
     let proxy = network::resolve_proxy(settings, provider);
@@ -134,7 +134,10 @@ async fn execute(
             json!({
                 "url": url.as_str(), "profileDir": profile_dir, "proxy": proxy.browser(&url)?,
                 "providerName": provider.display_label(),
-                "cookies": cookies, "executablePath": executable, "interactive": task.interactive,
+                "cookies": cookies,
+                "executablePath": runtime.executable_path(),
+                "cdpEndpoint": runtime.cdp_endpoint,
+                "interactive": task.interactive,
                 "autoShield": provider.automation.auto_shield,
                 "headless": crate::host::is_headless(),
             }),

@@ -39,6 +39,9 @@ pub struct BrowserInfo {
     /// 但部分版本可能限制无头模式或调试管道，需要实测启动验证。
     #[serde(default)]
     pub experimental: bool,
+    /// 连接用户手动开启 `--remote-debugging-port` 的现有浏览器时，保存回环 CDP 地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdp_endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,8 +171,12 @@ pub fn status(force: bool) -> Result<BrowserRuntimeStatus, String> {
     let mut browser = match &selection {
         BrowserSelection::Managed => managed.clone(),
         BrowserSelection::System { path } => detection::inspect(path).ok(),
+        BrowserSelection::Remote { endpoint } => selection::remote_browser(endpoint).ok(),
     };
-    if let Some(browser) = browser.as_ref().filter(|browser| !browser.managed) {
+    if let Some(browser) = browser
+        .as_ref()
+        .filter(|browser| !browser.managed && browser.cdp_endpoint.is_none())
+    {
         if !system_browsers.iter().any(|item| item.path == browser.path) {
             system_browsers.push(browser.clone());
         }
@@ -338,7 +345,16 @@ fn orphan_directories(root: &Path, active: Option<&Path>) -> Vec<PathBuf> {
 pub struct RuntimeSession {
     pub directory: PathBuf,
     pub browser: PathBuf,
+    pub cdp_endpoint: Option<String>,
     _guard: OwnedRwLockReadGuard<()>,
+}
+
+impl RuntimeSession {
+    pub fn executable_path(&self) -> Option<&Path> {
+        self.cdp_endpoint
+            .is_none()
+            .then_some(self.browser.as_path())
+    }
 }
 
 pub async fn acquire() -> Result<RuntimeSession, String> {
@@ -370,6 +386,7 @@ pub async fn acquire() -> Result<RuntimeSession, String> {
     Ok(RuntimeSession {
         directory,
         browser: browser.path,
+        cdp_endpoint: browser.cdp_endpoint,
         _guard: guard,
     })
 }
@@ -398,6 +415,7 @@ fn selected_browser(
             detection::managed_browser(directory).ok_or_else(|| "请先安装独立 Chromium".into())
         }
         BrowserSelection::System { path } => detection::inspect(path),
+        BrowserSelection::Remote { endpoint } => selection::remote_browser(endpoint),
     }
 }
 
@@ -454,6 +472,12 @@ fn start_operation(
     selection: BrowserSelection,
     install: Option<bool>,
 ) -> Result<BrowserRuntimeStatus, String> {
+    let selection = match selection {
+        BrowserSelection::Remote { endpoint } => BrowserSelection::Remote {
+            endpoint: selection::normalize_remote_endpoint(&endpoint)?,
+        },
+        other => other,
+    };
     let guard = access()
         .try_write_owned()
         .map_err(|_| "浏览器任务正在使用组件，请结束后再安装")?;

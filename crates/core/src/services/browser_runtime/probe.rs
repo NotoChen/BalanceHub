@@ -25,8 +25,16 @@ pub(super) async fn run(
         .tempdir_in(root)
         .map_err(|_| "无法创建浏览器检查目录")?;
     let mut session = BrowserSession::spawn(directory, Arc::new(|_| {}))?;
+    let executable = browser
+        .cdp_endpoint
+        .is_none()
+        .then_some(browser.path.as_path());
     let result = tokio::select! {
-        result = session.request("probe", json!({ "profileDir": profile.path(), "executablePath": browser.path })) => result.map_err(|error| error.to_string()),
+        result = session.request("probe", json!({
+            "profileDir": profile.path(),
+            "executablePath": executable,
+            "cdpEndpoint": browser.cdp_endpoint,
+        })) => result.map_err(|error| error.to_string()),
         _ = cancelled.changed() => Err("浏览器检查已取消".to_string()),
     };
     session.close().await;

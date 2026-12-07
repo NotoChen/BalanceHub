@@ -11,7 +11,9 @@ import ContextDetails from "./ContextDetails.vue";
 
 const runtime = inject(BROWSER_RUNTIME_CONTEXT);
 const state = computed(() => runtime?.state.value ?? null);
+const DEFAULT_REMOTE_ENDPOINT = "http://127.0.0.1:9222";
 const selected = ref<BrowserSelection>({ mode: "managed" });
+const remoteEndpoint = ref(DEFAULT_REMOTE_ENDPOINT);
 const customBrowser = ref<BrowserInfo | null>(null);
 const customPath = ref("");
 const touched = ref(false);
@@ -36,21 +38,45 @@ const managedOptionVisible = computed(() =>
   || Boolean(state.value?.browser?.managed)
   || state.value?.phase === "failed",
 );
-const fallbackBrowser = computed(() =>
-  state.value?.phase === "failed" && selected.value.mode === "system"
-    ? browsers.value.find((item) => item.path !== selectedPath.value) ?? null
-    : null,
-);
+const fallbackBrowser = computed(() => {
+  if (state.value?.phase !== "failed") return null;
+  if (selected.value.mode === "system") {
+    return browsers.value.find((item) => item.path !== selectedPath.value) ?? null;
+  }
+  if (selected.value.mode === "remote") {
+    return browsers.value[0] ?? null;
+  }
+  return null;
+});
 function switchAndApply(next: BrowserSelection) {
   touched.value = true;
   selected.value = next;
   apply();
 }
 const choice = computed({
-  get: () => selected.value.mode === "managed" ? "managed" : selected.value.path,
-  set: (value: string) => { touched.value = true; selected.value = value === "managed" ? { mode: "managed" } : { mode: "system", path: value }; },
+  get: () => {
+    if (selected.value.mode === "managed") return "managed";
+    if (selected.value.mode === "remote") return "remote";
+    return selected.value.path;
+  },
+  set: (value: string) => {
+    touched.value = true;
+    if (value === "managed") {
+      selected.value = { mode: "managed" };
+    } else if (value === "remote") {
+      selected.value = { mode: "remote", endpoint: remoteEndpoint.value.trim() || DEFAULT_REMOTE_ENDPOINT };
+    } else {
+      selected.value = { mode: "system", path: value };
+    }
+  },
 });
 const selectedPath = computed(() => selected.value.mode === "system" ? selected.value.path : "");
+const remoteReady = computed(() =>
+  Boolean(state.value?.ready && state.value.selection.mode === "remote" && state.value.browser?.cdpEndpoint),
+);
+const canApply = computed(() =>
+  !busy.value && !picking.value && (selected.value.mode !== "remote" || Boolean(remoteEndpoint.value.trim())),
+);
 const downloadBytes = computed(() => (state.value?.runtimeDownloadBytes ?? 0)
   + (selected.value.mode === "managed" ? state.value?.browserDownloadBytes ?? 0 : 0));
 const needsInstall = computed(() => !state.value?.runtimeReady || downloadBytes.value > 0);
@@ -62,11 +88,37 @@ const downloadSummary = computed(() => {
   if (selected.value.mode === "system") {
     return `仅下载${parts.join("和")}，约 ${size} MiB（复用本机浏览器，无需下载独立 Chromium）。`;
   }
+  if (selected.value.mode === "remote") {
+    return `仅下载${parts.join("和")}，约 ${size} MiB（连接已开启远程调试端口的现有浏览器，无需下载独立 Chromium）。`;
+  }
   return `将下载${parts.join("和")}，约 ${size} MiB。`;
 });
-const primaryLabel = computed(() => needsInstall.value
-  ? state.value?.runtimeReady ? "下载独立浏览器" : "安装辅助组件"
-  : touched.value ? "使用并验证" : "验证浏览器");
+const primaryLabel = computed(() => {
+  if (needsInstall.value) {
+    return state.value?.runtimeReady ? "下载独立浏览器" : "安装辅助组件";
+  }
+  if (selected.value.mode === "remote") {
+    return touched.value ? "连接并验证" : "验证连接";
+  }
+  return touched.value ? "使用并验证" : "验证浏览器";
+});
+
+function syncSelection(selection: BrowserSelection) {
+  selected.value = selection;
+  if (selection.mode === "remote" && selection.endpoint) {
+    remoteEndpoint.value = selection.endpoint;
+  }
+}
+
+watch(remoteEndpoint, (value) => {
+  if (selected.value.mode === "remote") {
+    const trimmed = value.trim();
+    if (selected.value.endpoint !== trimmed) {
+      touched.value = true;
+      selected.value = { mode: "remote", endpoint: trimmed };
+    }
+  }
+});
 
 watch(() => runtime?.visible.value, (visible) => {
   pickerRequest++;
@@ -76,14 +128,14 @@ watch(() => runtime?.visible.value, (visible) => {
     touched.value = false;
     customBrowser.value = null;
     customPath.value = "";
-    selected.value = state.value?.selection ?? { mode: "managed" };
+    syncSelection(state.value?.selection ?? { mode: "managed" });
   }
 }, { immediate: true });
 watch(() => state.value?.selection, (selection) => {
-  if (selection && !touched.value) selected.value = selection;
+  if (selection && !touched.value) syncSelection(selection);
 });
 watch(() => state.value?.phase, (phase) => {
-  if (phase === "ready" && state.value) { selected.value = state.value.selection; touched.value = false; }
+  if (phase === "ready" && state.value) { syncSelection(state.value.selection); touched.value = false; }
 });
 onUnmounted(() => { pickerRequest++; });
 
@@ -144,15 +196,34 @@ function remove() {
         <a-radio-group v-model="choice" direction="vertical" :disabled="busy || operating" class="browser-component-options">
           <a-radio v-for="(browser, index) in browsers" :key="browser.path" :value="browser.path">
             <span>{{ browser.name }}</span>
-            <span v-if="state.ready && !state.browser?.managed && state.browser?.path === browser.path" class="browser-component-active">使用中 · {{ state.browser.version }}</span>
+            <span v-if="state.ready && !state.browser?.managed && !state.browser?.cdpEndpoint && state.browser?.path === browser.path" class="browser-component-active">使用中 · {{ state.browser.version }}</span>
             <span v-else-if="browser.experimental" class="browser-component-note">定制外壳 · 需启动验证</span>
             <span v-else-if="index === 0" class="browser-component-active">推荐 · 复用本机</span>
           </a-radio>
+          <a-radio value="remote">
+            <span>连接已开启远程调试的浏览器</span>
+            <span v-if="remoteReady" class="browser-component-active">使用中 · {{ state.browser?.version || state.browser?.cdpEndpoint }}</span>
+            <span v-else class="browser-component-note">直接复用日常浏览器的登录态与已存密码</span>
+          </a-radio>
           <a-radio v-if="managedOptionVisible" value="managed">
             <span>独立 Chromium</span>
-            <span class="browser-component-note">{{ hasSystemBrowsers ? '本机浏览器不可用时的备选' : '推荐 · 本机未检测到 Chromium 浏览器' }}</span>
+            <span v-if="state.ready && state.browser?.managed" class="browser-component-active">使用中 · {{ state.browser.version }}</span>
+            <span v-else class="browser-component-note">{{ hasSystemBrowsers ? '本机浏览器不可用时的备选' : '推荐 · 本机未检测到 Chromium 浏览器' }}</span>
           </a-radio>
         </a-radio-group>
+        <div v-if="selected.mode === 'remote'" class="browser-component-remote">
+          <div class="browser-component-remote-row">
+            <a-input
+              v-model="remoteEndpoint"
+              size="small"
+              placeholder="9222 或 http://127.0.0.1:9222"
+              :disabled="busy || operating"
+              @press-enter="canApply && apply()"
+            />
+          </div>
+          <p class="browser-component-note">仅允许本机回环地址（<code>127.0.0.1</code> / <code>localhost</code> / <code>::1</code>）。只新建临时标签页完成登录或验证，结束后自动断开连接，不关闭你的浏览器，也不会清理其他站点登录态。</p>
+          <p class="browser-component-path">启动示例：<code>--remote-debugging-port=9222</code>（Chrome 136+ 需同时附带非默认 <code>--user-data-dir</code>）</p>
+        </div>
         <div v-if="hasSystemBrowsers && !managedOptionVisible" class="browser-component-fallback-toggle">
           <a-button type="text" size="mini" :disabled="busy || operating" @click="showManagedFallback = true">
             本机浏览器不可用？改为下载独立 Chromium
@@ -189,9 +260,10 @@ function remove() {
       </div>
       <div v-else-if="state?.canInstall" class="browser-component-operation">
         <p v-if="downloadBytes > 0" class="browser-component-note">{{ downloadSummary }}</p>
+        <p v-else-if="selected.mode === 'remote'" class="browser-component-note">将尝试连接所填本机 CDP 远程调试端口，验证连通性后直接复用该浏览器会话。</p>
         <p v-else class="browser-component-note">使用现有辅助组件，以独立临时环境验证浏览器启动。</p>
         <div class="browser-component-operation-actions">
-          <a-button type="primary" :disabled="busy || picking" @click="apply">
+          <a-button type="primary" :disabled="!canApply" @click="apply">
             <template #icon><Download v-if="needsInstall" :size="15" /><Play v-else :size="15" /></template>
             {{ primaryLabel }}
           </a-button>
@@ -201,7 +273,7 @@ function remove() {
             @click="switchAndApply({ mode: 'system', path: fallbackBrowser.path })"
           >改用 {{ fallbackBrowser.name }} 重试</a-button>
           <a-button
-            v-else-if="state?.phase === 'failed' && selected.mode === 'system'"
+            v-else-if="state?.phase === 'failed' && selected.mode !== 'managed'"
             :disabled="busy || picking"
             @click="switchAndApply({ mode: 'managed' })"
           >改用独立 Chromium</a-button>
@@ -215,7 +287,7 @@ function remove() {
       </div>
       <ContextDetails label="下载内容与使用说明">
         <p>默认优先复用本机已安装的 Chromium 内核浏览器，仅下载轻量辅助组件（Node.js 与 Playwright）；仅在本机无可用 Chromium 或启动验证失败时，才推荐下载独立 Chromium。</p>
-        <p>各账号使用独立登录环境；通过「登录账号管理」登录一次 GitHub / Linux DO 后，多个中转站可自动复用。若已在常用浏览器（含 Dia / Arc / Zen / Safari 等）登录，也可在编辑中转站时直接「从 cURL 导入」复用当前会话，无需重复认证。</p>
+        <p>各账号默认使用独立登录环境；也可选择「连接已开启远程调试的浏览器（<code>--remote-debugging-port</code>）」直接复用你正在使用的 Chromium 浏览器会话与已存密码，或在编辑中转站时通过「从 cURL 导入」复用任意浏览器（含 Dia / Arc / Zen / Safari 等）的登录态。</p>
         <p>自动按 Chromium 内核特征发现本机浏览器（覆盖 Chrome、Edge、Brave、Vivaldi、Opera / GX / Air、Yandex、Naver Whale、Cent、QQ 浏览器、夸克、360 极速、Thorium、Helium、Cromite、Supermium 以及 Dia / Arc / Comet / ChatGPT Atlas 等），不局限于固定名称，非默认位置也可手动指定。</p>
         <p>Dia / Arc / Comet / ChatGPT Atlas 等深度定制外壳浏览器会自动识别并在启用时做独立启动验证；若外壳限制无头或调试管道导致验证失败，可一键换用其他 Chromium 浏览器或独立 Chromium。Zen / Firefox（Gecko 内核）与 Safari（WebKit 内核）无法直接复用。</p>
         <p>Linux 需要 Chromium 系统依赖，无桌面环境时以无头模式运行；Windows ARM64 的独立浏览器依赖系统的 x64 兼容支持。</p>
@@ -237,6 +309,10 @@ function remove() {
 .browser-component-selection > .arco-btn { justify-self: start; }
 .browser-component-custom-path { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .browser-component-custom-path > :deep(.arco-input-wrapper) { flex: 1 1 220px; }
+.browser-component-remote { display: grid; gap: 8px; padding: 10px 12px; border: 1px dashed var(--color-border-3); border-radius: 6px; background: var(--color-bg-2); }
+.browser-component-remote-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.browser-component-remote-row > :deep(.arco-input-wrapper) { flex: 1 1 220px; }
+.browser-component-remote code { padding: 1px 4px; border-radius: 4px; background: var(--color-fill-2); font: 11px/1.5 var(--font-mono, monospace); }
 .browser-component-path { color: var(--color-text-3); font: 11px/1.6 var(--font-mono, monospace); overflow-wrap: anywhere; }
 .browser-component-active { color: rgb(var(--success-6)); font-size: 12px; }
 .browser-component-note { color: var(--color-text-3); font-size: 12px; }

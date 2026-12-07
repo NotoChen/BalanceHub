@@ -1,4 +1,13 @@
-import { NeedsHuman, bootstrapHtml, keepOAuthInWindow, launchBrowser, WorkerError, WorkerCancelled } from "./launch.mjs";
+import {
+  NeedsHuman,
+  bootstrapHtml,
+  closeBrowserContext,
+  isRemoteContext,
+  keepOAuthInWindow,
+  launchBrowser,
+  WorkerError,
+  WorkerCancelled,
+} from "./launch.mjs";
 import { IdentityProfile, profileCookieKey } from "./accounts.mjs";
 import { pageNeedsIdentityLogin, pageNeedsVerification } from "./verification.mjs";
 
@@ -119,6 +128,27 @@ export class LoginBrowser {
     this.pageRealm = new WeakMap();
     this.verificationWaitSince = null;
     this.identityWaitSince = null;
+    this.remote = false;
+    this.ownedPages = new Set();
+    this.activePage = null;
+  }
+
+  trackedPages() {
+    if (this.remote) return Array.from(this.ownedPages).filter((item) => !item.isClosed());
+    return this.context?.pages().filter((item) => !item.isClosed()) ?? [];
+  }
+
+  async registerOwnedPage(page) {
+    if (!page || this.ownedPages.has(page)) return page;
+    this.ownedPages.add(page);
+    this.activePage = page;
+    page.on("popup", (popup) => { void this.registerOwnedPage(popup).catch(() => {}); });
+    try { this.watchConsentNavigation(page); } catch { /* closed immediately */ }
+    if (this.remote) {
+      await page.addInitScript(loginTitle, { title: this.title }).catch(() => {});
+      await page.addInitScript(keepOAuthInWindow).catch(() => {});
+    }
+    return page;
   }
 
   /// Follow each main-frame navigation so a consent page can be tied back to
@@ -242,14 +272,20 @@ export class LoginBrowser {
   async parkedPage(message) {
     const path = `${this.base}/__balancehub_login__?phase=${this.handingOff ? "handoff" : "opening"}`;
     const handler = (route) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: bootstrapHtml(this.title, message) });
-    const page = this.context.pages().find((item) => !item.isClosed()) || await this.context.newPage();
+    let page = this.trackedPages()[0];
+    if (!page) {
+      page = await this.context.newPage();
+      if (this.remote) await this.registerOwnedPage(page);
+    }
     await page.route(path, handler);
     try {
       await page.goto(path, { waitUntil: "domcontentloaded", timeout: 15_000 });
-      await page.evaluate(() => {
-        for (const key of ["user", "token", "access_token", "refresh_token"]) localStorage.removeItem(key);
-        sessionStorage.clear();
-      });
+      if (!this.remote) {
+        await page.evaluate(() => {
+          for (const key of ["user", "token", "access_token", "refresh_token"]) localStorage.removeItem(key);
+          sessionStorage.clear();
+        });
+      }
     } finally {
       await page.unroute(path, handler);
     }
@@ -257,7 +293,7 @@ export class LoginBrowser {
   }
 
   assertOpen() {
-    if (this.closing || this.closed || !this.context?.pages().some((page) => !page.isClosed())) {
+    if (this.closing || this.closed || !this.trackedPages().length) {
       throw new WorkerCancelled(this.requireFreshLogin ? "重新登录窗口已关闭，签到已取消" : "登录窗口已关闭，导入已取消");
     }
   }
@@ -299,7 +335,7 @@ export class LoginBrowser {
 
   async advanceBoundLogin() {
     if (!this.requireFreshLogin || this.freshLoginSubmitted) return;
-    const pages = this.context.pages().filter((page) => !page.isClosed());
+    const pages = this.trackedPages();
     for (const page of pages.toReversed()) {
       const challenged = await page.evaluate(pageNeedsVerification).catch(() => null);
       if (challenged) {
@@ -333,7 +369,7 @@ export class LoginBrowser {
     this.progress("waitingLogin");
   }
 
-  async run({ url, providerName, accountName, profileDir, proxy, executablePath, expectedPlatform, expectedIdentity,
+  async run({ url, providerName, accountName, profileDir, proxy, executablePath, cdpEndpoint, expectedPlatform, expectedIdentity,
     expectedUserId = "", requireFreshLogin = false, loginPath = "/login", headless = false, timeoutMs = 600_000 }) {
     const target = new URL(url);
     if (!["https:", "http:"].includes(target.protocol) || target.username || target.password || target.search || target.hash) {
@@ -348,36 +384,52 @@ export class LoginBrowser {
     if (this.requireFreshLogin && !this.expectedUserId) throw new WorkerError("缺少原站点账号，请先登录并导入再签到");
     this.title = `${providerName?.trim() || target.host}${accountName ? ` · ${accountName}` : ""} · ${this.requireFreshLogin ? "重新登录签到" : "登录并导入"} | BalanceHub`;
     this.profile = new IdentityProfile(profileDir, expectedPlatform, expectedIdentity);
-    this.context = await launchBrowser({ profileDir, executablePath, proxy, title: this.title,
+    this.context = await launchBrowser({ profileDir, executablePath, cdpEndpoint, proxy, title: this.title,
       message: "正在打开站点登录页…", width: 520, height: 680, headless: this.headless }, this.emit);
+    this.remote = isRemoteContext(this.context);
     this.context.on("close", () => { this.closed = true; });
-    for (const page of this.context.pages()) {
-      try { this.watchConsentNavigation(page); } catch { /* closed immediately */ }
+    if (this.remote) {
+      this.context.browser()?.on("disconnected", () => { this.closed = true; });
+    } else {
+      for (const page of this.context.pages()) {
+        try { this.watchConsentNavigation(page); } catch { /* closed immediately */ }
+      }
+      this.context.on("page", (page) => {
+        try { this.watchConsentNavigation(page); } catch { /* closed immediately */ }
+      });
     }
-    this.context.on("page", (page) => {
-      try { this.watchConsentNavigation(page); } catch { /* closed immediately */ }
-    });
     if (this.closing) {
-      await this.context.close();
+      await closeBrowserContext(this.context, Array.from(this.ownedPages));
+      this.context = null;
       throw new WorkerCancelled("登录已取消");
     }
-    await this.profile.restore(this.context);
-    await this.clearBusinessCookies();
-    await this.context.addInitScript(loginTitle, { title: this.title });
-    await this.context.addInitScript(keepOAuthInWindow);
-    // Crash-restored relay pages must never run a previous refresh chain.
-    for (const page of this.context.pages()) {
-      if (page.url().startsWith("data:")) continue;
-      try {
-        await page.goto("about:blank");
-      } catch (error) {
-        // The user may close the window while restored pages are cleared;
-        // that is a cancellation, not a login failure.
-        this.assertOpen();
-        if (!page.isClosed()) throw error;
+    let page;
+    if (this.remote) {
+      // 远程调试模式复用用户日常浏览器的现有会话，不还原/覆盖其 Cookie，不干扰既有标签页；
+      // 仅在强制重新登录签到时清理当前站点的业务会话 Cookie。
+      if (this.requireFreshLogin) {
+        await this.clearBusinessCookies();
       }
+      page = await this.registerOwnedPage(await this.context.newPage());
+    } else {
+      await this.profile.restore(this.context);
+      await this.clearBusinessCookies();
+      await this.context.addInitScript(loginTitle, { title: this.title });
+      await this.context.addInitScript(keepOAuthInWindow);
+      // Crash-restored relay pages must never run a previous refresh chain.
+      for (const existing of this.context.pages()) {
+        if (existing.url().startsWith("data:")) continue;
+        try {
+          await existing.goto("about:blank");
+        } catch (error) {
+          // The user may close the window while restored pages are cleared;
+          // that is a cancellation, not a login failure.
+          this.assertOpen();
+          if (!existing.isClosed()) throw error;
+        }
+      }
+      page = await this.parkedPage(this.requireFreshLogin ? "正在打开站点，使用绑定账号重新登录后自动确认签到。" : "请在站点页面登录，完成后自动导入。");
     }
-    const page = await this.parkedPage(this.requireFreshLogin ? "正在打开站点，使用绑定账号重新登录后自动确认签到。" : "请在站点页面登录，完成后自动导入。");
     this.profile.attach(this.context);
     this.context.on("request", (request) => {
       if (this.isAuth(request.url()) && !this.blockingNewAuth) { this.inFlightAuth.add(request); this.lastAuthActivity = Date.now(); }
@@ -415,13 +467,13 @@ export class LoginBrowser {
     while (Date.now() < deadline) {
       this.assertOpen();
       this.profile.assertIdentity();
-      for (const targetPage of this.context.pages().filter((item) => !item.isClosed())) {
+      for (const targetPage of this.trackedPages()) {
         if (await this.approveConsent(targetPage)) break;
       }
       await this.advanceBoundLogin();
       const cookies = await this.targetCookies();
       if (!this.requireFreshLogin && !this.user && cookies.some((cookie) => cookie.name === "session")) {
-        for (const targetPage of this.context.pages().filter((item) => this.isTarget(item.url()))) {
+        for (const targetPage of this.trackedPages().filter((item) => this.isTarget(item.url()))) {
           const user = await targetPage.evaluate(() => {
             try { return JSON.parse(localStorage.getItem("user")); } catch { return null; }
           }).catch(() => null);
@@ -432,7 +484,7 @@ export class LoginBrowser {
         || !this.auth && cookies.some((cookie) => cookie.name === "session"))) {
         return await this.handoff();
       }
-      if (Date.now() >= nextSnapshot) {
+      if (!this.remote && Date.now() >= nextSnapshot) {
         await this.saveIdentityCookies();
         nextSnapshot = Date.now() + 5_000;
       }
@@ -459,7 +511,7 @@ export class LoginBrowser {
       if (Date.now() > deadline) throw new WorkerError("登录响应尚未完成，请重新登录导入");
       await pause(100);
     }
-    for (const page of this.context.pages()) {
+    for (const page of this.trackedPages()) {
       if (this.isTarget(page.url())) await page.goto("about:blank");
     }
     const page = await this.parkedPage(this.requireFreshLogin ? "重新登录已完成，正在核对原账号并确认签到…" : "登录成功，正在核对账号并导入…");
@@ -484,7 +536,9 @@ export class LoginBrowser {
       : this.authPlatform !== "unknown" ? this.authPlatform : this.profile.entryPlatform;
     this.profile.assertLoginPlatform(platform);
     this.profile.selectPlatform(platform);
-    await this.saveIdentityCookies();
+    if (!this.remote) {
+      await this.saveIdentityCookies();
+    }
     this.profile.assertIdentity();
     if (["linuxDo", "github"].includes(this.profile.expectedPlatform) && this.mechanism === "password" && this.profile.platform === "unknown") {
       throw new WorkerError("本次使用的是站点密码登录，请选择站点账号类型或使用所选平台登录");
@@ -504,10 +558,14 @@ export class LoginBrowser {
     if (this.closing) return;
     this.closing = true;
     if (this.context && !this.closed) {
-      await this.saveIdentityCookies().catch(() => {});
-      await this.clearBusinessCookies().catch(() => {});
-      await this.context.close().catch(() => {});
+      if (!this.remote) {
+        await this.saveIdentityCookies().catch(() => {});
+        await this.clearBusinessCookies().catch(() => {});
+      }
+      await closeBrowserContext(this.context, Array.from(this.ownedPages));
     }
+    this.ownedPages.clear();
+    this.activePage = null;
     this.context = null;
   }
 }

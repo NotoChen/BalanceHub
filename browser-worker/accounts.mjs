@@ -1,6 +1,13 @@
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { keepOAuthInWindow, launchBrowser, WorkerCancelled, WorkerError } from "./launch.mjs";
+import {
+  closeBrowserContext,
+  isRemoteContext,
+  keepOAuthInWindow,
+  launchBrowser,
+  WorkerCancelled,
+  WorkerError,
+} from "./launch.mjs";
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const key = (cookie) => JSON.stringify([cookie.domain, cookie.path, cookie.name]);
@@ -146,26 +153,55 @@ export class IdentityProfile {
 
 export class AccountBrowser {
   constructor(emit = () => {}, launch = launchBrowser) {
-    this.emit = emit; this.launch = launch; this.context = null; this.closing = false; this.closed = false;
+    this.emit = emit;
+    this.launch = launch;
+    this.context = null;
+    this.closing = false;
+    this.closed = false;
+    this.remote = false;
+    this.ownedPages = new Set();
+    this.activePage = null;
+  }
+
+  trackedPages() {
+    if (this.remote) return Array.from(this.ownedPages).filter((page) => !page.isClosed());
+    return this.context?.pages().filter((page) => !page.isClosed()) ?? [];
   }
 
   hasOpenWindow() {
     // On macOS, closing the last app window can leave Chromium and its context
     // alive. Page lifetime determines whether the user is still managing it.
-    return !this.closed && !this.closing && this.context?.pages().some((page) => !page.isClosed());
+    return !this.closed && !this.closing && this.trackedPages().length > 0;
   }
 
-  async run({ url, accountName, profileDir, proxy, executablePath, expectedPlatform, expectedIdentity, timeoutMs = 600_000 }) {
+  async run({ url, accountName, profileDir, proxy, executablePath, cdpEndpoint, expectedPlatform, expectedIdentity, timeoutMs = 600_000 }) {
     const target = new URL(url);
     if (target.protocol !== "https:" || identityPlatform(url) === "unknown" || target.username || target.password) throw new WorkerError("登录平台地址无效");
     this.profile = new IdentityProfile(profileDir, expectedPlatform, expectedIdentity);
-    this.context = await this.launch({ profileDir, executablePath, proxy, title: `${accountName} · 登录账号 | BalanceHub`, message: "正在打开独立账号窗口…", width: 650, height: 760 }, this.emit);
+    this.context = await this.launch({ profileDir, executablePath, cdpEndpoint, proxy, title: `${accountName} · 登录账号 | BalanceHub`, message: "正在打开独立账号窗口…", width: 650, height: 760 }, this.emit);
+    this.remote = isRemoteContext(this.context);
     this.context.on("close", () => { this.closed = true; });
-    if (this.closing) { await this.context.close(); throw new WorkerCancelled("账号窗口已取消"); }
-    await this.profile.restore(this.context);
-    await this.context.addInitScript(keepOAuthInWindow);
+    if (this.remote) {
+      this.context.browser()?.on("disconnected", () => { this.closed = true; });
+    }
+    if (this.closing) {
+      await closeBrowserContext(this.context, Array.from(this.ownedPages));
+      this.context = null;
+      throw new WorkerCancelled("账号窗口已取消");
+    }
+    let page;
+    if (this.remote) {
+      page = await this.context.newPage();
+      this.ownedPages.add(page);
+      this.activePage = page;
+      page.on("popup", (popup) => { this.ownedPages.add(popup); this.activePage = popup; });
+      await page.addInitScript(keepOAuthInWindow).catch(() => {});
+    } else {
+      await this.profile.restore(this.context);
+      await this.context.addInitScript(keepOAuthInWindow);
+      page = this.context.pages()[0] || await this.context.newPage();
+    }
     this.profile.attach(this.context);
-    const page = this.context.pages()[0] || await this.context.newPage();
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(async (error) => {
       // Chromium can reject navigation just before delivering the page-close
       // event. Let that event settle before classifying a user's window close.
@@ -182,8 +218,8 @@ export class AccountBrowser {
     // window, and unchanged cookies are skipped entirely.
     let nextSave = 0;
     while (this.hasOpenWindow() && Date.now() < deadline) {
-      await Promise.all(this.context.pages().map((item) => this.profile.observePage(item)));
-      if (Date.now() >= nextSave) {
+      await Promise.all(this.trackedPages().map((item) => this.profile.observePage(item)));
+      if (!this.remote && Date.now() >= nextSave) {
         await this.profile.save(this.context).catch((error) => { if (!this.closed) throw error; });
         nextSave = Date.now() + 5_000;
       }
@@ -198,10 +234,14 @@ export class AccountBrowser {
     if (this.closing) return;
     this.closing = true;
     if (this.context && !this.closed) {
-      await this.profile?.save(this.context).catch(() => {});
-      await this.context.close().catch(() => {});
+      if (!this.remote) {
+        await this.profile?.save(this.context).catch(() => {});
+      }
+      await closeBrowserContext(this.context, Array.from(this.ownedPages));
     }
     await this.profile?.saving.catch(() => {});
+    this.ownedPages.clear();
+    this.activePage = null;
     this.context = null;
   }
 }

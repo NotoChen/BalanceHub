@@ -8,9 +8,13 @@ export interface BrowserInfo {
   managed: boolean;
   version: string | null;
   experimental?: boolean;
+  cdpEndpoint?: string;
 }
 
-export type BrowserSelection = { mode: "system"; path: string } | { mode: "managed" };
+export type BrowserSelection =
+  | { mode: "system"; path: string }
+  | { mode: "managed" }
+  | { mode: "remote"; endpoint: string };
 
 export interface BrowserRuntimeStatus {
   phase: "notInstalled" | "needsUpdate" | "needsBrowser" | "needsCheck" | "unsupported" | "installing" | "checking" | "ready" | "failed" | "cancelled";

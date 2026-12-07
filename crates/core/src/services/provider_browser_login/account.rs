@@ -129,7 +129,7 @@ async fn run_account(
         biased;
         _ = cancelled.changed() => Err(LoginError::cancelled("账号窗口已取消，本地登录状态已保留")),
         result = session.request("account", json!({ "url": url, "accountName": account.name, "profileDir": profile,
-            "proxy": proxy, "executablePath": runtime.browser, "expectedPlatform": account.platform, "expectedIdentity": account.identity, "timeoutMs": 600_000 })) => result.map(|_| ()).map_err(LoginError::from),
+            "proxy": proxy, "executablePath": runtime.executable_path(), "cdpEndpoint": runtime.cdp_endpoint, "expectedPlatform": account.platform, "expectedIdentity": account.identity, "timeoutMs": 600_000 })) => result.map(|_| ()).map_err(LoginError::from),
     };
     session.close().await;
     ProviderService::new().record_login_account(&account)?;

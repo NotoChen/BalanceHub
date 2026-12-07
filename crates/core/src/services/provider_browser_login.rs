@@ -586,7 +586,7 @@ async fn run(
         _ = cancelled.changed() => Err(LoginError::cancelled("登录已取消")),
         result = session.request("login", json!({
             "url": input.identity.base_url, "providerName": provider.display_label(), "profileDir": profile,
-            "proxy": proxy, "executablePath": runtime.browser, "loginPath": login_path, "timeoutMs": 600_000,
+            "proxy": proxy, "executablePath": runtime.executable_path(), "cdpEndpoint": runtime.cdp_endpoint, "loginPath": login_path, "timeoutMs": 600_000,
             "accountName": account.name, "expectedPlatform": account.platform, "expectedIdentity": account.identity,
         })) => result.map_err(LoginError::from),
     };

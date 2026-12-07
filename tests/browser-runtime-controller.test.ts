@@ -150,3 +150,23 @@ test("disposing during selection prevents late results from writing to the UI", 
   await pending;
   assert.equal(updates, before);
 });
+
+test("selecting a remote CDP browser keeps panel closable and releases state on connection failure", async () => {
+  const selection = deferred<BrowserRuntimeStatus>();
+  let snapshot!: BrowserRuntimeSnapshot;
+  let requested: BrowserSelection | undefined;
+  const controller = createBrowserRuntimeController({ ...api(),
+    selectBrowser: (browser) => { requested = browser; return selection.promise; },
+  }, (next) => { snapshot = next; });
+  await controller.start();
+  controller.setVisible(true);
+  const pending = controller.selectBrowser({ mode: "remote", endpoint: "http://127.0.0.1:9222" });
+  controller.setVisible(false);
+  assert.equal(snapshot.visible, false);
+  assert.deepEqual(requested, { mode: "remote", endpoint: "http://127.0.0.1:9222" });
+  selection.reject(new Error("无法连接到远程调试浏览器"));
+  await pending;
+  assert.equal(snapshot.pending, "");
+  assert.match(snapshot.error, /远程调试浏览器/);
+  controller.stop();
+});

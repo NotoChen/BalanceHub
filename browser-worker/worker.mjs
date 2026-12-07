@@ -1,4 +1,14 @@
-import { bootstrapHtml, describeBrowserError, launchBrowser, NeedsHuman, showBrowserWindow, WorkerCancelled, WorkerError } from "./launch.mjs";
+import {
+  bootstrapHtml,
+  closeBrowserContext,
+  describeBrowserError,
+  isRemoteContext,
+  launchBrowser,
+  NeedsHuman,
+  showBrowserWindow,
+  WorkerCancelled,
+  WorkerError,
+} from "./launch.mjs";
 import { LoginBrowser } from "./login.mjs";
 import { AccountBrowser } from "./accounts.mjs";
 import { pageNeedsVerification, renderTurnstile, verificationFailure } from "./verification.mjs";
@@ -59,6 +69,7 @@ export class BrowserWorker {
     this.windowId = null;
     this.lastPanelSize = null;
     this.autoShield = true;
+    this.ownedPages = [];
   }
 
   async login(params) {
@@ -75,22 +86,28 @@ export class BrowserWorker {
 
   async showWindow() {
     if (this.closing) throw new WorkerError("登录窗口已关闭");
-    return showBrowserWindow(this.accountBrowser?.context || this.loginBrowser?.context || this.context);
+    return showBrowserWindow(
+      this.accountBrowser?.context || this.loginBrowser?.context || this.context,
+      this.accountBrowser?.activePage || this.loginBrowser?.activePage || this.page,
+    );
   }
 
-  async probe({ profileDir, executablePath }) {
+  async probe({ profileDir, executablePath, cdpEndpoint }) {
     if (this.context || this.closing) throw new WorkerError("浏览器检查已启动或已取消");
-    this.context = await launchBrowser({ profileDir, executablePath, proxy: { direct: true }, headless: true }, this.emit);
+    this.context = await launchBrowser({ profileDir, executablePath, cdpEndpoint, proxy: { direct: true }, headless: true }, this.emit);
     if (this.closing) {
-      await this.context.close();
+      await closeBrowserContext(this.context, this.ownedPages);
+      this.context = null;
       throw new WorkerError("浏览器检查已取消");
     }
-    const page = this.context.pages()[0] || await this.context.newPage();
-    await page.goto("about:blank", { timeout: 10_000 });
+    if (!isRemoteContext(this.context)) {
+      const page = this.context.pages()[0] || await this.context.newPage();
+      await page.goto("about:blank", { timeout: 10_000 });
+    }
     return { version: this.context.browser().version() };
   }
 
-  async open({ url, providerName, profileDir, proxy, cookies = [], executablePath, interactive = false, autoShield = true, headless = false }) {
+  async open({ url, providerName, profileDir, proxy, cookies = [], executablePath, cdpEndpoint, interactive = false, autoShield = true, headless = false }) {
     if (this.context || this.closing) throw new WorkerError("浏览器任务已启动或已取消");
     const target = new URL(url);
     if (!["https:", "http:"].includes(target.protocol) || target.username || target.password) {
@@ -103,33 +120,53 @@ export class BrowserWorker {
     const bootstrap = bootstrapHtml(this.windowTitle);
     this.interactive = interactive;
     this.autoShield = autoShield;
-    this.context = await launchBrowser({ profileDir, executablePath, proxy, title: this.windowTitle, headless }, this.emit);
+    this.context = await launchBrowser({ profileDir, executablePath, cdpEndpoint, proxy, title: this.windowTitle, headless }, this.emit);
+    const remote = isRemoteContext(this.context);
     if (this.closing) {
-      await this.context.close();
+      await closeBrowserContext(this.context, this.ownedPages);
+      this.context = null;
       throw new WorkerCancelled("签到验证已取消");
     }
-    // The configured account is authoritative; never inherit a previous login.
-    await this.context.clearCookies({ name: "session" });
-    if (!this.autoShield) {
-      await this.context.clearCookies({ name: SHIELD_COOKIE });
-      cookies = cookies.filter(({ name }) => !SHIELD_COOKIE.test(name));
+    // 远程调试模式绝不全局清 cookie（避免登出用户的其他网站），只按当前站点域名作用域处理。
+    if (remote) {
+      if (cookies.length) {
+        await this.context.clearCookies({ domain: target.hostname, name: "session" });
+      }
+      if (!this.autoShield) {
+        await this.context.clearCookies({ domain: target.hostname, name: SHIELD_COOKIE });
+        cookies = cookies.filter(({ name }) => !SHIELD_COOKIE.test(name));
+      }
+    } else {
+      // The configured account is authoritative; never inherit a previous login.
+      await this.context.clearCookies({ name: "session" });
+      if (!this.autoShield) {
+        await this.context.clearCookies({ name: SHIELD_COOKIE });
+        cookies = cookies.filter(({ name }) => !SHIELD_COOKIE.test(name));
+      }
     }
     if (cookies.length) {
       await this.context.addCookies(cookies.map(({ name, value }) => ({
         name, value, url: this.origin, httpOnly: true, secure: target.protocol === "https:",
       })));
     }
-    this.page = this.context.pages()[0] || await this.context.newPage();
+    if (remote) {
+      this.page = await this.context.newPage();
+      this.ownedPages.push(this.page);
+    } else {
+      this.page = this.context.pages()[0] || await this.context.newPage();
+    }
     this.page.setDefaultTimeout(REQUEST_TIMEOUT_MS);
     await this.page.addInitScript(keepVerificationTitle, { origin: this.origin, title: this.windowTitle });
-    try {
-      this.windowSession = await this.context.newCDPSession(this.page);
-      this.windowId = (await this.windowSession.send("Browser.getWindowForTarget")).windowId;
-    } catch {
-      // Some window managers do not expose window bounds; the small window is
-      // still scrollable and can be resized manually.
-      await this.windowSession?.detach().catch(() => {});
-      this.windowSession = null;
+    if (!remote) {
+      try {
+        this.windowSession = await this.context.newCDPSession(this.page);
+        this.windowId = (await this.windowSession.send("Browser.getWindowForTarget")).windowId;
+      } catch {
+        // Some window managers do not expose window bounds; the small window is
+        // still scrollable and can be resized manually.
+        await this.windowSession?.detach().catch(() => {});
+        this.windowSession = null;
+      }
     }
     if (this.autoShield) {
       await this.navigate({ path: target.href });
@@ -348,7 +385,11 @@ export class BrowserWorker {
 
   async clearSession() {
     this.assertOrigin();
-    await this.context.clearCookies({ name: "session" });
+    if (isRemoteContext(this.context)) {
+      await this.context.clearCookies({ domain: new URL(this.origin).hostname, name: "session" });
+    } else {
+      await this.context.clearCookies({ name: "session" });
+    }
     return {};
   }
 
@@ -357,9 +398,10 @@ export class BrowserWorker {
     await this.loginBrowser?.close();
     await this.accountBrowser?.close();
     if (this.context) {
-      await this.context.close().catch(() => {});
+      await closeBrowserContext(this.context, this.ownedPages);
       this.context = null;
     }
+    this.ownedPages = [];
     this.windowSession = null;
     return {};
   }
