@@ -18,7 +18,7 @@ use crate::{
 
 const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
 const CORS_ALLOW_HEADERS: &str = "authorization, x-api-key, x-goog-api-key, content-type, anthropic-version, anthropic-beta, x-session-id, openai-beta, x-stainless-os, x-stainless-lang, x-stainless-runtime, x-stainless-runtime-version, x-stainless-package-version, x-stainless-arch, x-stainless-retry-count, x-stainless-timeout";
-const CORS_EXPOSE_HEADERS: &str = "x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-stream-aggregated, x-balancehub-failovers, x-balancehub-budget-warning";
+const CORS_EXPOSE_HEADERS: &str = "x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-stream-aggregated, x-balancehub-masked, x-balancehub-failovers, x-balancehub-budget-warning";
 
 pub async fn cors_middleware(req: Request, next: Next) -> Response {
     let origin = req

@@ -2162,6 +2162,7 @@ export interface GatewayFailoverPolicy {
   dailyBudgetUsd?: number | null;
   budgetAction?: GatewayBudgetAction;
   streamForNonStream?: boolean;
+  promptMasking?: boolean;
 }
 
 export type GatewayUpstreamProtocol =

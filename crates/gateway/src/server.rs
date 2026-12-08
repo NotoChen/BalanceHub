@@ -25,6 +25,7 @@ use crate::{
         is_local_auth_valid_with_query, json_error, list_gemini_models, list_group_gemini_models,
         list_group_models, list_models, unauthorized_response,
     },
+    masking::{mask_request_body, PromptMaskSession},
     router::{resolve_model_alias, select_candidates},
     session::{estimate_anthropic_input_tokens, extract_session_key},
     stream_aggregate::{
@@ -657,6 +658,16 @@ async fn forward_inference_with_overrides(
         }
     }
 
+    let (body, mask_session): (Bytes, Option<PromptMaskSession>) =
+        if data.settings.gateway.failover.prompt_masking {
+            match mask_request_body(&body) {
+                Some((masked, session)) => (Bytes::from(masked), Some(session)),
+                None => (body, None),
+            }
+        } else {
+            (body, None)
+        };
+
     let sticky_ttl_secs = data.settings.gateway.failover.sticky_session_ttl_secs;
     let resolved_for_session = resolve_model_alias(&data.settings.gateway, &requested_model);
     let session_key = if sticky_ttl_secs > 0 {
@@ -1187,6 +1198,11 @@ async fn forward_inference_with_overrides(
                 builder = builder.header("x-balancehub-failovers", v);
             }
         }
+        if let Some(ref session) = mask_session {
+            if let Ok(v) = HeaderValue::from_str(&session.masked_count().to_string()) {
+                builder = builder.header("x-balancehub-masked", v);
+            }
+        }
 
         if should_aggregate_stream {
             if let Some(mut buffered_resp) = buffered_stream_resp {
@@ -1271,6 +1287,10 @@ async fn forward_inference_with_overrides(
                             estimated_cost_usd,
                             error: None,
                         });
+                        let agg_bytes = match mask_session.as_ref() {
+                            Some(session) => session.unmask_json_bytes(&agg_bytes),
+                            None => agg_bytes,
+                        };
                         return builder.body(Body::from(agg_bytes)).unwrap_or_else(|_| {
                             json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建聚合响应失败")
                         });
@@ -1316,6 +1336,7 @@ async fn forward_inference_with_overrides(
                 provider_snapshot: provider.clone(),
                 resolved_model_for_cost: candidate.target_model.clone(),
                 started,
+                mask_session: mask_session.clone(),
             };
 
             let display_model = if !requested_model.is_empty() {
@@ -1481,6 +1502,10 @@ async fn forward_inference_with_overrides(
             },
         });
 
+        let final_bytes = match mask_session.as_ref() {
+            Some(session) => Bytes::from(session.unmask_json_bytes(&final_bytes)),
+            None => final_bytes,
+        };
         drop(in_flight_guard);
         return builder
             .body(Body::from(final_bytes))

@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod catalog;
+pub mod masking;
 pub mod router;
 pub mod server;
 pub mod session;

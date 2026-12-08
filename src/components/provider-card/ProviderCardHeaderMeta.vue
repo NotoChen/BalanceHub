@@ -10,6 +10,7 @@ import {
   providerCardErrorLabel,
   providerCardStatusLabel,
   providerCardStatusTitle,
+  providerCardTitle,
   type ProviderCardTone,
 } from "../../utils/provider-display";
 
@@ -41,9 +42,40 @@ const store = useCliRuntimeStore();
 const gatewayStore = useGatewayStore();
 const gatewayCooldown = computed(() => gatewayStore.providerCooldown(props.provider.identity.id));
 const gatewayGroups = computed(() => gatewayStore.providerGroupNames(props.provider.identity.id));
+const gatewayNodeHealth = computed(() =>
+  (gatewayStore.status?.nodeHealth ?? []).find((item) => item.providerId === props.provider.identity.id) ?? null,
+);
 const showGatewayBadge = computed(() =>
   Boolean(gatewayCooldown.value || (gatewayStore.status?.running && gatewayGroups.value.length > 0)),
 );
+const gatewayBadgeTitle = computed(() => {
+  if (gatewayCooldown.value) {
+    return `本地网关冷却中（剩余 ${gatewayCooldown.value.remainingSecs}s）：${gatewayCooldown.value.reason}，点击直达该站网关日志`;
+  }
+  const parts = [`已接入本地路由网关：${gatewayGroups.value.join("、")}`];
+  const nh = gatewayNodeHealth.value;
+  if (nh) {
+    if (nh.inFlight > 0) parts.push(`当前 ${nh.inFlight} 个在途请求`);
+    if (nh.recentRequests > 0) {
+      const rate = nh.recentSuccessRate != null ? ` · 成功率 ${Math.round(nh.recentSuccessRate * 100)}%` : "";
+      const ttft = nh.avgTtftMs != null ? ` · TTFT ${nh.avgTtftMs}ms` : "";
+      parts.push(`近 24h ${nh.recentRequests} 次${rate}${ttft}`);
+    }
+    if (nh.cacheHitRate != null) {
+      parts.push(`缓存命中 ${Math.round(nh.cacheHitRate * 100)}%`);
+    }
+  }
+  parts.push("点击管理或查看日志");
+  return parts.join(" · ");
+});
+
+function handleGatewayBadgeClick() {
+  if (gatewayCooldown.value || (gatewayNodeHealth.value?.recentRequests ?? 0) > 0) {
+    gatewayStore.openNodeLogs(providerCardTitle(props.provider));
+    return;
+  }
+  gatewayStore.openDrawer("routing");
+}
 const activeCliSignals = computed(() =>
   Object.entries(props.activeCliCounts)
     .filter((entry): entry is [AgentCliKind, number] => Number(entry[1]) > 0)
@@ -106,14 +138,18 @@ function openCliInstances(cliKind: AgentCliKind) {
       type="button"
       class="provider-card-gateway-badge"
       :class="gatewayCooldown ? 'is-cooldown' : 'is-routed'"
-      :title="gatewayCooldown
-        ? `本地网关冷却中（剩余 ${gatewayCooldown.remainingSecs}s）：${gatewayCooldown.reason}，点击管理`
-        : `已接入本地路由网关：${gatewayGroups.join('、')}，点击管理`"
-      @click.stop="gatewayStore.openDrawer(gatewayCooldown ? 'overview' : 'routing')"
+      :title="gatewayBadgeTitle"
+      @click.stop="handleGatewayBadgeClick"
       @pointerdown.stop
     >
       <Radio :size="11" aria-hidden="true" />
-      <span>{{ gatewayCooldown ? `冷却 ${gatewayCooldown.remainingSecs}s` : "网关" }}</span>
+      <span>{{
+        gatewayCooldown
+          ? `冷却 ${gatewayCooldown.remainingSecs}s`
+          : (gatewayNodeHealth?.inFlight ?? 0) > 0
+            ? `网关 · ${gatewayNodeHealth?.inFlight}`
+            : "网关"
+      }}</span>
     </button>
     <span class="provider-card-status" :title="statusTitle">
       <i aria-hidden="true"></i>

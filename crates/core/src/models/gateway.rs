@@ -114,6 +114,10 @@ pub struct GatewayFailoverPolicy {
     /// 将非流式 OpenAI Chat 请求向上游升级为流式拉取并在网关侧聚合回 JSON，避免长思考/慢推理触发中转站或 CDN 读超时（借鉴 Magpie）。
     #[serde(default)]
     pub stream_for_non_stream: bool,
+    /// 可选本地 Prompt 隐私脱敏代理（默认关闭，借鉴 Magpie）：
+    /// 出站前在本地将 Prompt 文本中的密钥、PEM 私钥与邮箱替换为可逆占位符，收到上游响应后在本地还原。
+    #[serde(default)]
+    pub prompt_masking: bool,
 }
 
 impl Default for GatewayFailoverPolicy {
@@ -130,6 +134,7 @@ impl Default for GatewayFailoverPolicy {
             daily_budget_usd: None,
             budget_action: GatewayBudgetAction::WarnOnly,
             stream_for_non_stream: false,
+            prompt_masking: false,
         }
     }
 }

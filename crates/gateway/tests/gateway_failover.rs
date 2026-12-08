@@ -2596,3 +2596,161 @@ async fn gateway_anthropic_stream_for_non_stream_aggregates_thinking_tools_and_c
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_prompt_masking_hides_secrets_upstream_and_unmasks_streaming_and_json() {
+    let seen_upstream_prompt = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_up = Arc::clone(&seen_upstream_prompt);
+
+    let upstream_url = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let seen_up = Arc::clone(&seen_up);
+            async move {
+                let is_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+                let prompt = body["messages"][0]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                *seen_up.lock().unwrap() = prompt.clone();
+
+                if is_stream {
+                    let chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = vec![
+                        Ok(axum::body::Bytes::from_static(
+                            b"data: {\"id\":\"cmpl-1\",\"choices\":[{\"delta\":{\"content\":\"Echo [BH_MA\"}}]}\n\n",
+                        )),
+                        Ok(axum::body::Bytes::from_static(
+                            b"data: {\"id\":\"cmpl-1\",\"choices\":[{\"delta\":{\"content\":\"SK_1] & [BH_MASK_2]\"}}]}\n\ndata: [DONE]\n\n",
+                        )),
+                    ];
+                    let body_stream = futures_util::stream::iter(chunks);
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream; charset=utf-8")
+                        .body(Body::from_stream(body_stream))
+                        .unwrap()
+                } else {
+                    axum::response::IntoResponse::into_response(Json(json!({
+                        "id": "cmpl-json-1",
+                        "object": "chat.completion",
+                        "model": "gpt-4o",
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": format!("Got: {prompt}") },
+                            "finish_reason": "stop"
+                        }]
+                    })))
+                }
+            }
+        }),
+    ))
+    .await;
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let data = AppData {
+        providers: vec![make_provider(
+            "node-mask",
+            "隐私脱敏站",
+            &upstream_url,
+            "sk-up",
+            50.0,
+        )],
+        settings: balancehub_core::models::AppSettings {
+            gateway: GatewayConfig {
+                enabled: true,
+                bind_host: "127.0.0.1".to_string(),
+                port: gw_port,
+                api_key: "bh-gw-mask-test".to_string(),
+                default_group_id: None,
+                routing_groups: Vec::new(),
+                model_aliases: Vec::new(),
+                failover: GatewayFailoverPolicy {
+                    prompt_masking: true,
+                    notify_on_failover: false,
+                    ..GatewayFailoverPolicy::default()
+                },
+            },
+            ..Default::default()
+        },
+        ..AppData::default()
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let secret_key = "sk-proj-SuperSecretToken1234567890";
+    let secret_email = "devops@internal.example";
+    let user_msg = format!("Use {secret_key} and notify {secret_email}");
+
+    let json_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-mask-test")
+        .json(&json!({
+            "model": "gpt-4o",
+            "stream": false,
+            "messages": [{"role": "user", "content": user_msg}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(json_resp.status(), StatusCode::OK);
+    assert_eq!(
+        json_resp
+            .headers()
+            .get("x-balancehub-masked")
+            .and_then(|v| v.to_str().ok()),
+        Some("2")
+    );
+    let seen = seen_upstream_prompt.lock().unwrap().clone();
+    assert!(!seen.contains(secret_key), "upstream must not see real key");
+    assert!(
+        !seen.contains(secret_email),
+        "upstream must not see real email"
+    );
+    assert!(seen.contains("[BH_MASK_1]") && seen.contains("[BH_MASK_2]"));
+
+    let restored_json: Value = json_resp.json().await.unwrap();
+    let reply = restored_json["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap();
+    assert!(reply.contains(secret_key));
+    assert!(reply.contains(secret_email));
+
+    let sse_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-mask-test")
+        .json(&json!({
+            "model": "gpt-4o",
+            "stream": true,
+            "messages": [{"role": "user", "content": user_msg}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert_eq!(
+        sse_resp
+            .headers()
+            .get("x-balancehub-masked")
+            .and_then(|v| v.to_str().ok()),
+        Some("2")
+    );
+    let sse_text = sse_resp.text().await.unwrap();
+    assert!(
+        sse_text.contains(secret_key),
+        "split SSE chunk should restore secret key, got: {sse_text}"
+    );
+    assert!(
+        sse_text.contains(secret_email),
+        "SSE stream should restore email, got: {sse_text}"
+    );
+
+    manager.stop().await;
+}

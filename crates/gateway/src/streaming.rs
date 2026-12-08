@@ -7,6 +7,7 @@ use futures_util::stream;
 use std::{sync::Arc, time::Instant};
 
 use crate::{
+    masking::{PromptMaskSession, StreamUnmasker},
     telemetry::{CacheTtlTracker, InFlightGuard, TelemetryStore},
     translate::{AnthropicToOpenAiSseTranslator, OpenAiToAnthropicSseTranslator},
     translate_gemini::OpenAiToGeminiSseTranslator,
@@ -56,6 +57,7 @@ pub struct SseStreamContext {
     pub provider_snapshot: Provider,
     pub resolved_model_for_cost: String,
     pub started: Instant,
+    pub mask_session: Option<PromptMaskSession>,
 }
 
 impl SseStreamContext {
@@ -69,6 +71,7 @@ impl SseStreamContext {
             provider_snapshot,
             resolved_model_for_cost,
             started,
+            mask_session: _,
         } = self;
         record_base.duration_ms = started.elapsed().as_millis() as u64;
         record_base.input_tokens = usage.input_tokens;
@@ -131,15 +134,19 @@ impl SseTranslator for OpenAiToGeminiSseTranslator {
     }
 }
 
-/// 统一驱动四条跨协议 SSE 流式翻译管线（含 15s 保活心跳、RAII 并发释放、费用统计与被动缓存 TTL 观测）。
+/// 统一驱动四条跨协议 SSE 流式翻译管线（含 15s 保活心跳、流式隐私还原、RAII 并发释放、费用统计与被动缓存 TTL 观测）。
 pub fn build_translated_sse_body<T: SseTranslator + 'static>(
     buffered_resp: BufferedUpstreamResponse,
     translator: T,
-    ctx: SseStreamContext,
+    mut ctx: SseStreamContext,
 ) -> Body {
+    let unmasker: Option<StreamUnmasker> = ctx
+        .mask_session
+        .take()
+        .map(PromptMaskSession::into_stream_unmasker);
     let body_stream = stream::unfold(
-        (buffered_resp, translator, Some(ctx)),
-        |(mut resp, mut translator, mut ctx_opt)| async move {
+        (buffered_resp, translator, unmasker, Some(ctx)),
+        |(mut resp, mut translator, mut unmasker, mut ctx_opt)| async move {
             loop {
                 match resp.next_chunk_or_keepalive().await {
                     StreamReadOutcome::Chunk(chunk) => {
@@ -147,26 +154,41 @@ pub fn build_translated_sse_body<T: SseTranslator + 'static>(
                         if out.is_empty() {
                             continue;
                         }
+                        let out = match unmasker.as_mut() {
+                            Some(u) => u.feed(&out),
+                            None => out,
+                        };
+                        if out.is_empty() {
+                            continue;
+                        }
                         return Some((
                             Ok::<Bytes, std::io::Error>(Bytes::from(out)),
-                            (resp, translator, ctx_opt),
+                            (resp, translator, unmasker, ctx_opt),
                         ));
                     }
                     StreamReadOutcome::Keepalive => {
                         return Some((
                             Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
-                            (resp, translator, ctx_opt),
+                            (resp, translator, unmasker, ctx_opt),
                         ));
                     }
                     StreamReadOutcome::Eof => {
                         let (tail, usage) = translator.finish();
+                        let tail = match unmasker.as_mut() {
+                            Some(u) => {
+                                let mut combined = u.feed(&tail);
+                                combined.extend_from_slice(&u.finish());
+                                combined
+                            }
+                            None => tail,
+                        };
                         if let Some(ctx) = ctx_opt.take() {
                             ctx.finalize(&usage, None);
                         }
                         if !tail.is_empty() {
                             return Some((
                                 Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
-                                (resp, translator, None),
+                                (resp, translator, unmasker, None),
                             ));
                         }
                         return None;
@@ -176,7 +198,10 @@ pub fn build_translated_sse_body<T: SseTranslator + 'static>(
                         if let Some(ctx) = ctx_opt.take() {
                             ctx.finalize(&usage, Some(format!("流式读取中断: {err}")));
                         }
-                        return Some((Err(std::io::Error::other(err)), (resp, translator, None)));
+                        return Some((
+                            Err(std::io::Error::other(err)),
+                            (resp, translator, unmasker, None),
+                        ));
                     }
                 }
             }
@@ -185,38 +210,72 @@ pub fn build_translated_sse_body<T: SseTranslator + 'static>(
     Body::from_stream(body_stream)
 }
 
-/// 驱动同协议 SSE 透传管线（边读边吐、15s 保活心跳、用量解析、费用估算与被动缓存 TTL 观测）。
+/// 驱动同协议 SSE 透传管线（边读边吐、15s 保活心跳、流式隐私还原、用量解析、费用估算与被动缓存 TTL 观测）。
 pub fn build_passthrough_sse_body(
     buffered_resp: BufferedUpstreamResponse,
     effective_protocol: GatewayProtocol,
-    ctx: SseStreamContext,
+    mut ctx: SseStreamContext,
 ) -> Body {
     let tracker = SseUsageTracker::new(effective_protocol);
+    let unmasker: Option<StreamUnmasker> = ctx
+        .mask_session
+        .take()
+        .map(PromptMaskSession::into_stream_unmasker);
     let body_stream = stream::unfold(
-        (buffered_resp, tracker, Some(ctx)),
-        |(mut resp, mut tracker, mut ctx_opt)| async move {
-            match resp.next_chunk_or_keepalive().await {
-                StreamReadOutcome::Chunk(chunk) => {
-                    tracker.feed(&chunk);
-                    Some((Ok::<Bytes, std::io::Error>(chunk), (resp, tracker, ctx_opt)))
-                }
-                StreamReadOutcome::Keepalive => Some((
-                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
-                    (resp, tracker, ctx_opt),
-                )),
-                StreamReadOutcome::Eof => {
-                    let usage = tracker.finish();
-                    if let Some(ctx) = ctx_opt.take() {
-                        ctx.finalize(&usage, None);
+        (buffered_resp, tracker, unmasker, Some(ctx)),
+        |(mut resp, mut tracker, mut unmasker, mut ctx_opt)| async move {
+            loop {
+                match resp.next_chunk_or_keepalive().await {
+                    StreamReadOutcome::Chunk(chunk) => {
+                        tracker.feed(&chunk);
+                        let out = match unmasker.as_mut() {
+                            Some(u) => {
+                                let unmasked = u.feed(&chunk);
+                                if unmasked.is_empty() {
+                                    continue;
+                                }
+                                Bytes::from(unmasked)
+                            }
+                            None => chunk,
+                        };
+                        return Some((
+                            Ok::<Bytes, std::io::Error>(out),
+                            (resp, tracker, unmasker, ctx_opt),
+                        ));
                     }
-                    None
-                }
-                StreamReadOutcome::Error(err) => {
-                    let usage = tracker.finish();
-                    if let Some(ctx) = ctx_opt.take() {
-                        ctx.finalize(&usage, Some(format!("流式读取中断: {err}")));
+                    StreamReadOutcome::Keepalive => {
+                        return Some((
+                            Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
+                            (resp, tracker, unmasker, ctx_opt),
+                        ));
                     }
-                    Some((Err(std::io::Error::other(err)), (resp, tracker, None)))
+                    StreamReadOutcome::Eof => {
+                        let usage = tracker.finish();
+                        let tail = unmasker
+                            .as_mut()
+                            .map(StreamUnmasker::finish)
+                            .unwrap_or_default();
+                        if let Some(ctx) = ctx_opt.take() {
+                            ctx.finalize(&usage, None);
+                        }
+                        if !tail.is_empty() {
+                            return Some((
+                                Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
+                                (resp, tracker, unmasker, None),
+                            ));
+                        }
+                        return None;
+                    }
+                    StreamReadOutcome::Error(err) => {
+                        let usage = tracker.finish();
+                        if let Some(ctx) = ctx_opt.take() {
+                            ctx.finalize(&usage, Some(format!("流式读取中断: {err}")));
+                        }
+                        return Some((
+                            Err(std::io::Error::other(err)),
+                            (resp, tracker, unmasker, None),
+                        ));
+                    }
                 }
             }
         },

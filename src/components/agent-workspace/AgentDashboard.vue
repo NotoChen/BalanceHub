@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, reactive, ref, toRef, watch } from "vue";
-import { ChevronDown, ChevronRight, RefreshCw, History, ShieldCheck, Sparkles } from "@lucide/vue";
+import { ChevronDown, ChevronRight, Radio, RefreshCw, History, ShieldCheck, Sparkles } from "@lucide/vue";
 import { isAgentDetectedTier } from "../../utils/agent-presence";
 import { useAgentMaintenanceStore } from "../../stores/agent-maintenance";
+import { useGatewayStore } from "../../stores/gateway";
 import { useWorkspaceLayoutStore } from "../../stores/workspace-layout";
 import WorkspaceLayoutSwitch from "../WorkspaceLayoutSwitch.vue";
 import AgentMaintenanceOperation from "./AgentMaintenanceOperation.vue";
@@ -120,6 +121,7 @@ const wslPanel = ref<InstanceType<typeof AgentWslPanel> | null>(null);
 const catalogPanel = ref<InstanceType<typeof AgentCatalogPanel> | null>(null);
 const historyVisible = ref(false);
 const maintenance = useAgentMaintenanceStore();
+const gatewayStore = useGatewayStore();
 void maintenance.recover();
 const content = ref<HTMLElement | null>(null);
 const model = reactive(useAgentDashboard({ active: toRef(props, "active"), cliRuntime: toRef(props, "cliRuntime"), runtime: toRef(props, "runtimeSnapshot") }));
@@ -381,6 +383,19 @@ defineExpose({ refresh });
             <span>已检测到 <strong>{{ model.installedCount }}</strong> / 共 {{ model.cards.length }} 个 Agent</span>
             <span v-if="model.runningAgentCount > 0" class="agent-overview-summary-pill is-running">{{ model.runningAgentCount }} 个运行中</span>
             <span v-if="model.updatableCount > 0" class="agent-overview-summary-pill is-update">{{ model.updatableCount }} 个可更新</span>
+            <button
+              type="button"
+              class="agent-overview-summary-pill"
+              :class="gatewayStore.status?.running ? 'is-running' : ''"
+              style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; border: 1px solid var(--border-subtle);"
+              :title="gatewayStore.status?.running
+                ? `本地路由网关运行中 (${gatewayStore.status.baseUrl})，点击管理路由与一键网关临时 CLI`
+                : '本地路由网关未启动，点击打开配置与一键启动'"
+              @click="gatewayStore.openDrawer('overview')"
+            >
+              <Radio :size="12" aria-hidden="true" />
+              {{ gatewayStore.status?.running ? `本地网关 :${gatewayStore.status.port}` : "本地网关未启动" }}
+            </button>
             <a-button
               v-if="model.navigation.query.trim() || model.navigation.agentFilter"
               type="text"

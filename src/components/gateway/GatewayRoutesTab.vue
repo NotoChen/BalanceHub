@@ -666,6 +666,10 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
         <a-switch v-model="draft.failover.streamForNonStream" size="small" />
         <span>非流式 Chat / Anthropic Messages 请求自动走上游流式拉取再聚合回 JSON（防长推理触发 524/读超时）</span>
       </label>
+      <label class="gateway-switch-row">
+        <a-switch v-model="draft.failover.promptMasking" size="small" />
+        <span>开启本地 Prompt 隐私脱敏代理（默认关闭：出站前自动将 API Key、PEM 私钥与邮箱替换为占位符，响应含流式自动还原）</span>
+      </label>
       <p class="gateway-muted-note">
         粘性会话可让 Claude Code / Codex 同一对话的多轮请求优先留在同一健康节点，大幅提升 Prompt Cache 命中率；节点一旦限流或故障将自动解除粘性并无缝切换。
       </p>
