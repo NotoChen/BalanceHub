@@ -74,11 +74,41 @@ pub fn translate_gemini_to_openai_request(
                         .and_then(Value::as_str)
                         .unwrap_or("image/png");
                     if let Some(data) = inline.get("data").and_then(Value::as_str) {
-                        has_multimodal = true;
-                        content_blocks.push(json!({
-                            "type": "image_url",
-                            "image_url": { "url": format!("data:{mime};base64,{data}") }
-                        }));
+                        if mime.trim().to_ascii_lowercase().starts_with("image/") {
+                            has_multimodal = true;
+                            content_blocks.push(json!({
+                                "type": "image_url",
+                                "image_url": { "url": format!("data:{mime};base64,{data}") }
+                            }));
+                        }
+                    }
+                    continue;
+                }
+
+                if let Some(file_data) = part.get("fileData").or_else(|| part.get("file_data")) {
+                    let mime = file_data
+                        .get("mimeType")
+                        .or_else(|| file_data.get("mime_type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("image/png");
+                    if let Some(uri) = file_data
+                        .get("fileUri")
+                        .or_else(|| file_data.get("file_uri"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|u| !u.is_empty())
+                    {
+                        if mime.trim().to_ascii_lowercase().starts_with("image/")
+                            && (uri.starts_with("http://")
+                                || uri.starts_with("https://")
+                                || uri.starts_with("data:image/"))
+                        {
+                            has_multimodal = true;
+                            content_blocks.push(json!({
+                                "type": "image_url",
+                                "image_url": { "url": uri }
+                            }));
+                        }
                     }
                     continue;
                 }

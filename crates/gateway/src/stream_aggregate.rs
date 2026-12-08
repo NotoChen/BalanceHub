@@ -28,6 +28,8 @@ pub struct OpenAiSseAggregator {
     finish_reason: String,
     tool_calls: BTreeMap<usize, AggToolCall>,
     usage: ExtractedUsage,
+    seen_valid_event: bool,
+    upstream_error: Option<String>,
 }
 
 impl OpenAiSseAggregator {
@@ -42,6 +44,8 @@ impl OpenAiSseAggregator {
             finish_reason: "stop".to_string(),
             tool_calls: BTreeMap::new(),
             usage: ExtractedUsage::default(),
+            seen_valid_event: false,
+            upstream_error: None,
         }
     }
 
@@ -58,6 +62,12 @@ impl OpenAiSseAggregator {
         if !self.buffer.trim().is_empty() {
             let rem = std::mem::take(&mut self.buffer);
             self.process_line(rem.trim());
+        }
+        if let Some(err) = self.upstream_error {
+            return Err(format!("聚合流收到上游错误事件: {err}"));
+        }
+        if !self.seen_valid_event {
+            return Err("聚合流式响应未收到任何有效数据事件".to_string());
         }
 
         let mut message = Map::new();
@@ -147,6 +157,19 @@ impl OpenAiSseAggregator {
             return;
         };
 
+        if let Some(err_val) = val.get("error").filter(|v| !v.is_null()) {
+            let msg = err_val
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| err_val.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| err_val.to_string());
+            self.upstream_error = Some(msg);
+            return;
+        }
+
         if let Some(id) = val
             .get("id")
             .and_then(Value::as_str)
@@ -177,6 +200,7 @@ impl OpenAiSseAggregator {
         else {
             return;
         };
+        self.seen_valid_event = true;
 
         if let Some(fr) = choice
             .get("finish_reason")
@@ -274,6 +298,8 @@ pub struct AnthropicSseAggregator {
     cache_read_input_tokens: u64,
     cache_creation_input_tokens: u64,
     usage: ExtractedUsage,
+    seen_valid_event: bool,
+    upstream_error: Option<String>,
 }
 
 impl AnthropicSseAggregator {
@@ -291,6 +317,8 @@ impl AnthropicSseAggregator {
             cache_read_input_tokens: 0,
             cache_creation_input_tokens: 0,
             usage: ExtractedUsage::default(),
+            seen_valid_event: false,
+            upstream_error: None,
         }
     }
 
@@ -307,6 +335,12 @@ impl AnthropicSseAggregator {
         if !self.buffer.trim().is_empty() {
             let rem = std::mem::take(&mut self.buffer);
             self.process_line(rem.trim());
+        }
+        if let Some(err) = self.upstream_error {
+            return Err(format!("聚合流收到上游错误事件: {err}"));
+        }
+        if !self.seen_valid_event {
+            return Err("聚合流式响应未收到任何有效数据事件".to_string());
         }
 
         let content: Vec<Value> = self
@@ -428,8 +462,24 @@ impl AnthropicSseAggregator {
         }
 
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        if event_type == "error" || val.get("error").is_some_and(|v| !v.is_null()) {
+            let msg = val
+                .get("error")
+                .and_then(|e| {
+                    e.get("message")
+                        .and_then(Value::as_str)
+                        .or_else(|| e.as_str())
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| val.to_string());
+            self.upstream_error = Some(msg);
+            return;
+        }
         match event_type {
             "message_start" => {
+                self.seen_valid_event = true;
                 if let Some(msg) = val.get("message") {
                     if let Some(id) = msg
                         .get("id")
@@ -458,6 +508,7 @@ impl AnthropicSseAggregator {
                 }
             }
             "content_block_start" => {
+                self.seen_valid_event = true;
                 let idx = val
                     .get("index")
                     .and_then(Value::as_u64)
@@ -691,5 +742,28 @@ mod tests {
         assert_eq!(val["usage"]["cache_read_input_tokens"], 600);
         assert_eq!(usage.output_tokens, Some(48));
         assert_eq!(usage.cached_tokens, Some(600));
+    }
+
+    #[test]
+    fn aggregators_reject_empty_keepalive_streams_and_inband_sse_errors() {
+        let mut empty_oai = OpenAiSseAggregator::new("gpt-4o");
+        empty_oai.feed(b": keepalive\n\n");
+        assert!(empty_oai.finish().is_err());
+
+        let mut err_oai = OpenAiSseAggregator::new("gpt-4o");
+        err_oai.feed(b"data: {\"error\":{\"message\":\"upstream overloaded\"}}\n\n");
+        let oai_err = err_oai.finish().unwrap_err();
+        assert!(oai_err.contains("upstream overloaded"));
+
+        let mut empty_ant = AnthropicSseAggregator::new("claude-sonnet-4-5");
+        empty_ant.feed(b": ping\n\n");
+        assert!(empty_ant.finish().is_err());
+
+        let mut err_ant = AnthropicSseAggregator::new("claude-sonnet-4-5");
+        err_ant.feed(
+            b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+        );
+        let ant_err = err_ant.finish().unwrap_err();
+        assert!(ant_err.contains("Overloaded"));
     }
 }

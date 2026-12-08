@@ -421,10 +421,11 @@ pub fn translate_openai_to_anthropic_response(
     let message = choice.and_then(|c| c.get("message"));
 
     let mut content_blocks: Vec<Value> = Vec::new();
-    if let Some(reasoning) = message
-        .and_then(|m| m.get("reasoning_content"))
-        .and_then(Value::as_str)
-    {
+    if let Some(reasoning) = message.and_then(|m| {
+        m.get("reasoning_content")
+            .or_else(|| m.get("reasoning"))
+            .and_then(Value::as_str)
+    }) {
         if !reasoning.is_empty() {
             content_blocks.push(json!({ "type": "thinking", "thinking": reasoning }));
         }
@@ -668,8 +669,12 @@ impl OpenAiToAnthropicSseTranslator {
             return;
         };
 
-        // 1. reasoning_content -> Anthropic thinking_delta
-        if let Some(thinking) = delta.get("reasoning_content").and_then(Value::as_str) {
+        // 1. reasoning_content / reasoning -> Anthropic thinking_delta
+        if let Some(thinking) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+        {
             if !thinking.is_empty() {
                 let block_idx = match self.active_block {
                     Some(ActiveBlock::Thinking(idx)) => idx,
