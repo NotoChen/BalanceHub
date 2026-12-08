@@ -18,7 +18,7 @@ use crate::{
 
 const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
 const CORS_ALLOW_HEADERS: &str = "authorization, x-api-key, x-goog-api-key, content-type, anthropic-version, anthropic-beta, x-session-id, x-balancehub-no-offload, openai-beta, x-stainless-os, x-stainless-lang, x-stainless-runtime, x-stainless-runtime-version, x-stainless-package-version, x-stainless-arch, x-stainless-retry-count, x-stainless-timeout";
-const CORS_EXPOSE_HEADERS: &str = "x-balancehub-request-id, x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-stream-aggregated, x-balancehub-masked, x-balancehub-failovers, x-balancehub-budget-warning, x-balancehub-group-budget-warning, x-balancehub-intent-offloaded, x-balancehub-offloaded-model";
+const CORS_EXPOSE_HEADERS: &str = "x-balancehub-request-id, x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-stream-aggregated, x-balancehub-masked, x-balancehub-failovers, x-balancehub-budget-warning, x-balancehub-group-budget-warning, x-balancehub-intent-offloaded, x-balancehub-offloaded-model, x-balancehub-count-tokens-source";
 
 pub async fn cors_middleware(req: Request, next: Next) -> Response {
     let origin = req
@@ -151,6 +151,32 @@ fn collect_available_models(
     for alias in &data.settings.gateway.model_aliases {
         if !alias.from.trim().is_empty() {
             models.insert(alias.from.trim().to_string());
+        }
+    }
+    // 暴露已启用路由组的 Magpie 虚拟路由模型 `group/<id>` 及成员覆写模型，
+    // 方便 Cursor / OpenCode / Cherry Studio 等客户端直接从 `/v1/models` 下拉选用路由组。
+    for group in &data.settings.gateway.routing_groups {
+        if !group.enabled || group.members.is_empty() {
+            continue;
+        }
+        if let Some(target_gid) = forced_group_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if group.id != target_gid {
+                continue;
+            }
+        } else if !group.id.trim().is_empty() {
+            models.insert(format!("group/{}", group.id.trim()));
+        }
+        for member in &group.members {
+            if member.enabled {
+                if let Some(ov) = member
+                    .model_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    models.insert(ov.to_string());
+                }
+            }
         }
     }
 

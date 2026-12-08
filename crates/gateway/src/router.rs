@@ -246,12 +246,21 @@ pub fn parse_model_group_prefix<'a>(
     (Some(candidate_id), stripped)
 }
 
+/// 计算典型 Agent 轮次（10K 输入 + 1.5K 输出，含缓存读取折扣）的可比美元成本，
+/// 统一可比按量计费与按次计费（`per_request`），避免按次低价站落入 `INFINITY` 垫底。
 fn provider_model_price_rank(provider: &Provider, model: &str) -> f64 {
     if let Some(price) = provider.capabilities.pricing.model(model) {
+        if let Some(per_req) = price.per_request.filter(|p| p.is_finite() && *p > 0.0) {
+            return per_req;
+        }
         let input = price.input.unwrap_or(0.0);
         let output = price.output.unwrap_or(0.0);
         if input > 0.0 || output > 0.0 {
-            return input + output;
+            let eff_input = match price.cache_read.filter(|c| c.is_finite() && *c >= 0.0) {
+                Some(cache_read) => 0.5 * input + 0.5 * cache_read,
+                None => input,
+            };
+            return eff_input * 0.01 + output * 0.0015;
         }
     }
     f64::INFINITY
@@ -475,8 +484,12 @@ pub fn select_candidates(
         GatewayRoutingStrategy::Priority => {}
         GatewayRoutingStrategy::HealthFirst => {
             active.sort_by(|left, right| {
-                let ls = provider_health_score(&left.provider, &left.target_model);
-                let rs = provider_health_score(&right.provider, &right.target_model);
+                // 在同等健康度节点间施加轻度在途并发罚分，让新并发会话自动分散到空闲健康站；
+                // 既有粘性会话随后仍会置顶以维持热 Prompt Cache。
+                let ls = provider_health_score(&left.provider, &left.target_model)
+                    - (left.active_in_flight as i64) * 35;
+                let rs = provider_health_score(&right.provider, &right.target_model)
+                    - (right.active_in_flight as i64) * 35;
                 rs.cmp(&ls)
             });
         }
@@ -655,6 +668,30 @@ pub fn recommend_routing_groups(data: &AppData) -> Vec<GatewayRoutingGroup> {
         });
     }
 
+    let mut gemini_providers: Vec<&Provider> = eligible
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.capabilities
+                .available_models
+                .iter()
+                .any(|m| m.to_ascii_lowercase().contains("gemini"))
+        })
+        .collect();
+    if !gemini_providers.is_empty() {
+        gemini_providers
+            .sort_by_key(|p| std::cmp::Reverse(provider_health_score(p, "gemini-2.5-pro")));
+        groups.push(GatewayRoutingGroup {
+            id: "rec-gemini".to_string(),
+            name: "Gemini 池（推荐）".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::HealthFirst,
+            model_patterns: vec!["gemini-*".to_string()],
+            members: gemini_providers.into_iter().map(make_member).collect(),
+            ..GatewayRoutingGroup::default()
+        });
+    }
+
     let mut fallback_providers = eligible;
     fallback_providers.sort_by_key(|p| std::cmp::Reverse(provider_health_score(p, "")));
     groups.push(GatewayRoutingGroup {
@@ -804,5 +841,50 @@ mod tests {
             parse_model_group_prefix(&config, "anthropic/claude-sonnet-4-5"),
             (None, "anthropic/claude-sonnet-4-5")
         );
+    }
+
+    #[test]
+    fn cheapest_ranks_per_request_pricing_and_recommends_gemini_pool() {
+        use balancehub_core::models::{ProviderBillingMode, ProviderModelPrice};
+
+        let mut p_token = Provider::local_gateway_virtual(&GatewayConfig::default());
+        p_token.identity.id = "p-token".to_string();
+        p_token.identity.base_url = "https://token.example.com".to_string();
+        p_token.auth.api_key = "sk-1".to_string();
+        p_token.capabilities.pricing.models.insert(
+            "claude-sonnet-4-5".to_string(),
+            ProviderModelPrice {
+                billing: ProviderBillingMode::Token,
+                input: Some(3.0),
+                output: Some(15.0),
+                cache_read: Some(0.3),
+                ..ProviderModelPrice::default()
+            },
+        );
+
+        let mut p_per_req = Provider::local_gateway_virtual(&GatewayConfig::default());
+        p_per_req.identity.id = "p-req".to_string();
+        p_per_req.identity.base_url = "https://req.example.com".to_string();
+        p_per_req.auth.api_key = "sk-2".to_string();
+        p_per_req.capabilities.available_models = vec!["gemini-2.5-pro".to_string()];
+        p_per_req.capabilities.pricing.models.insert(
+            "claude-sonnet-4-5".to_string(),
+            ProviderModelPrice {
+                billing: ProviderBillingMode::PerRequest,
+                per_request: Some(0.01),
+                ..ProviderModelPrice::default()
+            },
+        );
+
+        let token_cost = provider_model_price_rank(&p_token, "claude-sonnet-4-5");
+        let req_cost = provider_model_price_rank(&p_per_req, "claude-sonnet-4-5");
+        assert!(req_cost.is_finite() && req_cost < token_cost);
+
+        let data = AppData {
+            providers: vec![p_token, p_per_req],
+            ..AppData::default()
+        };
+        let groups = recommend_routing_groups(&data);
+        assert!(groups.iter().any(|g| g.id == "rec-gemini"));
     }
 }

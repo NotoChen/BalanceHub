@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod catalog;
+pub mod count_tokens;
 pub mod intent;
 pub mod masking;
 pub mod router;
