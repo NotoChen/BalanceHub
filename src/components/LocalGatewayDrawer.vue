@@ -625,10 +625,12 @@ onBeforeUnmount(() => {
         :route-preview="routePreview"
         :test-loading="testLoading"
         :route-test-result="routeTestResult"
+        :node-health="status?.nodeHealth"
         :preview-seed="routePreviewSeed"
         @save="saveConfig"
         @recommend-groups="runRecommendGroups"
         @copy="copy"
+        @clear-provider-cooldown="clearSingleCooldown"
         @preview-route="runRoutePreview"
         @test-route="runRouteTest"
       />

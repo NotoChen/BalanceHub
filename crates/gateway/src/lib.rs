@@ -6,6 +6,7 @@
 //! - 在首字节吐出前遇到 `429` / `5xx` / 连接异常时自动冷却并无缝切换备用节点。
 
 pub mod api;
+pub mod catalog;
 pub mod router;
 pub mod server;
 pub mod session;

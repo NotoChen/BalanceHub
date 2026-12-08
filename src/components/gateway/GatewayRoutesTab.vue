@@ -15,6 +15,7 @@ import {
 import type {
   GatewayBudgetAction,
   GatewayConfig,
+  GatewayNodeHealth,
   GatewayRoutePreview,
   GatewayRouteTestResult,
   GatewayRoutingGroup,
@@ -42,6 +43,7 @@ const props = defineProps<{
   routePreview: GatewayRoutePreview | null;
   testLoading: boolean;
   routeTestResult: GatewayRouteTestResult | null;
+  nodeHealth?: GatewayNodeHealth[];
   previewSeed?: {
     model: string;
     protocol: GatewayPreviewProtocol;
@@ -53,6 +55,7 @@ const emit = defineEmits<{
   save: [];
   recommendGroups: [];
   copy: [text: string, label: string];
+  clearProviderCooldown: [providerId: string];
   previewRoute: [model: string, protocol: GatewayPreviewProtocol];
   testRoute: [model: string, protocol: GatewayPreviewProtocol, groupId: string | null];
 }>();
@@ -78,6 +81,29 @@ watch(
 const enabledProviders = computed(() =>
   props.providers.filter((provider) => provider.runtime.enabled),
 );
+
+const nodeHealthByProvider = computed(() => {
+  const map = new Map<string, GatewayNodeHealth>();
+  for (const item of props.nodeHealth ?? []) {
+    map.set(item.providerId, item);
+  }
+  return map;
+});
+
+const availableModelSuggestions = computed<string[]>(() => {
+  const set = new Set<string>();
+  for (const alias of props.draft.modelAliases) {
+    const from = alias.from.trim();
+    if (from) set.add(from);
+  }
+  for (const provider of enabledProviders.value) {
+    for (const model of provider.capabilities.availableModels ?? []) {
+      const trimmed = model.trim();
+      if (trimmed) set.add(trimmed);
+    }
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+});
 
 function addRoutingGroup() {
   const index = props.draft.routingGroups.length + 1;
@@ -142,11 +168,45 @@ function removeMember(group: GatewayRoutingGroup, index: number) {
   group.members.splice(index, 1);
 }
 
-function sortGroupMembers(group: GatewayRoutingGroup, mode: "balance" | "latency") {
+function providerLatency(p?: Provider): number {
+  if (!p) return Number.POSITIVE_INFINITY;
+  const samples = Object.values(p.capabilities.performance?.models ?? {})
+    .map((m) => m.avgLatencyMs)
+    .filter((v): v is number => typeof v === "number" && v > 0);
+  if (samples.length > 0) {
+    return samples.reduce((sum, v) => sum + v, 0) / samples.length;
+  }
+  const latest = p.liveness.records?.[0]?.latencyMs;
+  return typeof latest === "number" && latest > 0 ? latest : Number.POSITIVE_INFINITY;
+}
+
+function sortGroupMembers(
+  group: GatewayRoutingGroup,
+  mode: "health" | "balance" | "latency",
+) {
   const byId = new Map(props.providers.map((p) => [p.identity.id, p]));
   group.members.sort((a, b) => {
     const pa = byId.get(a.providerId);
     const pb = byId.get(b.providerId);
+    if (mode === "health") {
+      const healthScore = (providerId: string, p?: Provider): number => {
+        let score = 0;
+        const live = nodeHealthByProvider.value.get(providerId);
+        if (live?.cooledRemainingSecs != null) score -= 5000;
+        if (p?.runtime.status === "ok") score += 1000;
+        else if (p?.runtime.status === "warning") score += 200;
+        else if (p?.runtime.status === "error") score -= 1000;
+        if (live?.recentSuccessRate != null) {
+          score += Math.round(live.recentSuccessRate * 500);
+        }
+        const lat = live?.avgTtftMs ?? providerLatency(p);
+        if (Number.isFinite(lat) && lat > 0) {
+          score -= Math.min(400, Math.round(lat / 10));
+        }
+        return score;
+      };
+      return healthScore(b.providerId, pb) - healthScore(a.providerId, pa);
+    }
     if (mode === "balance") {
       const score = (p?: Provider): number => {
         if (!p) return -2;
@@ -155,18 +215,7 @@ function sortGroupMembers(group: GatewayRoutingGroup, mode: "balance" | "latency
       };
       return score(pb) - score(pa);
     }
-    const latency = (p?: Provider): number => {
-      if (!p) return Number.POSITIVE_INFINITY;
-      const samples = Object.values(p.capabilities.performance?.models ?? {})
-        .map((m) => m.avgLatencyMs)
-        .filter((v): v is number => typeof v === "number" && v > 0);
-      if (samples.length > 0) {
-        return samples.reduce((sum, v) => sum + v, 0) / samples.length;
-      }
-      const latest = p.liveness.records?.[0]?.latencyMs;
-      return typeof latest === "number" && latest > 0 ? latest : Number.POSITIVE_INFINITY;
-    };
-    return latency(pa) - latency(pb);
+    return providerLatency(pa) - providerLatency(pb);
   });
 }
 
@@ -275,6 +324,9 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
           <div v-if="group.members.length > 1" class="gateway-members-toolbar">
             <span>候选节点顺序（{{ group.members.length }}）</span>
             <div class="gateway-inline-actions">
+              <a-button size="mini" type="text" @click="sortGroupMembers(group, 'health')">
+                按健康度排序
+              </a-button>
               <a-button size="mini" type="text" @click="sortGroupMembers(group, 'balance')">
                 按余额降序
               </a-button>
@@ -293,6 +345,15 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
             >
               {{ providerSummaryBadge(providers, member.providerId)?.text }}
             </span>
+            <button
+              v-if="nodeHealthByProvider.get(member.providerId)?.cooledRemainingSecs != null"
+              type="button"
+              class="gateway-member-cooled"
+              :title="`${nodeHealthByProvider.get(member.providerId)?.cooldownReason || '冷却中'}（点击立即解封）`"
+              @click="emit('clearProviderCooldown', member.providerId)"
+            >
+              冷却 {{ nodeHealthByProvider.get(member.providerId)?.cooledRemainingSecs }}s · 解封
+            </button>
             <a-select
               v-if="providerKeyOptions(member.providerId).length > 0"
               :model-value="member.apiKeyLocalId ?? ''"
@@ -450,11 +511,13 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
         </div>
       </div>
       <div class="gateway-preview-controls">
-        <a-input
+        <a-auto-complete
           v-model="previewModel"
+          :data="availableModelSuggestions"
           size="small"
-          placeholder="输入待测模型名，如 claude-sonnet-4-5"
-          @press-enter="emit('previewRoute', previewModel, previewProtocol)"
+          allow-clear
+          placeholder="输入或选择待测模型名，如 claude-sonnet-4-5"
+          @keydown.enter="emit('previewRoute', previewModel, previewProtocol)"
         />
         <a-select v-model="previewProtocol" size="small" style="max-width: 175px">
           <a-option value="anthropicMessages">Anthropic 入口</a-option>
@@ -824,6 +887,24 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.gateway-member-cooled {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.gateway-member-cooled:hover {
+  background: rgba(245, 158, 11, 0.24);
 }
 
 .gateway-member-balance.is-ok {
