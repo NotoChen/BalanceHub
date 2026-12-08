@@ -25,6 +25,8 @@ import {
   type AppWorkspaceView,
 } from "../stores/agent-workspace";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
+import { useGatewayStore } from "../stores/gateway";
+import { useSettingsStore } from "../stores/settings";
 import { availableCliKinds } from "../utils/cli-environment";
 import {
   providerCardStatusTone,
@@ -44,6 +46,9 @@ export type CommandPaletteAction =
   | { type: "openAnnouncements" }
   | { type: "openActionInbox" }
   | { type: "openGateway" }
+  | { type: "toggleGateway" }
+  | { type: "clearGatewayCooldowns" }
+  | { type: "setGatewayDefaultGroup"; groupId: string }
   | { type: "openShortcuts" }
   | { type: "launchGatewayCli"; kind: AgentCliKind }
   | { type: "checkForUpdate" }
@@ -75,6 +80,8 @@ const emit = defineEmits<{
 }>();
 
 const cliStore = useCliRuntimeStore();
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
 const inputRef = ref<HTMLInputElement | null>(null);
 const listRef = ref<HTMLElement | null>(null);
 const query = ref("");
@@ -135,10 +142,56 @@ const allEntries = computed<PaletteEntry[]>(() => {
       group: "快捷动作",
       label: "打开本地智能路由网关",
       subtitle: "多协议路由组、粘性会话、统计报表与实时请求流",
+      badge: gatewayStore.status?.running ? `:${gatewayStore.status.port}` : undefined,
+      badgeTone: gatewayStore.status?.running ? "ok" : undefined,
       keywords: "gateway proxy router magpie 网关 路由 故障转移 代理",
       icon: "action",
       action: { type: "openGateway" },
     },
+    {
+      id: "action:gateway-toggle",
+      group: "快捷动作",
+      label: gatewayStore.status?.running ? "停止本地智能路由网关" : "一键启动本地智能路由网关",
+      subtitle: gatewayStore.status?.running
+        ? `当前监听 ${gatewayStore.status.baseUrl}`
+        : `将启动本地多协议代理 (${settingsStore.settings.gateway?.bindHost || "127.0.0.1"}:${settingsStore.settings.gateway?.port || 18765})`,
+      badge: gatewayStore.status?.running ? "运行中" : "已停止",
+      badgeTone: gatewayStore.status?.running ? "ok" : "muted",
+      keywords: "gateway start stop toggle 网关 启动 停止 开关",
+      icon: "action",
+      action: { type: "toggleGateway" },
+    },
+    ...((gatewayStore.status?.activeCooldowns?.length ?? 0) > 0
+      ? [
+          {
+            id: "action:gateway-clear-cooldowns",
+            group: "快捷动作",
+            label: "解除全部本地网关节点冷却",
+            subtitle: `立即恢复 ${gatewayStore.status?.activeCooldowns?.length ?? 0} 个处于冷却状态的节点`,
+            badge: `${gatewayStore.status?.activeCooldowns?.length ?? 0} 冷却`,
+            badgeTone: "warn" as const,
+            keywords: "gateway cooldown unblock clear 网关 冷却 解封 恢复",
+            icon: "refresh" as const,
+            action: { type: "clearGatewayCooldowns" as const },
+          },
+        ]
+      : []),
+    ...(settingsStore.settings.gateway?.routingGroups ?? [])
+      .filter((g) => g.enabled)
+      .map((group) => {
+        const isDefault = settingsStore.settings.gateway?.defaultGroupId === group.id;
+        return {
+          id: `gateway-group:${group.id}`,
+          group: "网关路由组",
+          label: `切换默认路由组：${group.name || group.id}`,
+          subtitle: `规则 ${group.modelPatterns.join(", ") || "*"} · ${group.members.filter((m) => m.enabled).length} 个成员 · /g/${group.id}`,
+          badge: isDefault ? "当前默认" : undefined,
+          badgeTone: isDefault ? ("ok" as const) : undefined,
+          keywords: `gateway group profile 路由组 切换默认 ${group.name} ${group.id} ${group.modelPatterns.join(" ")}`,
+          icon: "nav" as const,
+          action: { type: "setGatewayDefaultGroup" as const, groupId: group.id },
+        };
+      }),
     ...(props.agentAvailable
       ? [
           {

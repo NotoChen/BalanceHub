@@ -150,6 +150,60 @@ fn provider_health_score(provider: &Provider, model: &str) -> i64 {
     score
 }
 
+fn provider_soonest_expiring_window_secs(provider: &Provider, now_secs: i64) -> Option<i64> {
+    let mut soonest: Option<i64> = None;
+    for w in &provider.quota.windows {
+        let Some(reset_at) = w.resets_at else {
+            continue;
+        };
+        if reset_at <= now_secs {
+            continue;
+        }
+        if let Some(pct) = w.percent() {
+            if pct >= 99.5 {
+                continue;
+            }
+        }
+        let rem = reset_at - now_secs;
+        soonest = Some(soonest.map_or(rem, |prev| prev.min(rem)));
+    }
+    if let Some(sub) = provider.capabilities.subscription.as_ref() {
+        for w in &sub.windows {
+            let Some(reset_at) = w.reset_at else {
+                continue;
+            };
+            if reset_at <= now_secs {
+                continue;
+            }
+            if let Some(pct) = w.pressure() {
+                if pct >= 99.5 {
+                    continue;
+                }
+            }
+            let rem = reset_at - now_secs;
+            soonest = Some(soonest.map_or(rem, |prev| prev.min(rem)));
+        }
+    }
+    soonest
+}
+
+fn drain_priority_rank(provider: &Provider, now_secs: i64) -> (u8, f64) {
+    // 借鉴 Magpie Pace-Drain（Use Before Expiry）：
+    // 0) 有临期重置且仍有余量的订阅/OAuth 窗口：按距重置剩余秒数升序，先烧快过期的窗口额度避免浪费；
+    // 1) 已知有限正余额钱包：按余额升序，先清零星小额站；
+    // 2) 未知余额；3) 无限额主力池留作兜底。
+    if let Some(rem_secs) = provider_soonest_expiring_window_secs(provider, now_secs) {
+        return (0, rem_secs as f64);
+    }
+    if provider.quota.unlimited {
+        (3, f64::INFINITY)
+    } else if provider.quota.known && provider.quota.available > 0.0 {
+        (1, provider.quota.available)
+    } else {
+        (2, f64::INFINITY)
+    }
+}
+
 fn provider_model_price_rank(provider: &Provider, model: &str) -> f64 {
     if let Some(price) = provider.capabilities.pricing.model(model) {
         let input = price.input.unwrap_or(0.0);
@@ -410,19 +464,10 @@ pub fn select_candidates(
             }
         }
         GatewayRoutingStrategy::Drain => {
-            // 余额消耗优先（借鉴 Magpie Drain）：已知正余额按升序排列，先清零星/临期余额，无限额与未知余额留作兜底。
+            let now_secs = (balancehub_core::util::unix_millis() / 1000) as i64;
             active.sort_by(|left, right| {
-                let rank = |p: &Provider| -> (u8, f64) {
-                    if p.quota.unlimited {
-                        (2, f64::INFINITY)
-                    } else if p.quota.known && p.quota.available > 0.0 {
-                        (0, p.quota.available)
-                    } else {
-                        (1, f64::INFINITY)
-                    }
-                };
-                let (lt, lb) = rank(&left.provider);
-                let (rt, rb) = rank(&right.provider);
+                let (lt, lb) = drain_priority_rank(&left.provider, now_secs);
+                let (rt, rb) = drain_priority_rank(&right.provider, now_secs);
                 lt.cmp(&rt).then_with(|| lb.total_cmp(&rb)).then_with(|| {
                     let ls = provider_health_score(&left.provider, &left.target_model);
                     let rs = provider_health_score(&right.provider, &right.target_model);
@@ -590,5 +635,64 @@ mod tests {
         assert!(matches_model_pattern("claude-*-4-*", "claude-sonnet-4-5"));
         assert!(!matches_model_pattern("claude-*-4-*", "claude-3-5-sonnet"));
         assert!(matches_model_pattern("gpt-5", "GPT-5"));
+    }
+
+    #[test]
+    fn drain_strategy_prioritizes_soonest_expiring_quota_window_before_wallet_balance() {
+        let now = 1_800_000_000i64;
+
+        let mut soon_window = Provider::local_gateway_virtual(&GatewayConfig::default());
+        soon_window.quota.unlimited = false;
+        soon_window.quota.known = true;
+        soon_window
+            .quota
+            .windows
+            .push(balancehub_core::models::ProviderQuotaWindow {
+                label: "5小时窗口".to_string(),
+                used: 30.0,
+                limit: 100.0,
+                resets_at: Some(now + 1800),
+                history: Vec::new(),
+            });
+
+        let mut later_window = Provider::local_gateway_virtual(&GatewayConfig::default());
+        later_window.quota.unlimited = false;
+        later_window.quota.known = true;
+        later_window.capabilities.subscription =
+            Some(balancehub_core::models::AccountSubscription {
+                plan: "Pro".to_string(),
+                windows: vec![balancehub_core::models::AccountQuotaWindow {
+                    id: "weekly".to_string(),
+                    label: "周额度".to_string(),
+                    used_percent: Some(40.0),
+                    reset_at: Some(now + 86_400),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+
+        let mut small_wallet = Provider::local_gateway_virtual(&GatewayConfig::default());
+        small_wallet.quota.unlimited = false;
+        small_wallet.quota.known = true;
+        small_wallet.quota.available = 1.5;
+
+        let mut unlimited_pool = Provider::local_gateway_virtual(&GatewayConfig::default());
+        unlimited_pool.quota.known = true;
+        unlimited_pool.quota.unlimited = true;
+
+        let r_soon = drain_priority_rank(&soon_window, now);
+        let r_later = drain_priority_rank(&later_window, now);
+        let r_wallet = drain_priority_rank(&small_wallet, now);
+        let r_unlimited = drain_priority_rank(&unlimited_pool, now);
+
+        assert!(r_soon < r_later, "soonest reset window should drain first");
+        assert!(
+            r_later < r_wallet,
+            "expiring windows should drain before non-expiring wallet"
+        );
+        assert!(
+            r_wallet < r_unlimited,
+            "finite wallet should drain before unlimited fallback"
+        );
     }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ChevronDown, ChevronRight, Compass, Copy, Download, Filter, RefreshCw, Trash2 } from "@lucide/vue";
+import { ChevronDown, ChevronRight, Compass, Copy, Download, Filter, Pause, Play, RefreshCw, Trash2 } from "@lucide/vue";
 import type { GatewayRequestRecord } from "../../stores/provider-types";
 import {
   downloadGatewayCsv,
@@ -25,7 +25,27 @@ const emit = defineEmits<{
 
 const searchText = ref("");
 const filterMode = ref<"all" | "ok" | "failover" | "error" | "sticky" | "translated">("all");
+const sortMode = ref<"newest" | "slowest" | "costliest">("newest");
+const paused = ref(false);
+const frozenLogs = ref<GatewayRequestRecord[]>([]);
 const expandedId = ref<string | null>(null);
+
+const activeLogs = computed(() => (paused.value ? frozenLogs.value : props.logs));
+const pendingWhilePaused = computed(() => {
+  if (!paused.value) return 0;
+  const frozenIds = new Set(frozenLogs.value.map((item) => item.id));
+  return props.logs.filter((item) => !frozenIds.has(item.id)).length;
+});
+
+function togglePause() {
+  if (paused.value) {
+    paused.value = false;
+    frozenLogs.value = [];
+  } else {
+    frozenLogs.value = props.logs.slice();
+    paused.value = true;
+  }
+}
 
 watch(
   () => props.initialSearch,
@@ -121,7 +141,7 @@ function exportLogsCsv() {
 
 const filteredLogs = computed(() => {
   const q = searchText.value.trim().toLowerCase();
-  return props.logs.filter((rec) => {
+  const matched = activeLogs.value.filter((rec) => {
     const isOk = rec.statusCode >= 200 && rec.statusCode < 300 && !rec.error;
     if (filterMode.value === "ok" && !isOk) return false;
     if (filterMode.value === "failover" && rec.failoverCount === 0) return false;
@@ -137,6 +157,13 @@ const filteredLogs = computed(() => {
       (rec.error ?? "").toLowerCase().includes(q)
     );
   });
+  if (sortMode.value === "slowest") {
+    return [...matched].sort((a, b) => b.durationMs - a.durationMs);
+  }
+  if (sortMode.value === "costliest") {
+    return [...matched].sort((a, b) => (b.estimatedCostUsd ?? 0) - (a.estimatedCostUsd ?? 0));
+  }
+  return matched;
 });
 
 const filterOptions: { key: typeof filterMode.value; label: string }[] = [
@@ -158,6 +185,18 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
         allow-clear
         placeholder="按模型、中转站、路由组或错误信息筛选…"
       />
+      <a-button
+        size="mini"
+        :type="paused ? 'primary' : 'text'"
+        :title="paused ? '恢复实时请求流更新' : '暂停列表滚动以便排查当前记录'"
+        @click="togglePause"
+      >
+        <template #icon>
+          <Play v-if="paused" :size="12" />
+          <Pause v-else :size="12" />
+        </template>
+        {{ paused ? (pendingWhilePaused > 0 ? `恢复 (+${pendingWhilePaused})` : "恢复实时") : "暂停" }}
+      </a-button>
       <a-button size="mini" type="text" :disabled="filteredLogs.length === 0" @click="exportLogsCsv">
         <template #icon><Download :size="12" /></template>
         导出
@@ -189,7 +228,14 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
       >
         {{ opt.label }}
       </button>
-      <span class="gateway-filter-count">显示 {{ filteredLogs.length }} / {{ logs.length }} 条</span>
+      <span class="gateway-filter-count">
+        <a-select v-model="sortMode" size="mini" style="width: 88px; margin-right: 6px;">
+          <a-option value="newest">最新优先</a-option>
+          <a-option value="slowest">耗时最慢</a-option>
+          <a-option value="costliest">费用最高</a-option>
+        </a-select>
+        显示 {{ filteredLogs.length }} / {{ activeLogs.length }} 条
+      </span>
     </div>
 
     <div v-if="filteredLogs.length === 0" class="gateway-empty-logs">

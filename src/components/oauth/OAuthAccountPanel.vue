@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from "vue";
-import { KeyRound, RefreshCw, Download, FileCode2 } from "@lucide/vue";
+import { KeyRound, Radio, RefreshCw, Download, FileCode2 } from "@lucide/vue";
 import { Message } from "@arco-design/web-vue";
 import AgentCliIcon from "../AgentCliIcon.vue";
 import {
@@ -12,6 +12,9 @@ import type { Provider } from "../../stores/provider-types";
 import type { OAuthAccountDetails } from "../../stores/oauth-types";
 import { quotaLevel } from "../../utils/quota-level";
 import { useProviderStore } from "../../stores/providers";
+import { useGatewayStore } from "../../stores/gateway";
+import { useOAuthAccountStore } from "../../stores/oauth-accounts";
+import { providerDisplayLabel } from "../../utils/provider-display";
 import {
   accountTimestamp,
   firstQuotaExhaustion,
@@ -35,6 +38,25 @@ import OAuthCredentialEditor from "./OAuthCredentialEditor.vue";
 const props = defineProps<{ provider: Provider }>();
 const emit = defineEmits<{ authorize: []; models: [] }>();
 const store = useProviderStore();
+const gatewayStore = useGatewayStore();
+const oauthWorkspaceStore = useOAuthAccountStore();
+const gatewayGroups = computed(() => gatewayStore.providerGroupNames(props.provider.identity.id));
+const gatewayCooldown = computed(() => gatewayStore.providerCooldown(props.provider.identity.id));
+
+async function handleOAuthGatewayAction() {
+  if (gatewayGroups.value.length > 0) {
+    oauthWorkspaceStore.close();
+    gatewayStore.openDrawer("routing");
+    return;
+  }
+  await gatewayStore.addProviderToDefaultGroup(props.provider);
+}
+
+function openOAuthGatewayLogs() {
+  const query = providerDisplayLabel(props.provider);
+  oauthWorkspaceStore.close();
+  gatewayStore.openNodeLogs(query);
+}
 const details = ref<OAuthAccountDetails | null>(null);
 const loading = ref(false);
 const busy = ref(false);
@@ -238,7 +260,18 @@ async function saveMetadata() {
         </button>
       </div>
       <div class="oauth-account-toolbar-actions">
-        <a-button size="small" @click="credentialEditor = true"
+        <a-button
+          v-if="provider.runtime.enabled"
+          size="small"
+          @click="void handleOAuthGatewayAction()"
+          ><template #icon><Radio :size="13" /></template
+          >{{ gatewayGroups.length > 0 ? "管理网关" : "加入网关" }}</a-button
+        ><a-button
+          v-if="gatewayGroups.length > 0 || gatewayCooldown"
+          size="small"
+          @click="openOAuthGatewayLogs"
+          >网关日志</a-button
+        ><a-button size="small" @click="credentialEditor = true"
           ><template #icon><FileCode2 :size="13" /></template>授权原文</a-button
         ><a-button
           size="small"
@@ -279,6 +312,15 @@ async function saveMetadata() {
           ><template #icon><KeyRound :size="13" /></template>重新授权</a-button
         >
       </div>
+      <a-alert v-if="gatewayCooldown" type="warning">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+          <span>本地网关限流冷却中（剩余 {{ gatewayCooldown.remainingSecs }}s · {{ gatewayCooldown.reason }}）</span>
+          <span style="display: inline-flex; gap: 4px;">
+            <a-button size="mini" type="text" @click="openOAuthGatewayLogs">看日志</a-button>
+            <a-button size="mini" type="text" @click="void gatewayStore.clearProviderCooldown(provider.identity.id)">立即解封</a-button>
+          </span>
+        </div>
+      </a-alert>
       <a-alert v-if="subscription?.error" type="warning"
         >{{ subscription.error
         }}<template v-if="subscription.updatedAt">

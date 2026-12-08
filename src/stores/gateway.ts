@@ -13,6 +13,8 @@ import {
   getGatewayStatus,
   isGatewayAvailable,
   saveGatewayConfig,
+  startGateway,
+  stopGateway,
 } from "../api/gateway";
 import {
   cloneGatewayConfig,
@@ -296,6 +298,37 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
   }
 
+  async function toggleGatewayRunning(): Promise<void> {
+    if (!isGatewayAvailable()) return;
+    const settingsStore = useSettingsStore();
+    try {
+      const next = status.value?.running ? await stopGateway() : await startGateway();
+      status.value = next;
+      if (settingsStore.settings.gateway) {
+        settingsStore.settings.gateway.enabled = next.running;
+      }
+      Message.success(next.running ? `本地网关已启动 (${next.baseUrl})` : "本地网关已停止");
+    } catch (err) {
+      Message.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function setDefaultRoutingGroup(groupId: string): Promise<void> {
+    const settingsStore = useSettingsStore();
+    const config = cloneGatewayConfig(settingsStore.settings.gateway);
+    const target = config.routingGroups.find((g) => g.id === groupId);
+    if (!target) return;
+    config.defaultGroupId = target.id;
+    try {
+      const next = await saveGatewayConfig(config);
+      settingsStore.settings.gateway = config;
+      status.value = next;
+      Message.success(`已将默认路由组切换为「${target.name || target.id}」`);
+    } catch (err) {
+      Message.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function clearAllCooldowns(): Promise<void> {
     try {
       const next = await clearGatewayCooldowns();
@@ -335,6 +368,8 @@ export const useGatewayStore = defineStore("gateway", () => {
     addProviderToDefaultGroup,
     addProvidersToDefaultGroup,
     upsertRoutingGroupFromRecommendations,
+    toggleGatewayRunning,
+    setDefaultRoutingGroup,
     clearAllCooldowns,
     clearProviderCooldown,
   };

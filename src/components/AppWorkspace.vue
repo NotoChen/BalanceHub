@@ -213,6 +213,15 @@ function executeCommandPaletteAction(action: import("./AppCommandPalette.vue").C
     case "openGateway":
       gatewayVisible.value = true;
       break;
+    case "toggleGateway":
+      void gatewayStore.toggleGatewayRunning();
+      break;
+    case "clearGatewayCooldowns":
+      void gatewayStore.clearAllCooldowns();
+      break;
+    case "setGatewayDefaultGroup":
+      void gatewayStore.setDefaultRoutingGroup(action.groupId);
+      break;
     case "openShortcuts":
       shortcutsVisible.value = true;
       break;
