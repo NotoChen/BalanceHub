@@ -47,16 +47,19 @@ const emit = defineEmits<{
   save: [];
   recommendGroups: [];
   copy: [text: string, label: string];
-  previewRoute: [model: string, protocol: "anthropicMessages" | "openaiChat" | "openaiResponses"];
+  previewRoute: [
+    model: string,
+    protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
+  ];
   testRoute: [
     model: string,
-    protocol: "anthropicMessages" | "openaiChat" | "openaiResponses",
+    protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
     groupId: string | null,
   ];
 }>();
 
 const previewModel = ref("claude-sonnet-4-5");
-const previewProtocol = ref<"anthropicMessages" | "openaiChat" | "openaiResponses">("anthropicMessages");
+const previewProtocol = ref<"anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate">("anthropicMessages");
 const previewGroupId = ref("");
 
 const enabledProviders = computed(() =>
@@ -381,6 +384,7 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
           <a-option value="anthropicMessages">Anthropic 入口</a-option>
           <a-option value="openaiChat">OpenAI Chat 入口</a-option>
           <a-option value="openaiResponses">OpenAI Responses</a-option>
+          <a-option value="geminiGenerate">Gemini 原生入口</a-option>
         </a-select>
         <a-select
           v-if="draft.routingGroups.length > 0"

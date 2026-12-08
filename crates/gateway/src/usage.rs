@@ -36,6 +36,34 @@ pub fn extract_usage_from_value(protocol: GatewayProtocol, value: &Value) -> Ext
         }
         GatewayProtocol::OpenAiResponses => extract_openai_responses_usage(value),
         GatewayProtocol::AnthropicMessages => extract_anthropic_usage(value),
+        GatewayProtocol::GeminiGenerate => extract_gemini_usage(value),
+    }
+}
+
+fn extract_gemini_usage(value: &Value) -> ExtractedUsage {
+    let Some(meta) = value
+        .get("usageMetadata")
+        .or_else(|| value.get("usage_metadata"))
+        .and_then(Value::as_object)
+    else {
+        return ExtractedUsage::default();
+    };
+    let input_tokens = meta
+        .get("promptTokenCount")
+        .or_else(|| meta.get("prompt_token_count"))
+        .and_then(Value::as_u64);
+    let output_tokens = meta
+        .get("candidatesTokenCount")
+        .or_else(|| meta.get("candidates_token_count"))
+        .and_then(Value::as_u64);
+    let cached_tokens = meta
+        .get("cachedContentTokenCount")
+        .or_else(|| meta.get("cached_content_token_count"))
+        .and_then(Value::as_u64);
+    ExtractedUsage {
+        input_tokens,
+        output_tokens,
+        cached_tokens,
     }
 }
 

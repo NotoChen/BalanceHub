@@ -12,6 +12,7 @@ pub enum GatewayProtocol {
     OpenAiResponses,
     OpenAiEmbeddings,
     AnthropicMessages,
+    GeminiGenerate,
 }
 
 impl GatewayProtocol {
@@ -21,6 +22,7 @@ impl GatewayProtocol {
             Self::OpenAiResponses => "openaiResponses",
             Self::OpenAiEmbeddings => "openaiEmbeddings",
             Self::AnthropicMessages => "anthropicMessages",
+            Self::GeminiGenerate => "geminiGenerate",
         }
     }
 
@@ -30,6 +32,7 @@ impl GatewayProtocol {
             Self::OpenAiResponses => "/v1/responses",
             Self::OpenAiEmbeddings => "/v1/embeddings",
             Self::AnthropicMessages => "/v1/messages",
+            Self::GeminiGenerate => "/v1beta/models",
         }
     }
 }
@@ -80,6 +83,21 @@ pub fn resolve_upstream_url(base_url: &str, protocol: GatewayProtocol) -> String
     }
 }
 
+/// 拼接 Gemini 原生推理端点 URL（`/v1beta/models/{model}:generateContent` 或 `:streamGenerateContent?alt=sse`）。
+pub fn resolve_gemini_upstream_url(base_url: &str, target_model: &str, is_stream: bool) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let root = trimmed
+        .strip_suffix("/v1beta")
+        .or_else(|| trimmed.strip_suffix("/v1"))
+        .unwrap_or(trimmed);
+    let model = target_model.trim().trim_start_matches("models/");
+    if is_stream {
+        format!("{root}/v1beta/models/{model}:streamGenerateContent?alt=sse")
+    } else {
+        format!("{root}/v1beta/models/{model}:generateContent")
+    }
+}
+
 pub fn build_upstream_client(
     settings: &AppSettings,
     provider: &Provider,
@@ -127,6 +145,14 @@ pub fn build_upstream_headers(
         GatewayProtocol::OpenAiChat
         | GatewayProtocol::OpenAiResponses
         | GatewayProtocol::OpenAiEmbeddings => {
+            if let Ok(value) = HeaderValue::from_str(&format!("Bearer {api_key}")) {
+                headers.insert(AUTHORIZATION, value);
+            }
+        }
+        GatewayProtocol::GeminiGenerate => {
+            if let Ok(value) = HeaderValue::from_str(api_key) {
+                headers.insert(HeaderName::from_static("x-goog-api-key"), value);
+            }
             if let Ok(value) = HeaderValue::from_str(&format!("Bearer {api_key}")) {
                 headers.insert(AUTHORIZATION, value);
             }

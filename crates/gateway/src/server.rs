@@ -1,6 +1,6 @@
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -15,7 +15,7 @@ use balancehub_core::{
 use futures_util::stream;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::{atomic::AtomicU64, Arc},
     time::Instant,
 };
@@ -23,12 +23,17 @@ use std::{
 use crate::{
     router::{matches_model_pattern, resolve_model_alias, select_candidates},
     telemetry::{
-        ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore, TelemetryStore,
+        CacheTtlTracker, ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore,
+        TelemetryStore,
     },
     translate::{
         translate_anthropic_to_openai_request, translate_anthropic_to_openai_response,
         translate_openai_to_anthropic_request, translate_openai_to_anthropic_response,
         AnthropicToOpenAiSseTranslator, OpenAiToAnthropicSseTranslator,
+    },
+    translate_gemini::{
+        translate_gemini_to_openai_request, translate_openai_to_gemini_response,
+        OpenAiToGeminiSseTranslator,
     },
     translate_responses::{
         translate_chat_to_responses_response, translate_responses_to_chat_request,
@@ -36,8 +41,8 @@ use crate::{
     },
     upstream::{
         build_upstream_client, build_upstream_headers, classify_upstream_failure,
-        detect_fake_200_stream_error, prepare_passthrough_body, resolve_upstream_api_key,
-        resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
+        detect_fake_200_stream_error, prepare_passthrough_body, resolve_gemini_upstream_url,
+        resolve_upstream_api_key, resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
     },
     usage::{estimate_cost_usd, extract_usage_from_value, SseUsageTracker},
 };
@@ -48,6 +53,7 @@ enum TranslationDirection {
     AnthropicToOpenAi,
     OpenAiToAnthropic,
     ResponsesToOpenAiChat,
+    GeminiToOpenAiChat,
 }
 
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -59,6 +65,7 @@ pub struct GatewayAppState {
     pub sticky_sessions: Arc<StickySessionStore>,
     pub concurrency: Arc<ConcurrencyTracker>,
     pub rpm: Arc<RpmTracker>,
+    pub cache_ttl: Arc<CacheTtlTracker>,
     pub telemetry: Arc<TelemetryStore>,
     pub rr_counter: Arc<AtomicU64>,
 }
@@ -75,6 +82,12 @@ pub fn build_router(state: GatewayAppState) -> Router {
         .route(
             "/v1/messages/count_tokens",
             post(handle_anthropic_count_tokens),
+        )
+        // Gemini 原生协议入口（兼容 Gemini CLI 与 Google GenAI SDK）
+        .route("/v1beta/models", get(list_gemini_models))
+        .route(
+            "/v1beta/models/{model_action}",
+            post(handle_gemini_generate),
         )
         // 分组专属虚拟入口：允许不同项目或 CLI 直接锁定某个路由组，无需改写模型名。
         .route("/g/{group_id}/v1/models", get(list_group_models))
@@ -99,13 +112,18 @@ pub fn build_router(state: GatewayAppState) -> Router {
             "/g/{group_id}/v1/messages/count_tokens",
             post(handle_group_anthropic_count_tokens),
         )
+        .route("/g/{group_id}/v1beta/models", get(list_group_gemini_models))
+        .route(
+            "/g/{group_id}/v1beta/models/{model_action}",
+            post(handle_group_gemini_generate),
+        )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(cors_middleware))
         .with_state(state)
 }
 
 const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
-const CORS_ALLOW_HEADERS: &str = "authorization, x-api-key, content-type, anthropic-version, anthropic-beta, x-session-id, openai-beta, x-stainless-os, x-stainless-lang, x-stainless-runtime, x-stainless-runtime-version, x-stainless-package-version, x-stainless-arch, x-stainless-retry-count, x-stainless-timeout";
+const CORS_ALLOW_HEADERS: &str = "authorization, x-api-key, x-goog-api-key, content-type, anthropic-version, anthropic-beta, x-session-id, openai-beta, x-stainless-os, x-stainless-lang, x-stainless-runtime, x-stainless-runtime-version, x-stainless-package-version, x-stainless-arch, x-stainless-retry-count, x-stainless-timeout";
 const CORS_EXPOSE_HEADERS: &str = "x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-failovers, x-balancehub-budget-warning";
 
 async fn cors_middleware(req: Request, next: Next) -> Response {
@@ -156,6 +174,14 @@ async fn health() -> impl IntoResponse {
 }
 
 fn is_local_auth_valid(headers: &HeaderMap, expected_key: &str) -> bool {
+    is_local_auth_valid_with_query(headers, None, expected_key)
+}
+
+fn is_local_auth_valid_with_query(
+    headers: &HeaderMap,
+    query_key: Option<&str>,
+    expected_key: &str,
+) -> bool {
     let expected = expected_key.trim();
     if expected.is_empty() {
         return true;
@@ -172,8 +198,16 @@ fn is_local_auth_valid(headers: &HeaderMap, expected_key: &str) -> bool {
         .get("x-api-key")
         .and_then(|v| v.to_str().ok())
         .map(str::trim);
+    let x_goog_api_key = headers
+        .get("x-goog-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    let q_key = query_key.map(str::trim).filter(|v| !v.is_empty());
 
-    bearer == Some(expected) || x_api_key == Some(expected)
+    bearer == Some(expected)
+        || x_api_key == Some(expected)
+        || x_goog_api_key == Some(expected)
+        || q_key == Some(expected)
 }
 
 fn unauthorized_response() -> Response {
@@ -475,6 +509,127 @@ async fn handle_group_anthropic_count_tokens(
     body: Bytes,
 ) -> Response {
     forward_anthropic_count_tokens(state, incoming_headers, body, Some(group_id)).await
+}
+
+async fn list_gemini_models_impl(
+    state: GatewayAppState,
+    headers: HeaderMap,
+    query: HashMap<String, String>,
+    forced_group_id: Option<String>,
+) -> Response {
+    let data = state
+        .core
+        .data
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !is_local_auth_valid_with_query(
+        &headers,
+        query.get("key").map(String::as_str),
+        &data.settings.gateway.api_key,
+    ) {
+        return unauthorized_response();
+    }
+    let models = collect_available_models(&data, forced_group_id.as_deref());
+    let payload: Vec<Value> = models
+        .into_iter()
+        .map(|id| {
+            json!({
+                "name": format!("models/{id}"),
+                "displayName": id,
+                "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+            })
+        })
+        .collect();
+    Json(json!({ "models": payload })).into_response()
+}
+
+async fn list_gemini_models(
+    State(state): State<GatewayAppState>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    list_gemini_models_impl(state, headers, query, None).await
+}
+
+async fn list_group_gemini_models(
+    State(state): State<GatewayAppState>,
+    Path(group_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    list_gemini_models_impl(state, headers, query, Some(group_id)).await
+}
+
+fn parse_gemini_model_action(model_action: &str) -> Option<(String, bool)> {
+    let trimmed = model_action.trim().trim_start_matches("models/");
+    if let Some(model) = trimmed.strip_suffix(":streamGenerateContent") {
+        let m = model.trim();
+        return (!m.is_empty()).then(|| (m.to_string(), true));
+    }
+    if let Some(model) = trimmed.strip_suffix(":generateContent") {
+        let m = model.trim();
+        return (!m.is_empty()).then(|| (m.to_string(), false));
+    }
+    None
+}
+
+async fn handle_gemini_generate(
+    State(state): State<GatewayAppState>,
+    Path(model_action): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some((model, is_stream)) = parse_gemini_model_action(&model_action) else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "不支持的 Gemini 端点动作（仅支持 :generateContent 与 :streamGenerateContent）",
+        );
+    };
+    let stream_flag = is_stream || query.get("alt").map(String::as_str) == Some("sse");
+    forward_inference_with_overrides(
+        state,
+        headers,
+        body,
+        GatewayProtocol::GeminiGenerate,
+        None,
+        InferenceOverrides {
+            model: Some(model),
+            stream: Some(stream_flag),
+            query_api_key: query.get("key").cloned(),
+        },
+    )
+    .await
+}
+
+async fn handle_group_gemini_generate(
+    State(state): State<GatewayAppState>,
+    Path((group_id, model_action)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some((model, is_stream)) = parse_gemini_model_action(&model_action) else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "不支持的 Gemini 端点动作（仅支持 :generateContent 与 :streamGenerateContent）",
+        );
+    };
+    let stream_flag = is_stream || query.get("alt").map(String::as_str) == Some("sse");
+    forward_inference_with_overrides(
+        state,
+        headers,
+        body,
+        GatewayProtocol::GeminiGenerate,
+        Some(group_id),
+        InferenceOverrides {
+            model: Some(model),
+            stream: Some(stream_flag),
+            query_api_key: query.get("key").cloned(),
+        },
+    )
+    .await
 }
 
 async fn forward_anthropic_count_tokens(
@@ -867,12 +1022,38 @@ fn apply_upstream_cooldown(
     }
 }
 
+#[derive(Default)]
+struct InferenceOverrides {
+    model: Option<String>,
+    stream: Option<bool>,
+    query_api_key: Option<String>,
+}
+
 async fn forward_inference(
     state: GatewayAppState,
     incoming_headers: HeaderMap,
     body: Bytes,
     protocol: GatewayProtocol,
     forced_group_id: Option<String>,
+) -> Response {
+    forward_inference_with_overrides(
+        state,
+        incoming_headers,
+        body,
+        protocol,
+        forced_group_id,
+        InferenceOverrides::default(),
+    )
+    .await
+}
+
+async fn forward_inference_with_overrides(
+    state: GatewayAppState,
+    incoming_headers: HeaderMap,
+    body: Bytes,
+    protocol: GatewayProtocol,
+    forced_group_id: Option<String>,
+    overrides: InferenceOverrides,
 ) -> Response {
     let started = Instant::now();
     let timestamp_ms = unix_millis() as i64;
@@ -887,23 +1068,34 @@ async fn forward_inference(
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    if !is_local_auth_valid(&incoming_headers, &data.settings.gateway.api_key) {
+    if !is_local_auth_valid_with_query(
+        &incoming_headers,
+        overrides.query_api_key.as_deref(),
+        &data.settings.gateway.api_key,
+    ) {
         return unauthorized_response();
     }
 
     let parsed_body = serde_json::from_slice::<Value>(&body).ok();
-    let requested_model = parsed_body
-        .as_ref()
-        .and_then(|v| v.get("model"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let is_stream = parsed_body
-        .as_ref()
-        .and_then(|v| v.get("stream"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let requested_model = overrides
+        .model
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| {
+            parsed_body
+                .as_ref()
+                .and_then(|v| v.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        });
+    let is_stream = overrides.stream.unwrap_or_else(|| {
+        parsed_body
+            .as_ref()
+            .and_then(|v| v.get("stream"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
 
     // 24 小时滚动日预算护栏：超限时发送节流通知；若策略为 Block 则直接返回 HTTP 429 熔断保护。
     let mut budget_warning = false;
@@ -1109,17 +1301,29 @@ async fn forward_inference(
             (GatewayProtocol::OpenAiResponses, GatewayUpstreamProtocol::OpenAiChat) => {
                 TranslationDirection::ResponsesToOpenAiChat
             }
+            (GatewayProtocol::GeminiGenerate, GatewayUpstreamProtocol::OpenAiChat) => {
+                TranslationDirection::GeminiToOpenAiChat
+            }
             _ => TranslationDirection::None,
         };
         let mut is_translated = translation != TranslationDirection::None;
         let mut effective_protocol = match translation {
             TranslationDirection::AnthropicToOpenAi
-            | TranslationDirection::ResponsesToOpenAiChat => GatewayProtocol::OpenAiChat,
+            | TranslationDirection::ResponsesToOpenAiChat
+            | TranslationDirection::GeminiToOpenAiChat => GatewayProtocol::OpenAiChat,
             TranslationDirection::OpenAiToAnthropic => GatewayProtocol::AnthropicMessages,
             TranslationDirection::None => protocol,
         };
 
-        let url = resolve_upstream_url(&provider.identity.base_url, effective_protocol);
+        let url = if effective_protocol == GatewayProtocol::GeminiGenerate {
+            resolve_gemini_upstream_url(
+                &provider.identity.base_url,
+                &candidate.target_model,
+                is_stream,
+            )
+        } else {
+            resolve_upstream_url(&provider.identity.base_url, effective_protocol)
+        };
         let upstream_headers =
             build_upstream_headers(&incoming_headers, effective_protocol, &api_key);
         let payload = match translation {
@@ -1147,6 +1351,18 @@ async fn forward_inference(
             }
             TranslationDirection::ResponsesToOpenAiChat => {
                 match translate_responses_to_chat_request(&body, &candidate.target_model) {
+                    Ok(translated_body) => translated_body,
+                    Err(err) => {
+                        failover_chain.push(format!("{provider_name}(协议转换失败)"));
+                        last_status = StatusCode::BAD_REQUEST;
+                        last_error_message = err;
+                        continue;
+                    }
+                }
+            }
+            TranslationDirection::GeminiToOpenAiChat => {
+                match translate_gemini_to_openai_request(&body, &candidate.target_model, is_stream)
+                {
                     Ok(translated_body) => translated_body,
                     Err(err) => {
                         failover_chain.push(format!("{provider_name}(协议转换失败)"));
@@ -1193,15 +1409,20 @@ async fn forward_inference(
         let mut status_u16 = response.status().as_u16();
         let mut auto_fallback_chat = false;
 
-        // 当 Codex / OpenAI Responses 透传请求遇到上游未实现（404/405/501）时，
+        // 当 Codex / OpenAI Responses 或 Gemini 原生透传请求遇到上游未实现（404/405/501）时，
         // 自动在同一节点降级转译至 /v1/chat/completions，实现真正零配置兼容。
-        if protocol == GatewayProtocol::OpenAiResponses
-            && translation == TranslationDirection::None
+        if matches!(
+            protocol,
+            GatewayProtocol::OpenAiResponses | GatewayProtocol::GeminiGenerate
+        ) && translation == TranslationDirection::None
             && matches!(status_u16, 404 | 405 | 501)
         {
-            if let Ok(fallback_payload) =
+            let fallback_payload_res = if protocol == GatewayProtocol::GeminiGenerate {
+                translate_gemini_to_openai_request(&body, &candidate.target_model, is_stream)
+            } else {
                 translate_responses_to_chat_request(&body, &candidate.target_model)
-            {
+            };
+            if let Ok(fallback_payload) = fallback_payload_res {
                 let fallback_url =
                     resolve_upstream_url(&provider.identity.base_url, GatewayProtocol::OpenAiChat);
                 let fallback_headers = build_upstream_headers(
@@ -1218,7 +1439,11 @@ async fn forward_inference(
                 {
                     response = fb_resp;
                     status_u16 = response.status().as_u16();
-                    translation = TranslationDirection::ResponsesToOpenAiChat;
+                    translation = if protocol == GatewayProtocol::GeminiGenerate {
+                        TranslationDirection::GeminiToOpenAiChat
+                    } else {
+                        TranslationDirection::ResponsesToOpenAiChat
+                    };
                     is_translated = true;
                     effective_protocol = GatewayProtocol::OpenAiChat;
                     auto_fallback_chat = true;
@@ -1418,6 +1643,8 @@ async fn forward_inference(
         if let Some(buffered_resp) = buffered_stream_resp {
             // 流式透传或跨协议流式翻译：边读边吐（含 15s SSE 心跳保活），在流结束时落盘耗时、Token 与估算费用。
             let telemetry = Arc::clone(&state.telemetry);
+            let cache_ttl = Arc::clone(&state.cache_ttl);
+            let session_key_for_cache = session_key.clone();
             let provider_snapshot = provider.clone();
             let resolved_model_for_cost = candidate.target_model.clone();
             let record_base = GatewayRequestRecord {
@@ -1820,6 +2047,144 @@ async fn forward_inference(
                     });
             }
 
+            if translation == TranslationDirection::GeminiToOpenAiChat {
+                let translator = OpenAiToGeminiSseTranslator::new();
+                let body_stream = stream::unfold(
+                    (
+                        buffered_resp,
+                        translator,
+                        Some((record_base, in_flight_guard)),
+                        telemetry,
+                        cache_ttl,
+                        session_key_for_cache,
+                        provider_snapshot,
+                        resolved_model_for_cost,
+                        started,
+                    ),
+                    |(
+                        mut resp,
+                        mut translator,
+                        mut record_opt,
+                        telemetry,
+                        cache_ttl,
+                        session_key_opt,
+                        provider_snap,
+                        cost_model,
+                        started,
+                    )| async move {
+                        loop {
+                            match resp.next_chunk_or_keepalive().await {
+                                StreamReadOutcome::Chunk(chunk) => {
+                                    let out = translator.feed(&chunk);
+                                    if out.is_empty() {
+                                        continue;
+                                    }
+                                    return Some((
+                                        Ok::<Bytes, std::io::Error>(Bytes::from(out)),
+                                        (
+                                            resp,
+                                            translator,
+                                            record_opt,
+                                            telemetry,
+                                            cache_ttl,
+                                            session_key_opt,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                                StreamReadOutcome::Keepalive => {
+                                    return Some((
+                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                                            b": keepalive\n\n",
+                                        )),
+                                        (
+                                            resp,
+                                            translator,
+                                            record_opt,
+                                            telemetry,
+                                            cache_ttl,
+                                            session_key_opt,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                                StreamReadOutcome::Eof => {
+                                    let (tail, usage) = translator.finish();
+                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
+                                        rec.duration_ms = started.elapsed().as_millis() as u64;
+                                        rec.input_tokens = usage.input_tokens;
+                                        rec.output_tokens = usage.output_tokens;
+                                        rec.cached_tokens = usage.cached_tokens;
+                                        rec.estimated_cost_usd =
+                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
+                                        cache_ttl.observe(
+                                            &provider_snap.identity.id,
+                                            session_key_opt.as_deref(),
+                                            usage.input_tokens,
+                                            usage.cached_tokens,
+                                        );
+                                        telemetry.record(rec);
+                                    }
+                                    if !tail.is_empty() {
+                                        return Some((
+                                            Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
+                                            (
+                                                resp,
+                                                translator,
+                                                None,
+                                                telemetry,
+                                                cache_ttl,
+                                                session_key_opt,
+                                                provider_snap,
+                                                cost_model,
+                                                started,
+                                            ),
+                                        ));
+                                    }
+                                    return None;
+                                }
+                                StreamReadOutcome::Error(err) => {
+                                    let (_, usage) = translator.finish();
+                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
+                                        rec.duration_ms = started.elapsed().as_millis() as u64;
+                                        rec.input_tokens = usage.input_tokens;
+                                        rec.output_tokens = usage.output_tokens;
+                                        rec.cached_tokens = usage.cached_tokens;
+                                        rec.estimated_cost_usd =
+                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
+                                        rec.error = Some(format!("流式读取中断: {err}"));
+                                        telemetry.record(rec);
+                                    }
+                                    return Some((
+                                        Err(std::io::Error::other(err)),
+                                        (
+                                            resp,
+                                            translator,
+                                            None,
+                                            telemetry,
+                                            cache_ttl,
+                                            session_key_opt,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    },
+                );
+                return builder
+                    .body(Body::from_stream(body_stream))
+                    .unwrap_or_else(|_| {
+                        json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建跨协议流式响应失败")
+                    });
+            }
+
             let tracker = SseUsageTracker::new(effective_protocol);
             let body_stream = stream::unfold(
                 (
@@ -1827,6 +2192,8 @@ async fn forward_inference(
                     tracker,
                     Some((record_base, in_flight_guard)),
                     telemetry,
+                    cache_ttl,
+                    session_key_for_cache,
                     provider_snapshot,
                     resolved_model_for_cost,
                     started,
@@ -1836,6 +2203,8 @@ async fn forward_inference(
                     mut tracker,
                     mut record_opt,
                     telemetry,
+                    cache_ttl,
+                    session_key_opt,
                     provider_snap,
                     cost_model,
                     started,
@@ -1850,6 +2219,8 @@ async fn forward_inference(
                                     tracker,
                                     record_opt,
                                     telemetry,
+                                    cache_ttl,
+                                    session_key_opt,
                                     provider_snap,
                                     cost_model,
                                     started,
@@ -1863,6 +2234,8 @@ async fn forward_inference(
                                 tracker,
                                 record_opt,
                                 telemetry,
+                                cache_ttl,
+                                session_key_opt,
                                 provider_snap,
                                 cost_model,
                                 started,
@@ -1877,6 +2250,12 @@ async fn forward_inference(
                                 rec.cached_tokens = usage.cached_tokens;
                                 rec.estimated_cost_usd =
                                     estimate_cost_usd(&provider_snap, &cost_model, &usage);
+                                cache_ttl.observe(
+                                    &provider_snap.identity.id,
+                                    session_key_opt.as_deref(),
+                                    usage.input_tokens,
+                                    usage.cached_tokens,
+                                );
                                 telemetry.record(rec);
                             }
                             None
@@ -1900,6 +2279,8 @@ async fn forward_inference(
                                     tracker,
                                     None,
                                     telemetry,
+                                    cache_ttl,
+                                    session_key_opt,
                                     provider_snap,
                                     cost_model,
                                     started,
@@ -1963,6 +2344,9 @@ async fn forward_inference(
                 TranslationDirection::ResponsesToOpenAiChat => {
                     translate_chat_to_responses_response(&raw_bytes, &requested_model)
                 }
+                TranslationDirection::GeminiToOpenAiChat => {
+                    translate_openai_to_gemini_response(&raw_bytes)
+                }
                 TranslationDirection::None => unreachable!(),
             };
             match translated {
@@ -2003,6 +2387,14 @@ async fn forward_inference(
         };
 
         let estimated_cost_usd = estimate_cost_usd(provider, &candidate.target_model, &usage);
+        if status.is_success() {
+            state.cache_ttl.observe(
+                &provider_id,
+                session_key.as_deref(),
+                usage.input_tokens,
+                usage.cached_tokens,
+            );
+        }
 
         state.telemetry.record(GatewayRequestRecord {
             id: request_id,

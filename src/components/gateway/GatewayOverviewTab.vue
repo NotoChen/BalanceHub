@@ -20,6 +20,7 @@ import type {
 import {
   formatGatewayTokens,
   formatGatewayUsd,
+  formatObservedTtl,
 } from "./gatewayFormat";
 import { isWebHost } from "../../api/transport.ts";
 import { supportsCommand } from "../../composables/useHostCapabilities";
@@ -96,6 +97,10 @@ const codexSnippet = computed(() =>
   `export OPENAI_BASE_URL="${props.endpointBase}/v1"\nexport OPENAI_API_KEY="${props.activeApiKey || "<启动后自动生成>"}"`,
 );
 
+const geminiSnippet = computed(() =>
+  `export GOOGLE_GEMINI_BASE_URL="${props.endpointBase}"\nexport GEMINI_API_KEY="${props.activeApiKey || "<启动后自动生成>"}"`,
+);
+
 const curlSnippet = computed(() =>
   `curl ${props.endpointBase}/v1/models -H "Authorization: Bearer ${props.activeApiKey || "<KEY>"}"`,
 );
@@ -103,6 +108,7 @@ const curlSnippet = computed(() =>
 const cliButtons: { kind: AgentCliKind; label: string; hint: string }[] = [
   { kind: "claudeCode", label: "Claude Code", hint: "Anthropic 协议 + 跨协议容灾" },
   { kind: "codex", label: "Codex CLI", hint: "OpenAI Responses / Chat 路由" },
+  { kind: "gemini", label: "Gemini CLI", hint: "Gemini 原生入口 + 自动转译" },
   { kind: "opencode", label: "OpenCode", hint: "多模型别名与故障转移" },
 ];
 
@@ -291,6 +297,13 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
               {{ node.recentRequests }} 次 · {{ node.recentSuccessRate != null ? `${Math.round(node.recentSuccessRate * 100)}%` : "—" }}
               <template v-if="node.avgTtftMs != null"> · {{ node.avgTtftMs }}ms</template>
             </span>
+            <span
+              v-if="node.cacheHitRate != null"
+              class="gateway-node-pill is-cache"
+              title="被动观测到的 Prompt-Cache 命中率与实测保活窗口下界（零额外探测消耗）"
+            >
+              缓存 {{ Math.round(node.cacheHitRate * 100) }}%<template v-if="node.observedCacheTtlSecs"> · TTL≥{{ formatObservedTtl(node.observedCacheTtlSecs) }}</template>
+            </span>
             <span v-if="node.cooledRemainingSecs != null" class="gateway-node-pill is-cooled" :title="node.cooldownReason || undefined">
               冷却 {{ node.cooledRemainingSecs }}s
             </span>
@@ -341,7 +354,7 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
     </div>
 
     <div class="gateway-card">
-      <h4>手动接入环境变量（支持 OpenAI / Responses / Embeddings / Anthropic）</h4>
+      <h4>手动接入环境变量（支持 OpenAI / Responses / Embeddings / Anthropic / Gemini）</h4>
       <div
         v-if="routingGroups && routingGroups.some((g) => g.enabled)"
         class="gateway-group-endpoints"
@@ -373,6 +386,13 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
           <a-button size="mini" type="text" @click="emit('copy', codexSnippet, 'OpenAI/Codex 配置')">复制</a-button>
         </div>
         <pre>{{ codexSnippet }}</pre>
+      </div>
+      <div class="gateway-snippet-block">
+        <div class="gateway-snippet-head">
+          <span>Gemini CLI / Google GenAI SDK（支持自动转译 OpenAI 中转站）</span>
+          <a-button size="mini" type="text" @click="emit('copy', geminiSnippet, 'Gemini CLI 配置')">复制</a-button>
+        </div>
+        <pre>{{ geminiSnippet }}</pre>
       </div>
       <div class="gateway-snippet-block">
         <div class="gateway-snippet-head">
@@ -861,6 +881,11 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
 .gateway-node-pill.is-saturated {
   color: #ea580c;
   border-color: rgba(249, 115, 22, 0.45);
+}
+
+.gateway-node-pill.is-cache {
+  color: #0ea5e9;
+  border-color: rgba(14, 165, 233, 0.35);
 }
 
 .gateway-remote-hint {

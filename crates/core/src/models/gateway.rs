@@ -362,6 +362,8 @@ pub struct GatewayNodeHealth {
     pub recent_requests: u64,
     pub recent_success_rate: Option<f64>,
     pub avg_ttft_ms: Option<u64>,
+    pub cache_hit_rate: Option<f64>,
+    pub observed_cache_ttl_secs: Option<u64>,
     pub available_balance: Option<f64>,
     #[serde(default)]
     pub unlimited: bool,

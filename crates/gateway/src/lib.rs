@@ -10,6 +10,7 @@ pub mod router;
 pub mod server;
 pub mod telemetry;
 pub mod translate;
+pub mod translate_gemini;
 pub mod translate_responses;
 pub mod upstream;
 pub mod usage;
@@ -30,7 +31,8 @@ use std::sync::{
 use tokio::sync::oneshot;
 
 use crate::telemetry::{
-    ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore, TelemetryStore,
+    CacheTtlTracker, ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore,
+    TelemetryStore,
 };
 
 struct RunningServer {
@@ -50,6 +52,7 @@ pub struct GatewayManager {
     sticky_sessions: Arc<StickySessionStore>,
     concurrency: Arc<ConcurrencyTracker>,
     rpm: Arc<RpmTracker>,
+    cache_ttl: Arc<CacheTtlTracker>,
     telemetry: Arc<TelemetryStore>,
     rr_counter: Arc<AtomicU64>,
 }
@@ -64,6 +67,7 @@ impl GatewayManager {
             sticky_sessions: Arc::new(StickySessionStore::default()),
             concurrency: Arc::new(ConcurrencyTracker::default()),
             rpm: Arc::new(RpmTracker::default()),
+            cache_ttl: Arc::new(CacheTtlTracker::default()),
             telemetry: Arc::new(TelemetryStore::with_host_persistence()),
             rr_counter: Arc::new(AtomicU64::new(0)),
         }
@@ -108,6 +112,7 @@ impl GatewayManager {
             sticky_sessions: Arc::clone(&self.sticky_sessions),
             concurrency: Arc::clone(&self.concurrency),
             rpm: Arc::clone(&self.rpm),
+            cache_ttl: Arc::clone(&self.cache_ttl),
             telemetry: Arc::clone(&self.telemetry),
             rr_counter: Arc::clone(&self.rr_counter),
         };
@@ -341,6 +346,7 @@ impl GatewayManager {
                     .get(&provider_id)
                     .map(|(secs, reason)| (Some(*secs), Some(reason.clone())))
                     .unwrap_or((None, None));
+                let cache_metrics = self.cache_ttl.snapshot(&provider_id);
                 Some(GatewayNodeHealth {
                     provider_id: provider_id.clone(),
                     provider_name: provider.display_label(),
@@ -352,6 +358,8 @@ impl GatewayManager {
                     recent_requests: metrics.requests,
                     recent_success_rate,
                     avg_ttft_ms: metrics.avg_ttft_ms,
+                    cache_hit_rate: cache_metrics.cache_hit_rate,
+                    observed_cache_ttl_secs: cache_metrics.observed_cache_ttl_secs,
                     available_balance: provider.quota.known.then_some(provider.quota.available),
                     unlimited: provider.quota.unlimited,
                     cooled_remaining_secs,
@@ -422,6 +430,7 @@ impl GatewayManager {
                     (proto_str, candidate.upstream_protocol),
                     ("anthropicMessages", GatewayUpstreamProtocol::OpenAiChat)
                         | ("openaiResponses", GatewayUpstreamProtocol::OpenAiChat)
+                        | ("geminiGenerate", GatewayUpstreamProtocol::OpenAiChat)
                         | ("openaiChat", GatewayUpstreamProtocol::AnthropicMessages)
                 );
                 GatewayRoutePreviewCandidate {
@@ -616,38 +625,47 @@ impl GatewayManager {
             .map(|gid| format!("/g/{gid}"))
             .unwrap_or_default();
 
-        let (path, payload, is_anthropic) = match proto_str.as_str() {
-            "openaiChat" => (
-                "/v1/chat/completions",
-                serde_json::json!({
-                    "model": trimmed_model,
-                    "max_tokens": 16,
-                    "stream": false,
-                    "messages": [{ "role": "user", "content": "Reply with OK" }]
-                }),
-                false,
-            ),
-            "openaiResponses" => (
-                "/v1/responses",
-                serde_json::json!({
-                    "model": trimmed_model,
-                    "max_output_tokens": 16,
-                    "stream": false,
-                    "input": "Reply with OK"
-                }),
-                false,
-            ),
-            _ => (
-                "/v1/messages",
-                serde_json::json!({
-                    "model": trimmed_model,
-                    "max_tokens": 16,
-                    "stream": false,
-                    "messages": [{ "role": "user", "content": "Reply with OK" }]
-                }),
-                true,
-            ),
-        };
+        let (path, payload, is_anthropic): (String, serde_json::Value, bool) =
+            match proto_str.as_str() {
+                "openaiChat" => (
+                    "/v1/chat/completions".to_string(),
+                    serde_json::json!({
+                        "model": trimmed_model,
+                        "max_tokens": 16,
+                        "stream": false,
+                        "messages": [{ "role": "user", "content": "Reply with OK" }]
+                    }),
+                    false,
+                ),
+                "openaiResponses" => (
+                    "/v1/responses".to_string(),
+                    serde_json::json!({
+                        "model": trimmed_model,
+                        "max_output_tokens": 16,
+                        "stream": false,
+                        "input": "Reply with OK"
+                    }),
+                    false,
+                ),
+                "geminiGenerate" => (
+                    format!("/v1beta/models/{trimmed_model}:generateContent"),
+                    serde_json::json!({
+                        "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK" }] }],
+                        "generationConfig": { "maxOutputTokens": 16 }
+                    }),
+                    false,
+                ),
+                _ => (
+                    "/v1/messages".to_string(),
+                    serde_json::json!({
+                        "model": trimmed_model,
+                        "max_tokens": 16,
+                        "stream": false,
+                        "messages": [{ "role": "user", "content": "Reply with OK" }]
+                    }),
+                    true,
+                ),
+            };
 
         let url = format!("{probe_base}{group_prefix}{path}");
         let mut req = client.post(&url).json(&payload);
@@ -845,6 +863,26 @@ fn extract_test_reply_preview(val: &serde_json::Value) -> Option<String> {
             }
         }
         let joined = parts.join(" ");
+        let trimmed = joined.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_preview(trimmed, 120));
+        }
+    }
+    // Gemini generateContent
+    if let Some(parts) = val
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(serde_json::Value::as_array)
+    {
+        let joined: String = parts
+            .iter()
+            .filter(|p| p.get("thought").and_then(serde_json::Value::as_bool) != Some(true))
+            .filter_map(|p| p.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
         let trimmed = joined.trim();
         if !trimmed.is_empty() {
             return Some(truncate_preview(trimmed, 120));

@@ -347,6 +347,104 @@ impl RpmTracker {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+pub struct CacheTtlMetrics {
+    pub cache_hit_rate: Option<f64>,
+    pub observed_cache_ttl_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ProviderCacheStats {
+    hits: u64,
+    misses: u64,
+    max_hit_gap_secs: Option<u64>,
+}
+
+/// 被动 Prompt-Cache TTL 与命中率观测器（借鉴 Magpie 思路）：
+/// 仅基于已哈希的会话键与请求间隔记录各节点真实的缓存命中率与实测 TTL 下界，零额外探测消耗、不留存任何原文。
+#[derive(Default)]
+pub struct CacheTtlTracker {
+    last_seen_by_session: Mutex<HashMap<(String, String), i64>>,
+    stats_by_provider: Mutex<HashMap<String, ProviderCacheStats>>,
+}
+
+impl CacheTtlTracker {
+    pub fn observe(
+        &self,
+        provider_id: &str,
+        session_key: Option<&str>,
+        input_tokens: Option<u64>,
+        cached_tokens: Option<u64>,
+    ) {
+        if provider_id.is_empty() {
+            return;
+        }
+        let now = unix_millis() as i64;
+        let cached = cached_tokens.unwrap_or(0);
+        let input = input_tokens.unwrap_or(0);
+
+        let gap_secs: Option<u64> = if let Some(key) = session_key.filter(|k| !k.is_empty()) {
+            let mut seen = self
+                .last_seen_by_session
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if seen.len() >= MAX_STICKY_ENTRIES {
+                let cutoff = now - 3_600_000;
+                seen.retain(|_, ts| *ts > cutoff);
+                if seen.len() >= MAX_STICKY_ENTRIES {
+                    seen.clear();
+                }
+            }
+            let prev = seen.insert((provider_id.to_string(), key.to_string()), now);
+            prev.and_then(|ts| {
+                let delta_ms = now.saturating_sub(ts);
+                (1_000..=3_600_000)
+                    .contains(&delta_ms)
+                    .then_some((delta_ms / 1_000) as u64)
+            })
+        } else {
+            None
+        };
+
+        if cached == 0 && input < 512 {
+            return;
+        }
+        let mut stats = self
+            .stats_by_provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = stats.entry(provider_id.to_string()).or_default();
+        if cached > 0 {
+            entry.hits += 1;
+            if let Some(gap) = gap_secs {
+                entry.max_hit_gap_secs = Some(entry.max_hit_gap_secs.map_or(gap, |m| m.max(gap)));
+            }
+        } else {
+            entry.misses += 1;
+        }
+    }
+
+    pub fn snapshot(&self, provider_id: &str) -> CacheTtlMetrics {
+        let stats = self
+            .stats_by_provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = stats.get(provider_id) else {
+            return CacheTtlMetrics::default();
+        };
+        let total = entry.hits + entry.misses;
+        let cache_hit_rate = if total > 0 {
+            Some((entry.hits as f64) / (total as f64))
+        } else {
+            None
+        };
+        CacheTtlMetrics {
+            cache_hit_rate,
+            observed_cache_ttl_secs: entry.max_hit_gap_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ProviderRecentMetrics {
     pub requests: u64,
     pub success: u64,

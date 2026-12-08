@@ -2060,3 +2060,176 @@ async fn gateway_magpie_semantic_failover_first_chunk_peek_thinking_sanitize_and
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_gemini_native_auto_fallback_streaming_and_passive_cache_ttl() {
+    // 仅实现 OpenAI Chat 的中转站（/v1beta/models/... 返回 404），验证 Gemini 入口自动降级转译 + SSE + 缓存观测
+    let openai_only_url = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            let is_stream = body["stream"].as_bool().unwrap_or(false);
+            if is_stream {
+                let sse = concat!(
+                    "data: {\"id\":\"chatcmpl-g1\",\"object\":\"chat.completion.chunk\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello Gemini SSE\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"chatcmpl-g1\",\"object\":\"chat.completion.chunk\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1024,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":800}}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap();
+            }
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "chatcmpl-g0",
+                        "object": "chat.completion",
+                        "model": body["model"].as_str().unwrap_or("gemini-2.5-pro"),
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "Hello Gemini JSON" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 1200,
+                            "completion_tokens": 6,
+                            "total_tokens": 1206,
+                            "prompt_tokens_details": { "cached_tokens": 900 }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        }),
+    ))
+    .await;
+
+    let mut data = AppData::default();
+    let mut node = make_provider("node-gem", "Gemini Relay", &openai_only_url, "sk-g", 40.0);
+    node.capabilities.available_models = vec!["gemini-2.5-pro".to_string()];
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    data.providers = vec![node];
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-gemini".to_string(),
+        default_group_id: Some("grp-gem".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-gem".to_string(),
+            name: "Gemini 池".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["gemini-*".to_string()],
+            members: vec![GatewayMember {
+                provider_id: "node-gem".to_string(),
+                enabled: true,
+                ..GatewayMember::default()
+            }],
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            sticky_session_ttl_secs: 300,
+            notify_on_failover: false,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. GET /v1beta/models?key=... 支持 query key 鉴权
+    let list_resp = client
+        .get(format!(
+            "{}/v1beta/models?key=bh-gw-gemini",
+            status.base_url
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json: Value = list_resp.json().await.unwrap();
+    assert_eq!(list_json["models"][0]["name"], "models/gemini-2.5-pro");
+
+    // 2. 非流式 :generateContent 自动回退至 OpenAI Chat 并转译为 Gemini candidates 格式
+    let gen_resp = client
+        .post(format!(
+            "{}/v1beta/models/gemini-2.5-pro:generateContent",
+            status.base_url
+        ))
+        .header("x-goog-api-key", "bh-gw-gemini")
+        .header("x-session-id", "gem-sess-1")
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "Say hi" }] }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gen_resp.status(), StatusCode::OK);
+    assert_eq!(
+        gen_resp
+            .headers()
+            .get("x-balancehub-fallback-chat")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let gen_json: Value = gen_resp.json().await.unwrap();
+    assert_eq!(
+        gen_json["candidates"][0]["content"]["parts"][0]["text"],
+        "Hello Gemini JSON"
+    );
+    assert_eq!(gen_json["usageMetadata"]["cachedContentTokenCount"], 900);
+
+    // 间隔 1.1 秒发送同会话流式 :streamGenerateContent?alt=sse，触发被动 Prompt-Cache TTL 观测！
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let sse_resp = client
+        .post(format!(
+            "{}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+            status.base_url
+        ))
+        .header("x-goog-api-key", "bh-gw-gemini")
+        .header("x-session-id", "gem-sess-1")
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "Stream hi" }] }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_text = sse_resp.text().await.unwrap();
+    assert!(sse_text.contains("Hello Gemini SSE"));
+    assert!(sse_text.contains("\"cachedContentTokenCount\":800"));
+
+    // 3. 验证实时节点健康矩阵已记录被动 Prompt-Cache 命中率与实测 TTL 下界 (>= 1s)
+    let live = manager.status();
+    let nh = live
+        .node_health
+        .iter()
+        .find(|n| n.provider_id == "node-gem")
+        .expect("node-gem should be in node_health");
+    assert_eq!(nh.cache_hit_rate, Some(1.0));
+    assert!(
+        nh.observed_cache_ttl_secs.unwrap_or(0) >= 1,
+        "expected observed_cache_ttl_secs >= 1, got {:?}",
+        nh.observed_cache_ttl_secs
+    );
+
+    // 4. 验证 test_route 支持 geminiGenerate 端到端实测
+    let rt = manager
+        .test_route("gemini-2.5-pro", Some("geminiGenerate"), Some("grp-gem"))
+        .await;
+    assert!(rt.ok, "gemini test_route failed: {:?}", rt.error);
+    assert_eq!(rt.reply_preview.as_deref(), Some("Hello Gemini JSON"));
+
+    manager.stop().await;
+}

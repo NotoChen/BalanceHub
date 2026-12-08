@@ -2223,6 +2223,8 @@ export interface GatewayNodeHealth {
   recentRequests: number;
   recentSuccessRate: number | null;
   avgTtftMs: number | null;
+  cacheHitRate?: number | null;
+  observedCacheTtlSecs?: number | null;
   availableBalance: number | null;
   unlimited: boolean;
   cooledRemainingSecs: number | null;

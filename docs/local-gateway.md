@@ -31,7 +31,9 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 | `POST /v1/embeddings` | RAG / Cursor / OpenAI SDK | 透传向量生成请求、故障转移与 Token 统计 |
 | `POST /v1/messages` | Claude Code / Anthropic SDK | 支持流式 SSE、思考块、工具调用，以及转译为上游 OpenAI Chat |
 | `POST /v1/messages/count_tokens` | Claude Code | 优先透传原生 Anthropic 上游，跨协议或上游不支持时自动回退至确定性本地估算 |
-| `/g/{group_id}/v1/...` | 多项目隔离接入 | 分组专属虚拟入口（支持上述全部端点），严格锁定指定路由组，可在路由组卡片一键复制「专属地址」 |
+| `GET /v1beta/models` | Gemini CLI / Google GenAI SDK | 返回 Gemini 格式模型列表，支持 `x-goog-api-key`、`Authorization: Bearer` 与 `?key=` 鉴权 |
+| `POST /v1beta/models/{model}:generateContent` / `:streamGenerateContent` | Gemini CLI / Google GenAI SDK | 支持原生 Gemini 透传；当上游未实现（`404/405/501`）或显式设为「转 OpenAI」时，自动双向转译为 `/v1/chat/completions`（含工具调用、思考块与流式 SSE） |
+| `/g/{group_id}/v1/...` 与 `/g/{group_id}/v1beta/...` | 多项目隔离接入 | 分组专属虚拟入口（支持上述全部端点），严格锁定指定路由组，可在路由组卡片一键复制「专属地址」 |
 
 ## 路由策略与高级能力
 
@@ -50,7 +52,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 
 ## 观测、预演与持久化报表
 
-- **实时节点健康与负载矩阵**：在网关「总览与接入」页实时展示每个托管节点的在线状态、所属路由组、当前在途并发、60 秒滑动窗口 RPM、近 24 小时成功率/平均 TTFT 及剩余余额（运行时每 3 秒自动刷新），支持单节点一键解封冷却或直达该节点的实时请求流筛选。
+- **实时节点健康、负载与被动 Prompt-Cache TTL 观测**：在网关「总览与接入」页实时展示每个托管节点的在线状态、所属路由组、当前在途并发、60 秒滑动窗口 RPM、近 24 小时成功率/平均 TTFT、被动观测到的真实 Prompt-Cache 命中率与保活 TTL 下界（零额外探测消耗、不存原文）及剩余余额（运行时每 3 秒自动刷新），支持单节点一键解封冷却或直达该节点的实时请求流筛选。
 - **路由链路预演与端到端实测**：既支持零副作用 Dry-Run 预演（查看别名解析、命中组、候选链路、权重、并发与 RPM），也支持点击「发一发实测」直接向运行中的网关发送最小探针请求（支持锁定指定路由组与 Anthropic / OpenAI Chat / Responses 入口），即时返回真实命中节点、跨协议/回退标记、故障转移次数与模型回复摘要。
 - **持久化统计报表**：请求记录以 JSONL 滚动落盘至数据目录（`gateway-requests.jsonl`，重启自动恢复），支持按 `24 小时 / 7 天 / 全部` 查看缓存命中率、粘性命中率、平均/P95 延迟、时序柱状图及按模型/中转站/路由组排行，并支持一键导出 CSV。
 - **主看板与待处理中心联动**：中转站卡片右上角展示「网关 / 冷却倒计时」微标，卡片右键菜单与主看板「多选」批量操作栏均支持一键批量加入路由组，主看板提供「网关节点」快捷筛选；待处理中心支持单节点/一键全部解封冷却与日预算超限快速处置。

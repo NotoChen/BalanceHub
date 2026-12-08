@@ -73,7 +73,16 @@ export function protocolLabel(protocol: string): string {
   if (protocol === "anthropic_messages" || protocol === "anthropicMessages") return "Anthropic";
   if (protocol === "openai_responses" || protocol === "openaiResponses") return "Responses";
   if (protocol === "openai_embeddings" || protocol === "openaiEmbeddings") return "Embeddings";
+  if (protocol === "gemini_generate" || protocol === "geminiGenerate") return "Gemini";
   return "OpenAI";
+}
+
+export function formatObservedTtl(secs: number | null | undefined): string {
+  if (secs == null || !Number.isFinite(secs) || secs <= 0) return "";
+  if (secs >= 60) {
+    return `${Math.floor(secs / 60)}m${secs % 60 > 0 ? `${secs % 60}s` : ""}`;
+  }
+  return `${secs}s`;
 }
 
 export function formatGatewayTime(ms: number): string {

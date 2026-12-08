@@ -288,7 +288,7 @@ async function runHealthProbe() {
 
 async function runRoutePreview(
   model: string,
-  protocol: "anthropicMessages" | "openaiChat" | "openaiResponses",
+  protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
 ) {
   if (previewLoading.value) return;
   const trimmed = model.trim();
@@ -312,7 +312,7 @@ async function runRoutePreview(
 
 async function runRouteTest(
   model: string,
-  protocol: "anthropicMessages" | "openaiChat" | "openaiResponses",
+  protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
   groupId: string | null,
 ) {
   if (testLoading.value) return;

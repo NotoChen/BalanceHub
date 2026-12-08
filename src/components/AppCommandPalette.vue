@@ -161,6 +161,16 @@ const allEntries = computed<PaletteEntry[]>(() => {
             agentKind: "codex" as AgentCliKind,
             action: { type: "launchGatewayCli" as const, kind: "codex" as AgentCliKind },
           },
+          {
+            id: "action:gateway-cli-gemini",
+            group: "快捷动作",
+            label: "以本地网关启动 Gemini CLI",
+            subtitle: "通过 Gemini 原生协议入口与自动转译共享全部中转站池",
+            keywords: "gateway gemini cli 网关 启动 临时终端",
+            icon: "agent" as const,
+            agentKind: "gemini" as AgentCliKind,
+            action: { type: "launchGatewayCli" as const, kind: "gemini" as AgentCliKind },
+          },
         ]
       : []),
     {
