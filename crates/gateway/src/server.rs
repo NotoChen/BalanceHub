@@ -22,10 +22,11 @@ use std::{
 
 use crate::{
     router::{matches_model_pattern, resolve_model_alias, select_candidates},
+    session::{estimate_anthropic_input_tokens, extract_session_key},
     stream_aggregate::{upgrade_chat_request_to_stream, OpenAiSseAggregator},
     telemetry::{
-        CacheTtlTracker, ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore,
-        TelemetryStore,
+        CacheTtlTracker, ConcurrencyTracker, CooldownStore, InFlightGuard, RpmTracker,
+        StickySessionStore, TelemetryStore,
     },
     translate::{
         translate_anthropic_to_openai_request, translate_anthropic_to_openai_response,
@@ -45,7 +46,7 @@ use crate::{
         detect_fake_200_stream_error, prepare_passthrough_body, resolve_gemini_upstream_url,
         resolve_upstream_api_key, resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
     },
-    usage::{estimate_cost_usd, extract_usage_from_value, SseUsageTracker},
+    usage::{estimate_cost_usd, extract_usage_from_value, ExtractedUsage, SseUsageTracker},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,202 +743,189 @@ async fn forward_anthropic_count_tokens(
         .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败"))
 }
 
-fn estimate_anthropic_input_tokens(body: &Value) -> u64 {
-    fn accumulate_text(value: &Value, chars: &mut usize) {
-        match value {
-            Value::String(s) => *chars += s.chars().count(),
-            Value::Array(items) => {
-                for item in items {
-                    accumulate_text(item, chars);
-                }
-            }
-            Value::Object(map) => {
-                for (k, v) in map {
-                    if matches!(
-                        k.as_str(),
-                        "text" | "content" | "thinking" | "name" | "description" | "input"
-                    ) {
-                        accumulate_text(v, chars);
+trait SseTranslator: Send {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8>;
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage);
+}
+
+impl SseTranslator for OpenAiToAnthropicSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        OpenAiToAnthropicSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        OpenAiToAnthropicSseTranslator::finish(self)
+    }
+}
+
+impl SseTranslator for AnthropicToOpenAiSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        AnthropicToOpenAiSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        AnthropicToOpenAiSseTranslator::finish(self)
+    }
+}
+
+impl SseTranslator for ChatToResponsesSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        ChatToResponsesSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        ChatToResponsesSseTranslator::finish(self)
+    }
+}
+
+impl SseTranslator for OpenAiToGeminiSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        OpenAiToGeminiSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        OpenAiToGeminiSseTranslator::finish(self)
+    }
+}
+
+/// 统一驱动四条跨协议 SSE 流式翻译管线（含 15s 保活心跳、RAII 并发释放、费用统计与被动缓存 TTL 观测）。
+#[allow(clippy::too_many_arguments)]
+fn build_translated_sse_body<T: SseTranslator + 'static>(
+    buffered_resp: BufferedUpstreamResponse,
+    translator: T,
+    record_base: GatewayRequestRecord,
+    in_flight_guard: InFlightGuard,
+    telemetry: Arc<TelemetryStore>,
+    cache_ttl: Arc<CacheTtlTracker>,
+    session_key_opt: Option<String>,
+    provider_snapshot: balancehub_core::models::Provider,
+    resolved_model_for_cost: String,
+    started: Instant,
+) -> Body {
+    let body_stream = stream::unfold(
+        (
+            buffered_resp,
+            translator,
+            Some((record_base, in_flight_guard)),
+            telemetry,
+            cache_ttl,
+            session_key_opt,
+            provider_snapshot,
+            resolved_model_for_cost,
+            started,
+        ),
+        |(
+            mut resp,
+            mut translator,
+            mut record_opt,
+            telemetry,
+            cache_ttl,
+            session_key_opt,
+            provider_snap,
+            cost_model,
+            started,
+        )| async move {
+            loop {
+                match resp.next_chunk_or_keepalive().await {
+                    StreamReadOutcome::Chunk(chunk) => {
+                        let out = translator.feed(&chunk);
+                        if out.is_empty() {
+                            continue;
+                        }
+                        return Some((
+                            Ok::<Bytes, std::io::Error>(Bytes::from(out)),
+                            (
+                                resp,
+                                translator,
+                                record_opt,
+                                telemetry,
+                                cache_ttl,
+                                session_key_opt,
+                                provider_snap,
+                                cost_model,
+                                started,
+                            ),
+                        ));
+                    }
+                    StreamReadOutcome::Keepalive => {
+                        return Some((
+                            Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
+                            (
+                                resp,
+                                translator,
+                                record_opt,
+                                telemetry,
+                                cache_ttl,
+                                session_key_opt,
+                                provider_snap,
+                                cost_model,
+                                started,
+                            ),
+                        ));
+                    }
+                    StreamReadOutcome::Eof => {
+                        let (tail, usage) = translator.finish();
+                        if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
+                            rec.duration_ms = started.elapsed().as_millis() as u64;
+                            rec.input_tokens = usage.input_tokens;
+                            rec.output_tokens = usage.output_tokens;
+                            rec.cached_tokens = usage.cached_tokens;
+                            rec.estimated_cost_usd =
+                                estimate_cost_usd(&provider_snap, &cost_model, &usage);
+                            cache_ttl.observe(
+                                &provider_snap.identity.id,
+                                session_key_opt.as_deref(),
+                                usage.input_tokens,
+                                usage.cached_tokens,
+                            );
+                            telemetry.record(rec);
+                        }
+                        if !tail.is_empty() {
+                            return Some((
+                                Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
+                                (
+                                    resp,
+                                    translator,
+                                    None,
+                                    telemetry,
+                                    cache_ttl,
+                                    session_key_opt,
+                                    provider_snap,
+                                    cost_model,
+                                    started,
+                                ),
+                            ));
+                        }
+                        return None;
+                    }
+                    StreamReadOutcome::Error(err) => {
+                        let (_, usage) = translator.finish();
+                        if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
+                            rec.duration_ms = started.elapsed().as_millis() as u64;
+                            rec.input_tokens = usage.input_tokens;
+                            rec.output_tokens = usage.output_tokens;
+                            rec.cached_tokens = usage.cached_tokens;
+                            rec.estimated_cost_usd =
+                                estimate_cost_usd(&provider_snap, &cost_model, &usage);
+                            rec.error = Some(format!("流式读取中断: {err}"));
+                            telemetry.record(rec);
+                        }
+                        return Some((
+                            Err(std::io::Error::other(err)),
+                            (
+                                resp,
+                                translator,
+                                None,
+                                telemetry,
+                                cache_ttl,
+                                session_key_opt,
+                                provider_snap,
+                                cost_model,
+                                started,
+                            ),
+                        ));
                     }
                 }
             }
-            _ => {}
-        }
-    }
-
-    let mut total_chars = 0usize;
-    if let Some(sys) = body.get("system") {
-        accumulate_text(sys, &mut total_chars);
-    }
-    if let Some(messages) = body.get("messages") {
-        accumulate_text(messages, &mut total_chars);
-    }
-    if let Some(tools) = body.get("tools") {
-        accumulate_text(tools, &mut total_chars);
-    }
-    // 中英混合文本按 ~3.2 字符/token 估算，保守向上取整，至少返回 1。
-    ((total_chars as f64 / 3.2).ceil() as u64).max(1)
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-fn extract_first_text(value: &Value, max_bytes: usize) -> String {
-    let mut out = String::new();
-    match value {
-        Value::String(s) => out.push_str(s),
-        Value::Array(items) => {
-            for item in items {
-                if let Some(text) = item.get("text").and_then(Value::as_str) {
-                    out.push_str(text);
-                } else if let Some(s) = item.as_str() {
-                    out.push_str(s);
-                }
-                if out.len() >= max_bytes {
-                    break;
-                }
-            }
-        }
-        _ => {}
-    }
-    if out.len() > max_bytes {
-        let mut end = max_bytes;
-        while end > 0 && !out.is_char_boundary(end) {
-            end -= 1;
-        }
-        out.truncate(end);
-    }
-    out
-}
-
-/// 剥离常见编码 Agent 注入在首条用户消息中的模板化环境块（如 `<system-reminder>`、`<environment_context>`），
-/// 避免不同会话因共享相同工作区前导文本导致粘性指纹碰撞（借鉴 Magpie Issue #3938 修复思路）。
-fn strip_agent_boilerplate(input: &str) -> String {
-    let mut current = input.to_string();
-    for (open, close) in [
-        ("<system-reminder>", "</system-reminder>"),
-        ("<environment_context>", "</environment_context>"),
-        ("<ide_opened_file>", "</ide_opened_file>"),
-    ] {
-        while let Some(start) = current.find(open) {
-            if let Some(rel_end) = current[start..].find(close) {
-                let end = start + rel_end + close.len();
-                current.replace_range(start..end, " ");
-            } else {
-                break;
-            }
-        }
-    }
-    current.trim().to_string()
-}
-
-/// 提取稳定的会话亲和键，用于 Prompt-Cache 粘性路由。
-fn extract_session_key(
-    headers: &HeaderMap,
-    body: Option<&Value>,
-    protocol: GatewayProtocol,
-    resolved_model: &str,
-    forced_group_id: Option<&str>,
-) -> Option<String> {
-    let scope = forced_group_id.unwrap_or("*");
-    for header_name in [
-        "x-session-id",
-        "x-claude-session-id",
-        "session-id",
-        "session_id",
-        "x-conversation-id",
-    ] {
-        if let Some(value) = headers
-            .get(header_name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            return Some(format!(
-                "hdr:{scope}:{}:{resolved_model}:{value}",
-                protocol.as_str()
-            ));
-        }
-    }
-
-    let body = body?;
-    if let Some(cache_key) = body
-        .get("prompt_cache_key")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        return Some(format!(
-            "pck:{scope}:{}:{resolved_model}:{cache_key}",
-            protocol.as_str()
-        ));
-    }
-    if let Some(user_id) = body
-        .get("metadata")
-        .and_then(|m| m.get("user_id"))
-        .and_then(Value::as_str)
-        .or_else(|| body.get("user").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        return Some(format!(
-            "usr:{scope}:{}:{resolved_model}:{user_id}",
-            protocol.as_str()
-        ));
-    }
-
-    // 兜底：剥离环境样板后基于 system + 首条实质性 user 消息构造确定性会话指纹。
-    let mut seed = String::new();
-    seed.push_str(scope);
-    seed.push('|');
-    seed.push_str(protocol.as_str());
-    seed.push('|');
-    seed.push_str(resolved_model);
-    seed.push('|');
-    if let Some(sys) = body.get("system") {
-        seed.push_str(&extract_first_text(sys, 256));
-    } else if let Some(instructions) = body.get("instructions") {
-        seed.push_str(&extract_first_text(instructions, 256));
-    }
-    seed.push('|');
-    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
-        for msg in messages
-            .iter()
-            .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-        {
-            if let Some(content) = msg.get("content") {
-                let raw = extract_first_text(content, 512);
-                let cleaned = strip_agent_boilerplate(&raw);
-                if !cleaned.is_empty() {
-                    let mut end = cleaned.len().min(256);
-                    while end > 0 && !cleaned.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    seed.push_str(&cleaned[..end]);
-                    break;
-                }
-            }
-        }
-    } else if let Some(input) = body.get("input") {
-        let raw = extract_first_text(input, 512);
-        let cleaned = strip_agent_boilerplate(&raw);
-        let mut end = cleaned.len().min(256);
-        while end > 0 && !cleaned.is_char_boundary(end) {
-            end -= 1;
-        }
-        seed.push_str(&cleaned[..end]);
-    }
-
-    if seed.len() <= scope.len() + protocol.as_str().len() + resolved_model.len() + 4 {
-        return None;
-    }
-    Some(format!("fp:{:016x}", fnv1a_64(seed.as_bytes())))
+        },
+    );
+    Body::from_stream(body_stream)
 }
 
 /// 包装已预检首块字节的上游流，并在静默超过 15 秒时输出 SSE `: keepalive\n\n` 心跳（借鉴 Magpie `keepQuiet`）。
@@ -1610,9 +1598,22 @@ async fn forward_inference_with_overrides(
                 .cooldowns
                 .record_success(&provider_id, Some(&candidate.target_model));
             if let Some(key) = session_key.as_deref() {
-                state
-                    .sticky_sessions
-                    .pin(key, &provider_id, sticky_ttl_secs);
+                // 借鉴 Magpie Issue #9058：若原本绑定的粘性节点仍健康未冷却、仅因并发/RPM 短暂满载而溢出，
+                // 则保留原节点粘性绑定以保护热 Prompt Cache；原节点已冷却或首次绑定时才写入新绑定。
+                let preserve_existing_warm_pin = sticky_provider_id
+                    .as_deref()
+                    .filter(|pinned| *pinned != provider_id.as_str())
+                    .is_some_and(|pinned| {
+                        state
+                            .cooldowns
+                            .remaining_ms_for(pinned, &candidate.target_model)
+                            .is_none()
+                    });
+                if !preserve_existing_warm_pin {
+                    state
+                        .sticky_sessions
+                        .pin(key, &provider_id, sticky_ttl_secs);
+                }
             }
         }
         let sticky_hit = plan.sticky_hit && attempt_idx == 0;
@@ -1783,418 +1784,93 @@ async fn forward_inference_with_overrides(
                 error: None,
             };
 
-            if translation == TranslationDirection::AnthropicToOpenAi {
-                let translator =
-                    OpenAiToAnthropicSseTranslator::new(if !requested_model.is_empty() {
-                        requested_model.clone()
-                    } else {
-                        candidate.target_model.clone()
-                    });
-                let body_stream = stream::unfold(
-                    (
-                        buffered_resp,
-                        translator,
-                        Some((record_base, in_flight_guard)),
-                        telemetry,
-                        provider_snapshot,
-                        resolved_model_for_cost,
-                        started,
-                    ),
-                    |(
-                        mut resp,
-                        mut translator,
-                        mut record_opt,
-                        telemetry,
-                        provider_snap,
-                        cost_model,
-                        started,
-                    )| async move {
-                        loop {
+            let display_model = if !requested_model.is_empty() {
+                requested_model.clone()
+            } else {
+                candidate.target_model.clone()
+            };
+            let body = match translation {
+                TranslationDirection::AnthropicToOpenAi => build_translated_sse_body(
+                    buffered_resp,
+                    OpenAiToAnthropicSseTranslator::new(display_model),
+                    record_base,
+                    in_flight_guard,
+                    telemetry,
+                    cache_ttl,
+                    session_key_for_cache,
+                    provider_snapshot,
+                    resolved_model_for_cost,
+                    started,
+                ),
+                TranslationDirection::OpenAiToAnthropic => build_translated_sse_body(
+                    buffered_resp,
+                    AnthropicToOpenAiSseTranslator::new(display_model),
+                    record_base,
+                    in_flight_guard,
+                    telemetry,
+                    cache_ttl,
+                    session_key_for_cache,
+                    provider_snapshot,
+                    resolved_model_for_cost,
+                    started,
+                ),
+                TranslationDirection::ResponsesToOpenAiChat => build_translated_sse_body(
+                    buffered_resp,
+                    ChatToResponsesSseTranslator::new(display_model),
+                    record_base,
+                    in_flight_guard,
+                    telemetry,
+                    cache_ttl,
+                    session_key_for_cache,
+                    provider_snapshot,
+                    resolved_model_for_cost,
+                    started,
+                ),
+                TranslationDirection::GeminiToOpenAiChat => build_translated_sse_body(
+                    buffered_resp,
+                    OpenAiToGeminiSseTranslator::new(),
+                    record_base,
+                    in_flight_guard,
+                    telemetry,
+                    cache_ttl,
+                    session_key_for_cache,
+                    provider_snapshot,
+                    resolved_model_for_cost,
+                    started,
+                ),
+                TranslationDirection::None => {
+                    let tracker = SseUsageTracker::new(effective_protocol);
+                    let body_stream = stream::unfold(
+                        (
+                            buffered_resp,
+                            tracker,
+                            Some((record_base, in_flight_guard)),
+                            telemetry,
+                            cache_ttl,
+                            session_key_for_cache,
+                            provider_snapshot,
+                            resolved_model_for_cost,
+                            started,
+                        ),
+                        |(
+                            mut resp,
+                            mut tracker,
+                            mut record_opt,
+                            telemetry,
+                            cache_ttl,
+                            session_key_opt,
+                            provider_snap,
+                            cost_model,
+                            started,
+                        )| async move {
                             match resp.next_chunk_or_keepalive().await {
                                 StreamReadOutcome::Chunk(chunk) => {
-                                    let out = translator.feed(&chunk);
-                                    if out.is_empty() {
-                                        continue;
-                                    }
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from(out)),
+                                    tracker.feed(&chunk);
+                                    Some((
+                                        Ok::<Bytes, std::io::Error>(chunk),
                                         (
                                             resp,
-                                            translator,
-                                            record_opt,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                                StreamReadOutcome::Keepalive => {
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
-                                            b": keepalive\n\n",
-                                        )),
-                                        (
-                                            resp,
-                                            translator,
-                                            record_opt,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                                StreamReadOutcome::Eof => {
-                                    let (tail, usage) = translator.finish();
-                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                        rec.duration_ms = started.elapsed().as_millis() as u64;
-                                        rec.input_tokens = usage.input_tokens;
-                                        rec.output_tokens = usage.output_tokens;
-                                        rec.cached_tokens = usage.cached_tokens;
-                                        rec.estimated_cost_usd =
-                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                        telemetry.record(rec);
-                                    }
-                                    if !tail.is_empty() {
-                                        return Some((
-                                            Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
-                                            (
-                                                resp,
-                                                translator,
-                                                None,
-                                                telemetry,
-                                                provider_snap,
-                                                cost_model,
-                                                started,
-                                            ),
-                                        ));
-                                    }
-                                    return None;
-                                }
-                                StreamReadOutcome::Error(err) => {
-                                    let (_, usage) = translator.finish();
-                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                        rec.duration_ms = started.elapsed().as_millis() as u64;
-                                        rec.input_tokens = usage.input_tokens;
-                                        rec.output_tokens = usage.output_tokens;
-                                        rec.cached_tokens = usage.cached_tokens;
-                                        rec.estimated_cost_usd =
-                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                        rec.error = Some(format!("流式读取中断: {err}"));
-                                        telemetry.record(rec);
-                                    }
-                                    return Some((
-                                        Err(std::io::Error::other(err)),
-                                        (
-                                            resp,
-                                            translator,
-                                            None,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                    },
-                );
-                return builder
-                    .body(Body::from_stream(body_stream))
-                    .unwrap_or_else(|_| {
-                        json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建跨协议流式响应失败")
-                    });
-            }
-
-            if translation == TranslationDirection::OpenAiToAnthropic {
-                let translator =
-                    AnthropicToOpenAiSseTranslator::new(if !requested_model.is_empty() {
-                        requested_model.clone()
-                    } else {
-                        candidate.target_model.clone()
-                    });
-                let body_stream = stream::unfold(
-                    (
-                        buffered_resp,
-                        translator,
-                        Some((record_base, in_flight_guard)),
-                        telemetry,
-                        provider_snapshot,
-                        resolved_model_for_cost,
-                        started,
-                    ),
-                    |(
-                        mut resp,
-                        mut translator,
-                        mut record_opt,
-                        telemetry,
-                        provider_snap,
-                        cost_model,
-                        started,
-                    )| async move {
-                        loop {
-                            match resp.next_chunk_or_keepalive().await {
-                                StreamReadOutcome::Chunk(chunk) => {
-                                    let out = translator.feed(&chunk);
-                                    if out.is_empty() {
-                                        continue;
-                                    }
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from(out)),
-                                        (
-                                            resp,
-                                            translator,
-                                            record_opt,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                                StreamReadOutcome::Keepalive => {
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
-                                            b": keepalive\n\n",
-                                        )),
-                                        (
-                                            resp,
-                                            translator,
-                                            record_opt,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                                StreamReadOutcome::Eof => {
-                                    let (tail, usage) = translator.finish();
-                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                        rec.duration_ms = started.elapsed().as_millis() as u64;
-                                        rec.input_tokens = usage.input_tokens;
-                                        rec.output_tokens = usage.output_tokens;
-                                        rec.cached_tokens = usage.cached_tokens;
-                                        rec.estimated_cost_usd =
-                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                        telemetry.record(rec);
-                                    }
-                                    if !tail.is_empty() {
-                                        return Some((
-                                            Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
-                                            (
-                                                resp,
-                                                translator,
-                                                None,
-                                                telemetry,
-                                                provider_snap,
-                                                cost_model,
-                                                started,
-                                            ),
-                                        ));
-                                    }
-                                    return None;
-                                }
-                                StreamReadOutcome::Error(err) => {
-                                    let (_, usage) = translator.finish();
-                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                        rec.duration_ms = started.elapsed().as_millis() as u64;
-                                        rec.input_tokens = usage.input_tokens;
-                                        rec.output_tokens = usage.output_tokens;
-                                        rec.cached_tokens = usage.cached_tokens;
-                                        rec.estimated_cost_usd =
-                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                        rec.error = Some(format!("流式读取中断: {err}"));
-                                        telemetry.record(rec);
-                                    }
-                                    return Some((
-                                        Err(std::io::Error::other(err)),
-                                        (
-                                            resp,
-                                            translator,
-                                            None,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                    },
-                );
-                return builder
-                    .body(Body::from_stream(body_stream))
-                    .unwrap_or_else(|_| {
-                        json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建跨协议流式响应失败")
-                    });
-            }
-
-            if translation == TranslationDirection::ResponsesToOpenAiChat {
-                let translator =
-                    ChatToResponsesSseTranslator::new(if !requested_model.is_empty() {
-                        requested_model.clone()
-                    } else {
-                        candidate.target_model.clone()
-                    });
-                let body_stream = stream::unfold(
-                    (
-                        buffered_resp,
-                        translator,
-                        Some((record_base, in_flight_guard)),
-                        telemetry,
-                        provider_snapshot,
-                        resolved_model_for_cost,
-                        started,
-                    ),
-                    |(
-                        mut resp,
-                        mut translator,
-                        mut record_opt,
-                        telemetry,
-                        provider_snap,
-                        cost_model,
-                        started,
-                    )| async move {
-                        loop {
-                            match resp.next_chunk_or_keepalive().await {
-                                StreamReadOutcome::Chunk(chunk) => {
-                                    let out = translator.feed(&chunk);
-                                    if out.is_empty() {
-                                        continue;
-                                    }
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from(out)),
-                                        (
-                                            resp,
-                                            translator,
-                                            record_opt,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                                StreamReadOutcome::Keepalive => {
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
-                                            b": keepalive\n\n",
-                                        )),
-                                        (
-                                            resp,
-                                            translator,
-                                            record_opt,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                                StreamReadOutcome::Eof => {
-                                    let (tail, usage) = translator.finish();
-                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                        rec.duration_ms = started.elapsed().as_millis() as u64;
-                                        rec.input_tokens = usage.input_tokens;
-                                        rec.output_tokens = usage.output_tokens;
-                                        rec.cached_tokens = usage.cached_tokens;
-                                        rec.estimated_cost_usd =
-                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                        telemetry.record(rec);
-                                    }
-                                    if !tail.is_empty() {
-                                        return Some((
-                                            Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
-                                            (
-                                                resp,
-                                                translator,
-                                                None,
-                                                telemetry,
-                                                provider_snap,
-                                                cost_model,
-                                                started,
-                                            ),
-                                        ));
-                                    }
-                                    return None;
-                                }
-                                StreamReadOutcome::Error(err) => {
-                                    let (_, usage) = translator.finish();
-                                    if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                        rec.duration_ms = started.elapsed().as_millis() as u64;
-                                        rec.input_tokens = usage.input_tokens;
-                                        rec.output_tokens = usage.output_tokens;
-                                        rec.cached_tokens = usage.cached_tokens;
-                                        rec.estimated_cost_usd =
-                                            estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                        rec.error = Some(format!("流式读取中断: {err}"));
-                                        telemetry.record(rec);
-                                    }
-                                    return Some((
-                                        Err(std::io::Error::other(err)),
-                                        (
-                                            resp,
-                                            translator,
-                                            None,
-                                            telemetry,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                    },
-                );
-                return builder
-                    .body(Body::from_stream(body_stream))
-                    .unwrap_or_else(|_| {
-                        json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建跨协议流式响应失败")
-                    });
-            }
-
-            if translation == TranslationDirection::GeminiToOpenAiChat {
-                let translator = OpenAiToGeminiSseTranslator::new();
-                let body_stream = stream::unfold(
-                    (
-                        buffered_resp,
-                        translator,
-                        Some((record_base, in_flight_guard)),
-                        telemetry,
-                        cache_ttl,
-                        session_key_for_cache,
-                        provider_snapshot,
-                        resolved_model_for_cost,
-                        started,
-                    ),
-                    |(
-                        mut resp,
-                        mut translator,
-                        mut record_opt,
-                        telemetry,
-                        cache_ttl,
-                        session_key_opt,
-                        provider_snap,
-                        cost_model,
-                        started,
-                    )| async move {
-                        loop {
-                            match resp.next_chunk_or_keepalive().await {
-                                StreamReadOutcome::Chunk(chunk) => {
-                                    let out = translator.feed(&chunk);
-                                    if out.is_empty() {
-                                        continue;
-                                    }
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from(out)),
-                                        (
-                                            resp,
-                                            translator,
+                                            tracker,
                                             record_opt,
                                             telemetry,
                                             cache_ttl,
@@ -2203,28 +1879,26 @@ async fn forward_inference_with_overrides(
                                             cost_model,
                                             started,
                                         ),
-                                    ));
+                                    ))
                                 }
-                                StreamReadOutcome::Keepalive => {
-                                    return Some((
-                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
-                                            b": keepalive\n\n",
-                                        )),
-                                        (
-                                            resp,
-                                            translator,
-                                            record_opt,
-                                            telemetry,
-                                            cache_ttl,
-                                            session_key_opt,
-                                            provider_snap,
-                                            cost_model,
-                                            started,
-                                        ),
-                                    ));
-                                }
+                                StreamReadOutcome::Keepalive => Some((
+                                    Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                                        b": keepalive\n\n",
+                                    )),
+                                    (
+                                        resp,
+                                        tracker,
+                                        record_opt,
+                                        telemetry,
+                                        cache_ttl,
+                                        session_key_opt,
+                                        provider_snap,
+                                        cost_model,
+                                        started,
+                                    ),
+                                )),
                                 StreamReadOutcome::Eof => {
-                                    let (tail, usage) = translator.finish();
+                                    let usage = tracker.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
                                         rec.input_tokens = usage.input_tokens;
@@ -2240,26 +1914,10 @@ async fn forward_inference_with_overrides(
                                         );
                                         telemetry.record(rec);
                                     }
-                                    if !tail.is_empty() {
-                                        return Some((
-                                            Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
-                                            (
-                                                resp,
-                                                translator,
-                                                None,
-                                                telemetry,
-                                                cache_ttl,
-                                                session_key_opt,
-                                                provider_snap,
-                                                cost_model,
-                                                started,
-                                            ),
-                                        ));
-                                    }
-                                    return None;
+                                    None
                                 }
                                 StreamReadOutcome::Error(err) => {
-                                    let (_, usage) = translator.finish();
+                                    let usage = tracker.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
                                         rec.input_tokens = usage.input_tokens;
@@ -2270,11 +1928,11 @@ async fn forward_inference_with_overrides(
                                         rec.error = Some(format!("流式读取中断: {err}"));
                                         telemetry.record(rec);
                                     }
-                                    return Some((
+                                    Some((
                                         Err(std::io::Error::other(err)),
                                         (
                                             resp,
-                                            translator,
+                                            tracker,
                                             None,
                                             telemetry,
                                             cache_ttl,
@@ -2283,130 +1941,18 @@ async fn forward_inference_with_overrides(
                                             cost_model,
                                             started,
                                         ),
-                                    ));
+                                    ))
                                 }
                             }
-                        }
-                    },
-                );
-                return builder
-                    .body(Body::from_stream(body_stream))
-                    .unwrap_or_else(|_| {
-                        json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建跨协议流式响应失败")
-                    });
-            }
+                        },
+                    );
+                    Body::from_stream(body_stream)
+                }
+            };
 
-            let tracker = SseUsageTracker::new(effective_protocol);
-            let body_stream = stream::unfold(
-                (
-                    buffered_resp,
-                    tracker,
-                    Some((record_base, in_flight_guard)),
-                    telemetry,
-                    cache_ttl,
-                    session_key_for_cache,
-                    provider_snapshot,
-                    resolved_model_for_cost,
-                    started,
-                ),
-                |(
-                    mut resp,
-                    mut tracker,
-                    mut record_opt,
-                    telemetry,
-                    cache_ttl,
-                    session_key_opt,
-                    provider_snap,
-                    cost_model,
-                    started,
-                )| async move {
-                    match resp.next_chunk_or_keepalive().await {
-                        StreamReadOutcome::Chunk(chunk) => {
-                            tracker.feed(&chunk);
-                            Some((
-                                Ok::<Bytes, std::io::Error>(chunk),
-                                (
-                                    resp,
-                                    tracker,
-                                    record_opt,
-                                    telemetry,
-                                    cache_ttl,
-                                    session_key_opt,
-                                    provider_snap,
-                                    cost_model,
-                                    started,
-                                ),
-                            ))
-                        }
-                        StreamReadOutcome::Keepalive => Some((
-                            Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
-                            (
-                                resp,
-                                tracker,
-                                record_opt,
-                                telemetry,
-                                cache_ttl,
-                                session_key_opt,
-                                provider_snap,
-                                cost_model,
-                                started,
-                            ),
-                        )),
-                        StreamReadOutcome::Eof => {
-                            let usage = tracker.finish();
-                            if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                rec.duration_ms = started.elapsed().as_millis() as u64;
-                                rec.input_tokens = usage.input_tokens;
-                                rec.output_tokens = usage.output_tokens;
-                                rec.cached_tokens = usage.cached_tokens;
-                                rec.estimated_cost_usd =
-                                    estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                cache_ttl.observe(
-                                    &provider_snap.identity.id,
-                                    session_key_opt.as_deref(),
-                                    usage.input_tokens,
-                                    usage.cached_tokens,
-                                );
-                                telemetry.record(rec);
-                            }
-                            None
-                        }
-                        StreamReadOutcome::Error(err) => {
-                            let usage = tracker.finish();
-                            if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
-                                rec.duration_ms = started.elapsed().as_millis() as u64;
-                                rec.input_tokens = usage.input_tokens;
-                                rec.output_tokens = usage.output_tokens;
-                                rec.cached_tokens = usage.cached_tokens;
-                                rec.estimated_cost_usd =
-                                    estimate_cost_usd(&provider_snap, &cost_model, &usage);
-                                rec.error = Some(format!("流式读取中断: {err}"));
-                                telemetry.record(rec);
-                            }
-                            Some((
-                                Err(std::io::Error::other(err)),
-                                (
-                                    resp,
-                                    tracker,
-                                    None,
-                                    telemetry,
-                                    cache_ttl,
-                                    session_key_opt,
-                                    provider_snap,
-                                    cost_model,
-                                    started,
-                                ),
-                            ))
-                        }
-                    }
-                },
-            );
-
-            return builder
-                .body(Body::from_stream(body_stream))
-                .unwrap_or_else(|_| {
-                    json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建流式响应失败")
-                });
+            return builder.body(body).unwrap_or_else(|_| {
+                json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建流式响应失败")
+            });
         }
 
         let raw_bytes = match pre_read_error_body {

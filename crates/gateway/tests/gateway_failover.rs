@@ -2267,3 +2267,205 @@ async fn gateway_gemini_native_auto_fallback_streaming_and_passive_cache_ttl() {
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_lane_spill_preserves_warm_sticky_pin() {
+    let slot_entered = Arc::new(tokio::sync::Notify::new());
+    let slot_release = Arc::new(tokio::sync::Notify::new());
+    let slot_entered_up = Arc::clone(&slot_entered);
+    let slot_release_up = Arc::clone(&slot_release);
+
+    let node_a_url = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let slot_entered = Arc::clone(&slot_entered_up);
+            let slot_release = Arc::clone(&slot_release_up);
+            async move {
+                let text = body["messages"][0]["content"].as_str().unwrap_or("");
+                if text == "hold-slot" {
+                    slot_entered.notify_one();
+                    slot_release.notified().await;
+                }
+                Json(json!({
+                    "id": "chatcmpl-node-a",
+                    "object": "chat.completion",
+                    "model": "gpt-4o",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "from-a"}, "finish_reason": "stop"}]
+                }))
+            }
+        }),
+    ))
+    .await;
+
+    let node_b_url = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "id": "chatcmpl-node-b",
+                "object": "chat.completion",
+                "model": "gpt-4o",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "from-b"}, "finish_reason": "stop"}]
+            }))
+        }),
+    ))
+    .await;
+
+    let mut data = AppData {
+        providers: vec![
+            make_provider("node-a", "主缓存站 A", &node_a_url, "sk-a", 100.0),
+            make_provider("node-b", "溢出兜底站 B", &node_b_url, "sk-b", 100.0),
+        ],
+        ..AppData::default()
+    };
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-lane-spill".to_string(),
+        default_group_id: Some("grp-lane".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-lane".to_string(),
+            name: "并发溢出测试池".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::RoundRobin,
+            model_patterns: vec!["gpt-*".to_string()],
+            members: vec![
+                GatewayMember {
+                    provider_id: "node-a".to_string(),
+                    max_concurrency: 1,
+                    enabled: true,
+                    ..GatewayMember::default()
+                },
+                GatewayMember {
+                    provider_id: "node-b".to_string(),
+                    max_concurrency: 0,
+                    enabled: true,
+                    ..GatewayMember::default()
+                },
+            ],
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            sticky_session_ttl_secs: 300,
+            notify_on_failover: false,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base_url = status.base_url.clone();
+
+    // 1. 首请求命中 node-a，建立热缓存粘性绑定 (lane-sess-1 -> node-a)
+    let r1 = client
+        .post(format!("{base_url}/v1/chat/completions"))
+        .header("authorization", "Bearer bh-gw-lane-spill")
+        .header("x-session-id", "lane-sess-1")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "warmup"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(
+        r1.headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-a")
+    );
+
+    // 2. 第二发并发占满 node-a 的唯一并发槽位 (max_concurrency = 1)
+    let hold_client = client.clone();
+    let hold_url = format!("{base_url}/v1/chat/completions");
+    let hold_task = tokio::spawn(async move {
+        hold_client
+            .post(hold_url)
+            .header("authorization", "Bearer bh-gw-lane-spill")
+            .header("x-session-id", "lane-sess-1")
+            .json(&json!({
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "hold-slot"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+    });
+    slot_entered.notified().await;
+
+    // 3. 在 node-a 槽位被占用期间，同会话的第三发并发溢出到 node-b；
+    //    因为 node-a 仍健康（未冷却），不应把热粘性改写到 node-b！
+    let r3 = client
+        .post(format!("{base_url}/v1/chat/completions"))
+        .header("authorization", "Bearer bh-gw-lane-spill")
+        .header("x-session-id", "lane-sess-1")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "spill"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::OK);
+    assert_eq!(
+        r3.headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-b")
+    );
+
+    // 4. 释放 node-a 并发槽位并等待请求 2 正常收尾
+    slot_release.notify_one();
+    let r2 = hold_task.await.unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+    assert_eq!(
+        r2.headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-a")
+    );
+    assert_eq!(
+        r2.headers()
+            .get("x-balancehub-sticky")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+
+    // 5. 槽位空闲后的下一请求应自动回到仍保热缓存的 node-a，并再次命中 sticky！
+    let r4 = client
+        .post(format!("{base_url}/v1/chat/completions"))
+        .header("authorization", "Bearer bh-gw-lane-spill")
+        .header("x-session-id", "lane-sess-1")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "after-spill"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r4.status(), StatusCode::OK);
+    assert_eq!(
+        r4.headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-a"),
+        "lane spillover should preserve warm sticky pin on healthy node-a"
+    );
+    assert_eq!(
+        r4.headers()
+            .get("x-balancehub-sticky")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+
+    manager.stop().await;
+}

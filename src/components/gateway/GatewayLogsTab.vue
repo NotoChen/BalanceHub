@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ChevronDown, ChevronRight, Copy, Download, RefreshCw, Trash2 } from "@lucide/vue";
+import { ChevronDown, ChevronRight, Compass, Copy, Download, Filter, RefreshCw, Trash2 } from "@lucide/vue";
 import type { GatewayRequestRecord } from "../../stores/provider-types";
 import {
   downloadGatewayCsv,
@@ -20,6 +20,7 @@ const emit = defineEmits<{
   refresh: [];
   clearLogs: [];
   copy: [text: string, label: string];
+  inspectRoute: [model: string, protocol: string];
 }>();
 
 const searchText = ref("");
@@ -39,6 +40,13 @@ watch(
 
 function toggleExpand(id: string) {
   expandedId.value = expandedId.value === id ? null : id;
+}
+
+function filterByModel(model: string) {
+  const trimmed = model.trim();
+  if (!trimmed) return;
+  searchText.value = trimmed;
+  filterMode.value = "all";
 }
 
 function buildDiagnostics(rec: GatewayRequestRecord): string {
@@ -239,6 +247,24 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
             <div><span>粘性会话</span><strong>{{ rec.stickyHit ? "命中缓存亲和" : "首次/未命中" }}</strong></div>
           </div>
           <div class="gateway-log-detail-actions">
+            <a-button
+              v-if="rec.requestedModel || rec.resolvedModel"
+              size="mini"
+              type="outline"
+              @click="filterByModel(rec.requestedModel || rec.resolvedModel)"
+            >
+              <template #icon><Filter :size="11" /></template>
+              仅看此模型
+            </a-button>
+            <a-button
+              v-if="rec.requestedModel || rec.resolvedModel"
+              size="mini"
+              type="outline"
+              @click="emit('inspectRoute', rec.requestedModel || rec.resolvedModel, rec.protocol)"
+            >
+              <template #icon><Compass :size="11" /></template>
+              去路由预演
+            </a-button>
             <a-button size="mini" type="outline" @click="emit('copy', buildDiagnostics(rec), '请求诊断信息')">
               <template #icon><Copy :size="11" /></template>
               复制诊断摘要
@@ -373,6 +399,8 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
 .gateway-log-detail-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .gateway-log-row.is-error {

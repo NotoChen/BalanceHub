@@ -73,12 +73,31 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
   return copy;
 }
 
+export type GatewayPreviewProtocol =
+  | "anthropicMessages"
+  | "openaiChat"
+  | "openaiResponses"
+  | "geminiGenerate";
+
 export function protocolLabel(protocol: string): string {
   if (protocol === "anthropic_messages" || protocol === "anthropicMessages") return "Anthropic";
   if (protocol === "openai_responses" || protocol === "openaiResponses") return "Responses";
   if (protocol === "openai_embeddings" || protocol === "openaiEmbeddings") return "Embeddings";
   if (protocol === "gemini_generate" || protocol === "geminiGenerate") return "Gemini";
   return "OpenAI";
+}
+
+export function normalizePreviewProtocol(protocol: string): GatewayPreviewProtocol {
+  if (protocol === "anthropic_messages" || protocol === "anthropicMessages") {
+    return "anthropicMessages";
+  }
+  if (protocol === "openai_responses" || protocol === "openaiResponses") {
+    return "openaiResponses";
+  }
+  if (protocol === "gemini_generate" || protocol === "geminiGenerate") {
+    return "geminiGenerate";
+  }
+  return "openaiChat";
 }
 
 export function formatObservedTtl(secs: number | null | undefined): string {

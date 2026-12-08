@@ -8,6 +8,7 @@
 pub mod api;
 pub mod router;
 pub mod server;
+pub mod session;
 pub mod stream_aggregate;
 pub mod telemetry;
 pub mod translate;

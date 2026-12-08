@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   ArrowDown,
   ArrowUp,
@@ -25,6 +25,7 @@ import type {
 import { providerApiKeyDisplayName } from "../../utils/provider-display";
 import {
   GATEWAY_STRATEGY_OPTIONS,
+  type GatewayPreviewProtocol,
   providerDisplayName,
   providerOptionLabel,
   providerSummaryBadge,
@@ -41,26 +42,38 @@ const props = defineProps<{
   routePreview: GatewayRoutePreview | null;
   testLoading: boolean;
   routeTestResult: GatewayRouteTestResult | null;
+  previewSeed?: {
+    model: string;
+    protocol: GatewayPreviewProtocol;
+    nonce: number;
+  } | null;
 }>();
 
 const emit = defineEmits<{
   save: [];
   recommendGroups: [];
   copy: [text: string, label: string];
-  previewRoute: [
-    model: string,
-    protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
-  ];
-  testRoute: [
-    model: string,
-    protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
-    groupId: string | null,
-  ];
+  previewRoute: [model: string, protocol: GatewayPreviewProtocol];
+  testRoute: [model: string, protocol: GatewayPreviewProtocol, groupId: string | null];
 }>();
 
 const previewModel = ref("claude-sonnet-4-5");
-const previewProtocol = ref<"anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate">("anthropicMessages");
+const previewProtocol = ref<GatewayPreviewProtocol>("anthropicMessages");
 const previewGroupId = ref("");
+
+watch(
+  () => props.previewSeed,
+  (seed) => {
+    if (!seed) return;
+    const trimmed = seed.model.trim();
+    if (trimmed) {
+      previewModel.value = trimmed;
+    }
+    previewProtocol.value = seed.protocol;
+    previewGroupId.value = "";
+  },
+  { immediate: true },
+);
 
 const enabledProviders = computed(() =>
   props.providers.filter((provider) => provider.runtime.enabled),

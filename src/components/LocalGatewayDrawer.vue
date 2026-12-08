@@ -39,7 +39,11 @@ import {
 } from "../api/gateway";
 import { copyText } from "../composables/useClipboard";
 import { withTimeout } from "../utils/promise-timeout";
-import { cloneGatewayConfig } from "./gateway/gatewayFormat";
+import {
+  cloneGatewayConfig,
+  type GatewayPreviewProtocol,
+  normalizePreviewProtocol,
+} from "./gateway/gatewayFormat";
 import GatewayOverviewTab from "./gateway/GatewayOverviewTab.vue";
 import GatewayRoutesTab from "./gateway/GatewayRoutesTab.vue";
 import GatewayAnalyticsTab from "./gateway/GatewayAnalyticsTab.vue";
@@ -77,6 +81,11 @@ const routePreview = ref<GatewayRoutePreview | null>(null);
 const testLoading = ref(false);
 const routeTestResult = ref<GatewayRouteTestResult | null>(null);
 const logSearchSeed = ref("");
+const routePreviewSeed = ref<{
+  model: string;
+  protocol: GatewayPreviewProtocol;
+  nonce: number;
+} | null>(null);
 let unlistenRequest: UnlistenFn | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollInFlight = false;
@@ -458,6 +467,19 @@ function inspectNodeLogs(providerName: string) {
   activeTab.value = "logs";
 }
 
+function inspectLogRoute(model: string, protocol: string) {
+  const trimmed = model.trim();
+  if (!trimmed) return;
+  const normalized = normalizePreviewProtocol(protocol);
+  routePreviewSeed.value = {
+    model: trimmed,
+    protocol: normalized,
+    nonce: Date.now(),
+  };
+  activeTab.value = "routing";
+  void runRoutePreview(trimmed, normalized);
+}
+
 watch(activeTab, (tab) => {
   if (tab === "analytics" && props.visible) {
     void refreshAnalytics();
@@ -601,6 +623,7 @@ onBeforeUnmount(() => {
         :route-preview="routePreview"
         :test-loading="testLoading"
         :route-test-result="routeTestResult"
+        :preview-seed="routePreviewSeed"
         @save="saveConfig"
         @recommend-groups="runRecommendGroups"
         @copy="copy"
@@ -625,6 +648,7 @@ onBeforeUnmount(() => {
         @refresh="refreshAll"
         @clear-logs="handleClearLogs"
         @copy="copy"
+        @inspect-route="inspectLogRoute"
       />
     </div>
   </a-drawer>
