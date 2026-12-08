@@ -22,8 +22,8 @@ use std::{
 use crate::{
     catalog::{
         cors_middleware, get_gemini_model, get_group_gemini_model, get_group_model, get_model,
-        health, is_local_auth_valid_with_query, json_error, list_gemini_models,
-        list_group_gemini_models, list_group_models, list_models, protocol_json_error,
+        health, is_local_auth_valid_with_query, list_gemini_models, list_group_gemini_models,
+        list_group_models, list_models, protocol_json_error,
     },
     count_tokens::{
         forward_anthropic_count_tokens, forward_gemini_count_tokens, parse_gemini_model_action,
@@ -309,7 +309,8 @@ async fn handle_gemini_generate(
             )
             .await
         }
-        None => json_error(
+        None => protocol_json_error(
+            GatewayProtocol::GeminiGenerate,
             StatusCode::NOT_FOUND,
             "不支持的 Gemini 端点动作（支持 :generateContent、:streamGenerateContent 与 :countTokens）",
         ),
@@ -351,7 +352,8 @@ async fn handle_group_gemini_generate(
             )
             .await
         }
-        None => json_error(
+        None => protocol_json_error(
+            GatewayProtocol::GeminiGenerate,
             StatusCode::NOT_FOUND,
             "不支持的 Gemini 端点动作（支持 :generateContent、:streamGenerateContent 与 :countTokens）",
         ),
@@ -421,6 +423,19 @@ fn apply_upstream_cooldown(
     }
 }
 
+fn gateway_error_response(
+    protocol: GatewayProtocol,
+    status: StatusCode,
+    message: &str,
+    request_id: &str,
+) -> Response {
+    let mut resp = protocol_json_error(protocol, status, message);
+    if let Ok(v) = HeaderValue::from_str(request_id) {
+        resp.headers_mut().insert("x-balancehub-request-id", v);
+    }
+    resp
+}
+
 #[derive(Default)]
 struct InferenceOverrides {
     model: Option<String>,
@@ -472,10 +487,11 @@ async fn forward_inference_with_overrides(
         overrides.query_api_key.as_deref(),
         &data.settings.gateway.api_key,
     ) {
-        return protocol_json_error(
+        return gateway_error_response(
             protocol,
             StatusCode::UNAUTHORIZED,
             "BalanceHub 本地网关鉴权失败：请检查本地访问密钥",
+            &request_id,
         );
     }
 
@@ -544,6 +560,7 @@ async fn forward_inference_with_overrides(
                 let error = format!(
                     "已触发本地网关 24 小时预算上限（已消费 ${spent_24h:.4} / 上限 ${daily_limit:.2}），可在网关设置中调高预算或切为仅告警"
                 );
+                let err_request_id = request_id.clone();
                 state.telemetry.record(GatewayRequestRecord {
                     id: request_id,
                     timestamp_ms,
@@ -570,7 +587,12 @@ async fn forward_inference_with_overrides(
                     cache_saved_usd: None,
                     error: Some(error.clone()),
                 });
-                return protocol_json_error(protocol, StatusCode::TOO_MANY_REQUESTS, &error);
+                return gateway_error_response(
+                    protocol,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    &error,
+                    &err_request_id,
+                );
             }
         }
     }
@@ -669,6 +691,7 @@ async fn forward_inference_with_overrides(
                     let error = format!(
                         "路由组「{group_label}」已触发 24 小时预算上限（已消费 ${group_spent_24h:.4} / 上限 ${group_limit:.2}），可在路由组中调高预算或切为仅告警"
                     );
+                    let err_request_id = request_id.clone();
                     state.telemetry.record(GatewayRequestRecord {
                         id: request_id,
                         timestamp_ms,
@@ -695,7 +718,12 @@ async fn forward_inference_with_overrides(
                         cache_saved_usd: None,
                         error: Some(error.clone()),
                     });
-                    return protocol_json_error(protocol, StatusCode::TOO_MANY_REQUESTS, &error);
+                    return gateway_error_response(
+                        protocol,
+                        StatusCode::TOO_MANY_REQUESTS,
+                        &error,
+                        &err_request_id,
+                    );
                 }
             }
         }
@@ -742,6 +770,7 @@ async fn forward_inference_with_overrides(
     if plan.candidates.is_empty() {
         let error =
             "没有可用的健康中转站节点（请检查已启用中转站、API Key 或路由组配置）".to_string();
+        let err_request_id = request_id.clone();
         state.telemetry.record(GatewayRequestRecord {
             id: request_id,
             timestamp_ms,
@@ -768,7 +797,12 @@ async fn forward_inference_with_overrides(
             cache_saved_usd: None,
             error: Some(error.clone()),
         });
-        return protocol_json_error(protocol, StatusCode::SERVICE_UNAVAILABLE, &error);
+        return gateway_error_response(
+            protocol,
+            StatusCode::SERVICE_UNAVAILABLE,
+            &error,
+            &err_request_id,
+        );
     }
 
     let max_attempts =
@@ -1207,7 +1241,7 @@ async fn forward_inference_with_overrides(
 
         // 若为流式成功响应，在提交 HTTP 200 响应头前预检首块字节：
         // 若上游吐出假 200 错误事件或 0 字节 EOF，仍可零感知切换到下一健康节点（借鉴 Magpie）。
-        let buffered_stream_resp = if response_is_stream {
+        let mut buffered_stream_resp = if response_is_stream {
             let mut stream_resp = response_opt.take().expect("response present");
             match stream_resp.chunk().await {
                 Ok(Some(first_chunk)) => {
@@ -1331,6 +1365,75 @@ async fn forward_inference_with_overrides(
             }
         }
 
+        let ttft_ms = started.elapsed().as_millis() as u64;
+
+        // 流式代非流式模式：尚未向客户端提交任何字节，先在后台完整聚合 SSE；
+        // 若中途断流或未产出有效完成事件，直接触发冷却并无缝故障转移到下一健康节点。
+        let mut aggregated_stream_result = None;
+        if should_aggregate_stream {
+            if let Some(mut buffered_resp) = buffered_stream_resp.take() {
+                let mut aggregator = match protocol {
+                    GatewayProtocol::AnthropicMessages => StreamAggregator::Anthropic(
+                        AnthropicSseAggregator::new(&candidate.target_model),
+                    ),
+                    _ => {
+                        StreamAggregator::OpenAi(OpenAiSseAggregator::new(&candidate.target_model))
+                    }
+                };
+                let mut read_error: Option<String> = None;
+                loop {
+                    match buffered_resp.next_chunk_or_keepalive().await {
+                        StreamReadOutcome::Chunk(chunk) => aggregator.feed(&chunk),
+                        StreamReadOutcome::Keepalive => continue,
+                        StreamReadOutcome::Eof => break,
+                        StreamReadOutcome::Error(err) => {
+                            read_error = Some(format!("聚合流式读取中断: {err}"));
+                            break;
+                        }
+                    }
+                }
+                if let Some(err_msg) = read_error {
+                    apply_upstream_cooldown(
+                        &state,
+                        &data,
+                        &provider_id,
+                        &provider_name,
+                        &candidate.target_model,
+                        UpstreamFailureKind::ServerError,
+                        None,
+                        err_msg.clone(),
+                    );
+                    failover_chain.push(format!("{provider_name}(聚合流中断)"));
+                    last_status = StatusCode::BAD_GATEWAY;
+                    last_error_message = format!("{provider_name} {err_msg}");
+                    last_error_body = None;
+                    continue;
+                }
+                match aggregator.finish() {
+                    Ok(ok) => {
+                        aggregated_stream_result = Some(ok);
+                    }
+                    Err(err_msg) => {
+                        apply_upstream_cooldown(
+                            &state,
+                            &data,
+                            &provider_id,
+                            &provider_name,
+                            &candidate.target_model,
+                            UpstreamFailureKind::ServerError,
+                            None,
+                            err_msg.clone(),
+                        );
+                        failover_chain.push(format!("{provider_name}(聚合流空响应)"));
+                        last_status = StatusCode::BAD_GATEWAY;
+                        last_error_message = format!("{provider_name} {err_msg}");
+                        last_error_body = None;
+                        continue;
+                    }
+                }
+            }
+        }
+
         // 成功命中上游（或收到不可重试的客户端参数错误），记录健康态并提交响应。
         if status.is_success() {
             state
@@ -1357,7 +1460,6 @@ async fn forward_inference_with_overrides(
         }
         let sticky_hit = plan.sticky_hit && attempt_idx == 0;
 
-        let ttft_ms = started.elapsed().as_millis() as u64;
         let failover_count = attempt_idx as u8;
 
         let mut builder = Response::builder().status(status);
@@ -1429,112 +1531,61 @@ async fn forward_inference_with_overrides(
             }
         }
 
-        if should_aggregate_stream {
-            if let Some(mut buffered_resp) = buffered_stream_resp {
-                let mut aggregator = match protocol {
-                    GatewayProtocol::AnthropicMessages => StreamAggregator::Anthropic(
-                        AnthropicSseAggregator::new(&candidate.target_model),
-                    ),
-                    _ => {
-                        StreamAggregator::OpenAi(OpenAiSseAggregator::new(&candidate.target_model))
-                    }
-                };
-                let mut read_error: Option<String> = None;
-                loop {
-                    match buffered_resp.next_chunk_or_keepalive().await {
-                        StreamReadOutcome::Chunk(chunk) => aggregator.feed(&chunk),
-                        StreamReadOutcome::Keepalive => continue,
-                        StreamReadOutcome::Eof => break,
-                        StreamReadOutcome::Error(err) => {
-                            read_error = Some(format!("聚合流式读取中断: {err}"));
-                            break;
-                        }
-                    }
-                }
-                if let Some(err_msg) = read_error {
-                    state.telemetry.record(GatewayRequestRecord {
-                        id: request_id,
-                        timestamp_ms,
-                        protocol: protocol.as_str().to_string(),
-                        requested_model: plan.requested_model,
-                        resolved_model: candidate.target_model.clone(),
-                        group_id: plan.group_id,
-                        group_name: plan.group_name,
-                        provider_id: Some(provider_id),
-                        provider_name: Some(provider_name),
-                        status_code: StatusCode::BAD_GATEWAY.as_u16(),
-                        ttft_ms: Some(ttft_ms),
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        failover_count,
-                        failover_chain,
-                        stream: false,
-                        translated: false,
-                        sticky_hit,
-                        intent_offloaded,
-                        input_tokens: None,
-                        output_tokens: None,
-                        cached_tokens: None,
-                        estimated_cost_usd: None,
-                        cache_saved_usd: None,
-                        error: Some(err_msg.clone()),
-                    });
-                    return json_error(StatusCode::BAD_GATEWAY, &err_msg);
-                }
-                match aggregator.finish() {
-                    Ok((agg_bytes, usage)) => {
-                        let estimated_cost_usd =
-                            estimate_cost_usd(provider, &candidate.target_model, &usage);
-                        let cache_saved_usd =
-                            estimate_cache_saved_usd(provider, &candidate.target_model, &usage);
-                        state.cache_ttl.observe(
-                            &provider_id,
-                            session_key.as_deref(),
-                            usage.input_tokens,
-                            usage.cached_tokens,
-                        );
-                        state.telemetry.record(GatewayRequestRecord {
-                            id: request_id,
-                            timestamp_ms,
-                            protocol: protocol.as_str().to_string(),
-                            requested_model: plan.requested_model,
-                            resolved_model: candidate.target_model.clone(),
-                            group_id: plan.group_id,
-                            group_name: plan.group_name,
-                            provider_id: Some(provider_id),
-                            provider_name: Some(provider_name),
-                            status_code: status_u16,
-                            ttft_ms: Some(ttft_ms),
-                            duration_ms: started.elapsed().as_millis() as u64,
-                            failover_count,
-                            failover_chain,
-                            stream: false,
-                            translated: false,
-                            sticky_hit,
-                            intent_offloaded,
-                            input_tokens: usage.input_tokens,
-                            output_tokens: usage.output_tokens,
-                            cached_tokens: usage.cached_tokens,
-                            estimated_cost_usd,
-                            cache_saved_usd,
-                            error: None,
-                        });
-                        let agg_bytes = match mask_session.as_ref() {
-                            Some(session) => session.unmask_json_bytes(&agg_bytes),
-                            None => agg_bytes,
-                        };
-                        return builder.body(Body::from(agg_bytes)).unwrap_or_else(|_| {
-                            json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建聚合响应失败")
-                        });
-                    }
-                    Err(err_msg) => {
-                        return json_error(StatusCode::BAD_GATEWAY, &err_msg);
-                    }
-                }
-            }
+        if let Some((agg_bytes, usage)) = aggregated_stream_result {
+            let estimated_cost_usd = estimate_cost_usd(provider, &candidate.target_model, &usage);
+            let cache_saved_usd =
+                estimate_cache_saved_usd(provider, &candidate.target_model, &usage);
+            state.cache_ttl.observe(
+                &provider_id,
+                session_key.as_deref(),
+                usage.input_tokens,
+                usage.cached_tokens,
+            );
+            let err_request_id = request_id.clone();
+            state.telemetry.record(GatewayRequestRecord {
+                id: request_id,
+                timestamp_ms,
+                protocol: protocol.as_str().to_string(),
+                requested_model: plan.requested_model,
+                resolved_model: candidate.target_model.clone(),
+                group_id: plan.group_id,
+                group_name: plan.group_name,
+                provider_id: Some(provider_id),
+                provider_name: Some(provider_name),
+                status_code: status_u16,
+                ttft_ms: Some(ttft_ms),
+                duration_ms: started.elapsed().as_millis() as u64,
+                failover_count,
+                failover_chain,
+                stream: false,
+                translated: false,
+                sticky_hit,
+                intent_offloaded,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cached_tokens: usage.cached_tokens,
+                estimated_cost_usd,
+                cache_saved_usd,
+                error: None,
+            });
+            let agg_bytes = match mask_session.as_ref() {
+                Some(session) => session.unmask_json_bytes(&agg_bytes),
+                None => agg_bytes,
+            };
+            drop(in_flight_guard);
+            return builder.body(Body::from(agg_bytes)).unwrap_or_else(|_| {
+                gateway_error_response(
+                    protocol,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "构建聚合响应失败",
+                    &err_request_id,
+                )
+            });
         }
 
         if let Some(buffered_resp) = buffered_stream_resp {
             // 流式透传或跨协议流式翻译：边读边吐（含 15s SSE 心跳保活），在流结束时落盘耗时、Token 与估算费用。
+            let err_request_id = request_id.clone();
             let stream_ctx = SseStreamContext {
                 record_base: GatewayRequestRecord {
                     id: request_id,
@@ -1620,7 +1671,12 @@ async fn forward_inference_with_overrides(
             };
 
             return builder.body(body).unwrap_or_else(|_| {
-                json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建流式响应失败")
+                gateway_error_response(
+                    protocol,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "构建流式响应失败",
+                    &err_request_id,
+                )
             });
         }
 
@@ -1630,6 +1686,7 @@ async fn forward_inference_with_overrides(
                 Ok(bytes) => bytes,
                 Err(err) => {
                     let err_msg = format!("读取上游响应体失败: {err}");
+                    let err_request_id = request_id.clone();
                     state.telemetry.record(GatewayRequestRecord {
                         id: request_id,
                         timestamp_ms,
@@ -1656,7 +1713,12 @@ async fn forward_inference_with_overrides(
                         cache_saved_usd: None,
                         error: Some(err_msg.clone()),
                     });
-                    return json_error(StatusCode::BAD_GATEWAY, &err_msg);
+                    return gateway_error_response(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        &err_msg,
+                        &err_request_id,
+                    );
                 }
             },
         };
@@ -1695,6 +1757,7 @@ async fn forward_inference_with_overrides(
             match translated {
                 Ok((encoded, extracted)) => (Bytes::from(encoded), extracted),
                 Err(err) => {
+                    let err_request_id = request_id.clone();
                     state.telemetry.record(GatewayRequestRecord {
                         id: request_id,
                         timestamp_ms,
@@ -1721,7 +1784,12 @@ async fn forward_inference_with_overrides(
                         cache_saved_usd: None,
                         error: Some(err.clone()),
                     });
-                    return json_error(StatusCode::BAD_GATEWAY, &err);
+                    return gateway_error_response(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        &err,
+                        &err_request_id,
+                    );
                 }
             }
         } else {
@@ -1742,6 +1810,7 @@ async fn forward_inference_with_overrides(
             );
         }
 
+        let err_request_id = request_id.clone();
         state.telemetry.record(GatewayRequestRecord {
             id: request_id,
             timestamp_ms,
@@ -1778,9 +1847,14 @@ async fn forward_inference_with_overrides(
             None => final_bytes,
         };
         drop(in_flight_guard);
-        return builder
-            .body(Body::from(final_bytes))
-            .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败"));
+        return builder.body(Body::from(final_bytes)).unwrap_or_else(|_| {
+            gateway_error_response(
+                protocol,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "构建响应失败",
+                &err_request_id,
+            )
+        });
     }
 
     // 所有候选节点均尝试失败。
@@ -1838,13 +1912,9 @@ async fn forward_inference_with_overrides(
         if let Some(ct) = last_error_content_type {
             builder = builder.header("content-type", ct);
         }
-        return builder
-            .body(Body::from(body))
-            .unwrap_or_else(|_| protocol_json_error(protocol, last_status, &last_error_message));
+        return builder.body(Body::from(body)).unwrap_or_else(|_| {
+            gateway_error_response(protocol, last_status, &last_error_message, &err_request_id)
+        });
     }
-    let mut err_resp = protocol_json_error(protocol, last_status, &last_error_message);
-    if let Ok(v) = HeaderValue::from_str(&err_request_id) {
-        err_resp.headers_mut().insert("x-balancehub-request-id", v);
-    }
-    err_resp
+    gateway_error_response(protocol, last_status, &last_error_message, &err_request_id)
 }

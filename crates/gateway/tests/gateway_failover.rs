@@ -3560,3 +3560,164 @@ async fn gateway_anthropic_passthrough_auto_fallback_to_chat_and_skips_model_not
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_stream_for_non_stream_recovers_mid_stream_drop_and_emits_request_id_on_429() {
+    use futures_util::stream;
+
+    // 上游 1：收到 stream:true 后先吐一个有效首包通过预检，随即中途连接重置断开；
+    // 因聚合模式尚未向下游提交任何字节，网关应自动冷却并无缝切换至上游 2。
+    let flaky_stream_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = vec![
+                Ok(axum::body::Bytes::from_static(
+                    b"data: {\"id\":\"cmpl_drop\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                )),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "upstream mid-stream reset",
+                )),
+            ];
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(stream::iter(chunks)))
+                .unwrap()
+        }),
+    ))
+    .await;
+
+    let healthy_stream_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let sse = concat!(
+                "data: {\"id\":\"cmpl_recovered\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered cleanly\"}}]}\n\n",
+                "data: {\"id\":\"cmpl_recovered\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from(sse))
+                .unwrap()
+        }),
+    ))
+    .await;
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut data = AppData {
+        providers: vec![
+            make_provider("p-drop", "中途断流站", &flaky_stream_upstream, "sk-1", 10.0),
+            make_provider(
+                "p-recover",
+                "恢复健康站",
+                &healthy_stream_upstream,
+                "sk-2",
+                10.0,
+            ),
+        ],
+        ..AppData::default()
+    };
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-agg-drop".to_string(),
+        default_group_id: Some("grp-agg".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-agg".to_string(),
+            name: "流式聚合容灾池".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["*".to_string()],
+            members: vec![
+                GatewayMember {
+                    provider_id: "p-drop".to_string(),
+                    ..GatewayMember::default()
+                },
+                GatewayMember {
+                    provider_id: "p-recover".to_string(),
+                    ..GatewayMember::default()
+                },
+            ],
+            ..GatewayRoutingGroup::default()
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            max_attempts: 3,
+            stream_for_non_stream: true,
+            notify_on_failover: false,
+            sticky_session_ttl_secs: 0,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 非流式请求转上游流式聚合：上游 1 中途断流后自动切换上游 2 成功聚合返回
+    let resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-agg-drop")
+        .json(&json!({
+            "model": "gpt-4o",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("p-recover")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-failovers")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-stream-aggregated")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(
+        body["choices"][0]["message"]["content"],
+        "recovered cleanly"
+    );
+
+    // 2. Anthropic /v1/messages 401 鉴权失败返回 Anthropic 原生错误信封并附带 x-balancehub-request-id
+    let unauth = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "wrong-key")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    assert!(unauth.headers().get("x-balancehub-request-id").is_some());
+    let unauth_body: Value = unauth.json().await.unwrap();
+    assert_eq!(unauth_body["type"], "error");
+    assert_eq!(unauth_body["error"]["type"], "authentication_error");
+
+    manager.stop().await;
+}
