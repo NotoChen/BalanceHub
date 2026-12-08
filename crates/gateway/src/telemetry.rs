@@ -775,6 +775,7 @@ impl TelemetryStore {
         let mut total_output_tokens = 0u64;
         let mut total_cached_tokens = 0u64;
         let mut total_cost_usd = 0.0f64;
+        let mut total_cache_saved_usd = 0.0f64;
         let mut total_latency_ms = 0u64;
         let mut latencies: Vec<u64> = Vec::with_capacity(records.len());
 
@@ -806,11 +807,15 @@ impl TelemetryStore {
             let output = rec.output_tokens.unwrap_or(0);
             let cached = rec.cached_tokens.unwrap_or(0);
             let cost = rec.estimated_cost_usd.unwrap_or(0.0);
+            let cache_saved = rec.cache_saved_usd.unwrap_or(0.0);
             total_input_tokens = total_input_tokens.saturating_add(input);
             total_output_tokens = total_output_tokens.saturating_add(output);
             total_cached_tokens = total_cached_tokens.saturating_add(cached);
             if cost.is_finite() && cost > 0.0 {
                 total_cost_usd += cost;
+            }
+            if cache_saved.is_finite() && cache_saved > 0.0 {
+                total_cache_saved_usd += cache_saved;
             }
             total_latency_ms = total_latency_ms.saturating_add(rec.duration_ms);
             latencies.push(rec.duration_ms);
@@ -885,6 +890,7 @@ impl TelemetryStore {
             total_cached_tokens,
             cache_hit_rate,
             total_cost_usd,
+            total_cache_saved_usd,
             avg_latency_ms,
             p95_latency_ms,
             by_model: finalize_buckets(model_map),

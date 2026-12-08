@@ -2285,6 +2285,7 @@ export interface GatewayRequestRecord {
   outputTokens: number | null;
   cachedTokens: number | null;
   estimatedCostUsd: number | null;
+  cacheSavedUsd?: number | null;
   error: string | null;
 }
 
@@ -2373,6 +2374,7 @@ export interface GatewayAnalytics {
   totalCachedTokens: number;
   cacheHitRate: number;
   totalCostUsd: number;
+  totalCacheSavedUsd?: number;
   avgLatencyMs: number;
   p95LatencyMs: number;
   byModel: GatewayAnalyticsBucket[];

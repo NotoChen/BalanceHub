@@ -61,7 +61,7 @@ use crate::{
         resolve_gemini_upstream_url, resolve_upstream_api_key, resolve_upstream_url,
         GatewayProtocol, UpstreamFailureKind,
     },
-    usage::{estimate_cost_usd, extract_usage_from_value},
+    usage::{estimate_cache_saved_usd, estimate_cost_usd, extract_usage_from_value},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,6 +653,7 @@ async fn forward_inference_with_overrides(
                     output_tokens: None,
                     cached_tokens: None,
                     estimated_cost_usd: None,
+                    cache_saved_usd: None,
                     error: Some(error.clone()),
                 });
                 return json_error(StatusCode::TOO_MANY_REQUESTS, &error);
@@ -777,6 +778,7 @@ async fn forward_inference_with_overrides(
                         output_tokens: None,
                         cached_tokens: None,
                         estimated_cost_usd: None,
+                        cache_saved_usd: None,
                         error: Some(error.clone()),
                     });
                     return json_error(StatusCode::TOO_MANY_REQUESTS, &error);
@@ -849,6 +851,7 @@ async fn forward_inference_with_overrides(
             output_tokens: None,
             cached_tokens: None,
             estimated_cost_usd: None,
+            cache_saved_usd: None,
             error: Some(error.clone()),
         });
         return json_error(StatusCode::SERVICE_UNAVAILABLE, &error);
@@ -1398,6 +1401,7 @@ async fn forward_inference_with_overrides(
                         output_tokens: None,
                         cached_tokens: None,
                         estimated_cost_usd: None,
+                        cache_saved_usd: None,
                         error: Some(err_msg.clone()),
                     });
                     return json_error(StatusCode::BAD_GATEWAY, &err_msg);
@@ -1406,6 +1410,8 @@ async fn forward_inference_with_overrides(
                     Ok((agg_bytes, usage)) => {
                         let estimated_cost_usd =
                             estimate_cost_usd(provider, &candidate.target_model, &usage);
+                        let cache_saved_usd =
+                            estimate_cache_saved_usd(provider, &candidate.target_model, &usage);
                         state.cache_ttl.observe(
                             &provider_id,
                             session_key.as_deref(),
@@ -1435,6 +1441,7 @@ async fn forward_inference_with_overrides(
                             output_tokens: usage.output_tokens,
                             cached_tokens: usage.cached_tokens,
                             estimated_cost_usd,
+                            cache_saved_usd,
                             error: None,
                         });
                         let agg_bytes = match mask_session.as_ref() {
@@ -1478,6 +1485,7 @@ async fn forward_inference_with_overrides(
                     output_tokens: None,
                     cached_tokens: None,
                     estimated_cost_usd: None,
+                    cache_saved_usd: None,
                     error: None,
                 },
                 in_flight_guard,
@@ -1555,6 +1563,7 @@ async fn forward_inference_with_overrides(
                         output_tokens: None,
                         cached_tokens: None,
                         estimated_cost_usd: None,
+                        cache_saved_usd: None,
                         error: Some(err_msg.clone()),
                     });
                     return json_error(StatusCode::BAD_GATEWAY, &err_msg);
@@ -1604,6 +1613,7 @@ async fn forward_inference_with_overrides(
                         output_tokens: None,
                         cached_tokens: None,
                         estimated_cost_usd: None,
+                        cache_saved_usd: None,
                         error: Some(err.clone()),
                     });
                     return json_error(StatusCode::BAD_GATEWAY, &err);
@@ -1617,6 +1627,7 @@ async fn forward_inference_with_overrides(
         };
 
         let estimated_cost_usd = estimate_cost_usd(provider, &candidate.target_model, &usage);
+        let cache_saved_usd = estimate_cache_saved_usd(provider, &candidate.target_model, &usage);
         if status.is_success() {
             state.cache_ttl.observe(
                 &provider_id,
@@ -1649,6 +1660,7 @@ async fn forward_inference_with_overrides(
             output_tokens: usage.output_tokens,
             cached_tokens: usage.cached_tokens,
             estimated_cost_usd,
+            cache_saved_usd,
             error: if status.is_success() {
                 None
             } else {
@@ -1709,6 +1721,7 @@ async fn forward_inference_with_overrides(
         output_tokens: None,
         cached_tokens: None,
         estimated_cost_usd: None,
+        cache_saved_usd: None,
         error: Some(last_error_message.clone()),
     });
 

@@ -748,7 +748,25 @@ pub fn translate_openai_to_anthropic_request(
                 "system" | "developer" => {
                     let text = extract_text_from_openai_content(content);
                     if !text.is_empty() {
-                        system_parts.push(text);
+                        // 借鉴 Magpie Issue #7738/#7204：仅在对话开头将 system/developer 提升至顶层 system；
+                        // 若出现在多轮对话中途（如编码 Agent 注入的上下文提醒），原地转为 user 文本块，
+                        // 避免篡改顶层 system 导致 Anthropic Prompt Cache 整段前缀失效。
+                        if out_messages.is_empty() {
+                            system_parts.push(text);
+                        } else {
+                            let block = json!({ "type": "text", "text": text });
+                            if let Some(last) = out_messages.last_mut() {
+                                if last.get("role").and_then(Value::as_str) == Some("user") {
+                                    if let Some(arr) =
+                                        last.get_mut("content").and_then(Value::as_array_mut)
+                                    {
+                                        arr.push(block);
+                                        continue;
+                                    }
+                                }
+                            }
+                            out_messages.push(json!({ "role": "user", "content": [block] }));
+                        }
                     }
                 }
                 "tool" => {
@@ -1435,5 +1453,35 @@ mod tests {
         assert_eq!(classic_val["max_tokens"], 4096);
         assert_eq!(classic_val["temperature"], 0.6);
         assert_eq!(classic_val["top_p"], 0.9);
+    }
+
+    #[test]
+    fn mid_conversation_system_message_does_not_mutate_cached_system_prefix() {
+        let oa_req = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [
+                {"role": "system", "content": "Stable leading system prompt"},
+                {"role": "user", "content": "Turn 1 question"},
+                {"role": "assistant", "content": "Turn 1 answer"},
+                {"role": "system", "content": "Mid-turn reminder: file changed"},
+                {"role": "user", "content": "Turn 2 question"}
+            ]
+        });
+        let anth_bytes = translate_openai_to_anthropic_request(
+            &serde_json::to_vec(&oa_req).unwrap(),
+            "claude-sonnet-4-5",
+        )
+        .unwrap();
+        let anth_val: Value = serde_json::from_slice(&anth_bytes).unwrap();
+        // 顶层 system 只含开头稳定提示词，不含中途提醒，保护 Prompt Cache 前缀
+        let sys_str = anth_val["system"].to_string();
+        assert!(sys_str.contains("Stable leading system prompt"));
+        assert!(!sys_str.contains("Mid-turn reminder"));
+        // 中途 system 提醒原地保留在消息历史中并合并到后续 user 轮次
+        let msgs = anth_val["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3);
+        let turn2 = msgs[2].to_string();
+        assert!(turn2.contains("Mid-turn reminder"));
+        assert!(turn2.contains("Turn 2 question"));
     }
 }

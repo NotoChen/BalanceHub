@@ -283,7 +283,7 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
             <template v-if="rec.cachedTokens"> (缓存 {{ formatGatewayTokens(rec.cachedTokens) }})</template>
           </span>
           <span v-if="rec.estimatedCostUsd && rec.estimatedCostUsd > 0">
-            {{ formatGatewayUsd(rec.estimatedCostUsd) }}
+            {{ formatGatewayUsd(rec.estimatedCostUsd) }}<template v-if="rec.cacheSavedUsd && rec.cacheSavedUsd > 0">（省 {{ formatGatewayUsd(rec.cacheSavedUsd) }}）</template>
           </span>
         </div>
         <div v-if="rec.failoverChain.length > 0" class="gateway-log-chain">

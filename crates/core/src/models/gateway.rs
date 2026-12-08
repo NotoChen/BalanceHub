@@ -461,6 +461,9 @@ pub struct GatewayRequestRecord {
     pub output_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,
     pub estimated_cost_usd: Option<f64>,
+    /// 本次请求命中 Prompt Cache 相比未命中时估算节省的费用（USD）。
+    #[serde(default)]
+    pub cache_saved_usd: Option<f64>,
     pub error: Option<String>,
 }
 
@@ -569,6 +572,9 @@ pub struct GatewayAnalytics {
     pub total_cached_tokens: u64,
     pub cache_hit_rate: f64,
     pub total_cost_usd: f64,
+    /// 时间窗口内 Prompt Cache 命中累计估算节省费用（USD）。
+    #[serde(default)]
+    pub total_cache_saved_usd: f64,
     pub avg_latency_ms: u64,
     pub p95_latency_ms: u64,
     pub by_model: Vec<GatewayAnalyticsBucket>,

@@ -145,7 +145,12 @@ function exportAnalyticsCsv() {
       <div class="gateway-kpi">
         <span>缓存命中率</span>
         <strong>{{ formatPercent(analytics?.cacheHitRate ?? 0) }}</strong>
-        <small>缓存 {{ formatGatewayTokens(analytics?.totalCachedTokens) }}</small>
+        <small>
+          缓存 {{ formatGatewayTokens(analytics?.totalCachedTokens) }}
+          <template v-if="(analytics?.totalCacheSavedUsd ?? 0) > 0">
+            · 省 {{ formatGatewayUsd(analytics?.totalCacheSavedUsd) }}
+          </template>
+        </small>
       </div>
       <div class="gateway-kpi">
         <span>粘性命中率</span>

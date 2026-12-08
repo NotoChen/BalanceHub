@@ -13,7 +13,7 @@ use crate::{
     translate_gemini::OpenAiToGeminiSseTranslator,
     translate_responses::ChatToResponsesSseTranslator,
     upstream::GatewayProtocol,
-    usage::{estimate_cost_usd, ExtractedUsage, SseUsageTracker},
+    usage::{estimate_cache_saved_usd, estimate_cost_usd, ExtractedUsage, SseUsageTracker},
 };
 
 /// 包装已预检首块字节的上游流，并在静默超过 15 秒时输出 SSE `: keepalive\n\n` 心跳（借鉴 Magpie `keepQuiet`）。
@@ -79,6 +79,8 @@ impl SseStreamContext {
         record_base.cached_tokens = usage.cached_tokens;
         record_base.estimated_cost_usd =
             estimate_cost_usd(&provider_snapshot, &resolved_model_for_cost, usage);
+        record_base.cache_saved_usd =
+            estimate_cache_saved_usd(&provider_snapshot, &resolved_model_for_cost, usage);
         if let Some(err) = error {
             record_base.error = Some(err);
         } else {

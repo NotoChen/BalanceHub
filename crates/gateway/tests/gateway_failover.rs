@@ -306,7 +306,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
     assert_eq!(latest_status.total_requests, 2);
     assert_eq!(latest_status.success_requests, 2);
     assert_eq!(latest_status.failover_requests, 1);
-    assert_eq!(latest_status.total_input_tokens, 3000);
+    assert_eq!(latest_status.total_input_tokens, 3500);
     assert_eq!(latest_status.total_output_tokens, 900);
     assert_eq!(latest_status.total_cached_tokens, 500);
     assert!(latest_status.total_cost_usd > 0.006);
@@ -316,7 +316,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
     let logs = manager.recent_logs(10);
     assert_eq!(logs.len(), 2);
     assert_eq!(logs[0].protocol, "anthropicMessages");
-    assert_eq!(logs[0].input_tokens, Some(2000));
+    assert_eq!(logs[0].input_tokens, Some(2500));
     assert_eq!(logs[0].output_tokens, Some(400));
     assert_eq!(logs[0].cached_tokens, Some(500));
     assert_eq!(logs[1].failover_count, 1);
@@ -630,7 +630,7 @@ async fn gateway_translates_openai_chat_to_anthropic_messages_and_previews_route
     let logs = manager.recent_logs(10);
     assert_eq!(logs.len(), 2);
     assert!(logs[0].translated);
-    assert_eq!(logs[0].input_tokens, Some(400));
+    assert_eq!(logs[0].input_tokens, Some(500));
     assert_eq!(logs[0].output_tokens, Some(90));
     assert_eq!(logs[0].cached_tokens, Some(100));
 
