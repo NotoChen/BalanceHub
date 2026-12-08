@@ -155,6 +155,30 @@ function panel(
       "../../stores/agent-workspace": {
         useAgentWorkspaceStore: () => navigation,
       },
+      "../../utils/provider-sort": {
+        loadPinnedProviderIds: () => new Set<string>(),
+      },
+      "../../utils/provider-display": {
+        providerCardStatusTone: () => "ok",
+      },
+      "../../stores/gateway": {
+        useGatewayStore: () => ({ status: null, setStatus() {} }),
+      },
+      "../../stores/settings": {
+        useSettingsStore: () => ({ settings: {} }),
+      },
+      "../../api/gateway": {
+        startGateway: async () => null,
+      },
+      "../../utils/gatewayProvider": {
+        createVirtualGatewayProvider: () => ({}),
+      },
+      "../../utils/promise-timeout": {
+        withTimeout: async <T,>(promise: Promise<T>) => promise,
+      },
+      "./AgentProjectContextMenu.vue": {
+        default: {},
+      },
       "../../stores/agent-project-preference-types": {
         agentProjectColors: [],
       },

@@ -642,7 +642,7 @@ function handleVisibleChange(visible: boolean) {
               terminalOptions.length === 0 ||
               historySelectionMissing
             "
-            @click="emit('launch', launchWorkdir, { forcePreview: $event.altKey })"
+            @click="emit('launch', launchWorkdir, { forcePreview: Boolean($event?.altKey) })"
           >
             <template #icon><icon-launch /></template
             >{{ sessionMode === "history" ? "继续" : "启动" }} {{ cliLabel }}

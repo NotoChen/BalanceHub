@@ -168,9 +168,11 @@ test("managed Hook store rejects cross-target responses and unsupported WSL mana
 
 test("managed Hook plan modal stays closable and applies only after explicit confirmation", () => {
   const source = read("src/components/settings/agent-environment/AgentHookPlanModal.vue");
-  assert.match(source, /closable/);
-  assert.match(source, /mask-closable/);
-  assert.match(source, /esc-to-close/);
+  const shell = read("src/components/agent-workspace/AgentPlanModalShell.vue");
+  assert.match(source, /AgentPlanModalShell/);
+  assert.match(shell, /closable/);
+  assert.match(shell, /mask-closable/);
+  assert.match(shell, /esc-to-close/);
   assert.match(source, /确认应用/);
   assert.match(source, /emit\('confirm'\)/);
   assert.doesNotMatch(source, /installationAvailable/);

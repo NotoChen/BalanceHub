@@ -139,7 +139,7 @@ test("registered Agent metadata does not disappear when a CLI is unavailable", (
 
   assert.deepEqual(
     registeredCliTools(unavailableProbe).map((tool) => tool.kind),
-    ["claudeCode", "codex", "gemini", "grok"],
+    ["claudeCode", "codex", "grok", "gemini"],
   );
   assert.deepEqual(
     availableCliOptions(unavailableProbe).map((option) => option.value),

@@ -60,7 +60,13 @@ function checkVersionFiles() {
   }
 
   const lock = readText("Cargo.lock");
-  for (const name of ["balancehub", "balancehub-agent", "balancehub-core", "balancehub-server"]) {
+  for (const name of [
+    "balancehub",
+    "balancehub-agent",
+    "balancehub-core",
+    "balancehub-gateway",
+    "balancehub-server",
+  ]) {
     const match = lock.match(
       new RegExp(`\\[\\[package\\]\\]\\nname = "${name}"\\nversion = "([^"]+)"`),
     );

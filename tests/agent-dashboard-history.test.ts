@@ -272,7 +272,7 @@ test("history survives active, asset and provider navigation without rereading o
   assert.equal(surface.navigation.query, "history keyword");
   assert.equal(queries.length, 2);
 
-  click(surface.navButton("资产配置")); await settle();
+  click(surface.navButton("能力与规则")); await settle();
   click(surface.navButton("Skill")); await settle();
   surface.navigation.query = "skill keyword";
   t.mock.timers.tick(1000); await settle();
@@ -307,7 +307,7 @@ test("cached history stays global and card navigation filters only the chosen Ag
   assert.equal(queries.length, 2, "only the final Agent selection is queried");
   assert.deepEqual(queries[1].workspaceIds, []);
   assert.deepEqual(queries[1].agentKinds, ["codex"]);
-  click(surface.navButton("资产配置")); await settle();
+  click(surface.navButton("能力与规则")); await settle();
   click(surface.navButton("共享库")); await settle();
   surface.navigation.selectAgent("gemini"); await settle();
   click(surface.navButton("会话")); await settle();
@@ -372,13 +372,13 @@ test("overview reuses recent counts and refreshes explicitly or after cache expi
   surface.workspaces.workspaces = surface.workspaces.workspaces.filter((workspace) => workspace.path !== "/fixture/unmounted/project");
   await settle(); assert.equal(countRequests.length, 1);
   await surface.exposed.value?.refresh(); await settle(); assert.equal(countRequests.length, 2);
-  click(surface.navButton("资产配置")); await settle();
+  click(surface.navButton("能力与规则")); await settle();
   click(surface.navButton("Skill")); await settle(); assert.equal(countRequests.length, 2);
   click(surface.navButton("总览")); await settle(); assert.equal(countRequests.length, 2, "recent successful counts survive tab changes");
   surface.navigation.setView("providers"); await settle(); assert.equal(countRequests.length, 2);
   surface.navigation.setView("agents"); await settle(); assert.equal(countRequests.length, 2, "recent successful counts survive view reactivation");
   now += 30_000;
-  click(surface.navButton("资产配置")); await settle();
+  click(surface.navButton("能力与规则")); await settle();
   click(surface.navButton("Skill")); await settle(); assert.equal(countRequests.length, 2);
   click(surface.navButton("总览")); await settle(); assert.equal(countRequests.length, 3, "expired counts refresh on reactivation");
   assert.equal(new Set(countRequests.map((request) => request.consumerId)).size, 1);

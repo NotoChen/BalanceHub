@@ -980,9 +980,11 @@ onBeforeUnmount(() => {
                 :running-sessions="projectRunningSessions(entry.project.path, runningByPath)"
                 :now="now"
                 :busy="resumeBusyPath === entry.project.path"
+                :can-launch="Boolean(preferredLaunchProvider)"
                 :activating-id="activatingId"
                 @open="openStageProject"
                 @resume="quickResume"
+                @launch="quickLaunchProject"
                 @context-menu="openContextMenu"
               />
             </div>
