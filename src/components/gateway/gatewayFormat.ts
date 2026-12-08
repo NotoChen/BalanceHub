@@ -18,6 +18,7 @@ export const GATEWAY_STRATEGY_OPTIONS: {
   { value: "healthFirst", label: "健康度优先", hint: "综合测活成功率与延迟自动择优" },
   { value: "cheapest", label: "低成本优先", hint: "按已采集价目表优先低价健康节点" },
   { value: "roundRobin", label: "轮询分摊", hint: "在健康成员间轮流分发请求" },
+  { value: "drain", label: "余额消耗优先", hint: "优先消耗剩余额度最少的健康节点，先清零星/临期余额" },
 ];
 
 export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {

@@ -36,15 +36,16 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 ## 路由策略与高级能力
 
 - **路由组与模型匹配**：支持 `*`、`claude-*`、`*-mini` 与精确模型名匹配；支持「智能推荐路由组」按当前站点健康度与余额一键生成 `Claude 主力池`、`OpenAI / Codex 池` 与 `全模型性价比兜底池`。
-- **四种调度策略**：
+- **五种调度策略**：
   - `优先级顺序`：严格按成员顺序优先，异常时顺延切换。
   - `健康度优先`：综合测活状态、延迟与余额择优。
   - `低成本优先`：依据已采集价目表优先低价健康节点。
   - `轮询分摊`：支持单节点权重（`1–100`）实现平滑加权轮询。
+  - `余额消耗优先（Drain）`：优先消耗已知正余额最少的健康站点，先清零星/临期额度，无限额与主力大池留作兜底。
 - **单站点多 API Key 精准绑定**：同一中转站拥有多把令牌时，可在路由组成员内独立指定具体 API Key。
-- **双向跨协议流式互转**：每个节点可独立选择 `同协议透传`、`转 OpenAI` 或 `转 Anthropic`，完整转换 `system/developer` 提示词、`tool_use ↔ tool_calls`、`thinking_delta ↔ reasoning_content` 与流式用量。
-- **Prompt-Cache 粘性会话**：自动识别请求头（`x-session-id` 等）、`prompt_cache_key`、`metadata.user_id` 或首轮会话指纹，在 TTL 窗口内将同一对话锁在同一健康节点以保住缓存命中率；节点一旦限流或异常立即解除粘性并无缝切换。
-- **单节点并发/RPM 限流与智能冷却**：为每个节点独立设置最大在途并发数（`maxConcurrency`）与 60 秒滑动窗口每分钟请求上限（`maxRpm`），超限时自动溢出至下一健康节点；遇到上游 `429` 时优先解析响应头 `Retry-After` 动态设定冷却秒数（裁剪至 3–900 秒），遇到 `5xx` / 网络超时按指数退避冷却并按设置推送节流告警至已配置的通知渠道。
+- **双向跨协议流式互转**：每个节点可独立选择 `同协议透传`、`转 OpenAI` 或 `转 Anthropic`，完整转换 `system/developer` 提示词、`tool_use ↔ tool_calls`、`thinking_delta ↔ reasoning_content` 与流式用量；Anthropic 故障转移时自动清洗空 `thinking` 块并剥离跨节点外部签名，避免备份节点返回 400。
+- **Prompt-Cache 粘性会话**：自动识别请求头（`x-session-id`、`session-id` 等）、`prompt_cache_key`、`metadata.user_id` 或剥离环境样板（`<system-reminder>` / `<environment_context>`）后的实质首轮指纹，按分组隔离粘性键以防多会话碰撞；节点一旦限流或异常立即解除粘性并无缝切换。
+- **语义级故障转移、模型级冷却与 SSE 首包预检**：支持单节点最大并发（`maxConcurrency`）与 60 秒滑动窗口 RPM 上限（`maxRpm`）；除标准 `429` / `5xx` / 超时外，还能识别中转站常见的非标准 `400/404` 语义错误（如 `"You're out of extra usage"`、`"余额不足"` 触发长冷却切换，`"无可用渠道"` / `model_not_found` 仅对该 `(节点, 模型)` 短冷却而不误伤同站其他模型）；流式 SSE 在提交响应头前预检首包以拦截假 `200` 错误流或空流 EOF，并在上游静默超过 15 秒时自动输出 `: keepalive` 心跳保活。
 - **24 小时滚动日消费预算护栏**：可设置 24 小时消费上限（USD），超限时支持 `仅告警提醒`（附带 `x-balancehub-budget-warning: 1` 响应头）或 `熔断拦截`（返回 `HTTP 429` 防止 Agent 死循环烧费）。
 
 ## 观测、预演与持久化报表

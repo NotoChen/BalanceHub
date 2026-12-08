@@ -2145,7 +2145,8 @@ export type GatewayRoutingStrategy =
   | "priority"
   | "healthFirst"
   | "cheapest"
-  | "roundRobin";
+  | "roundRobin"
+  | "drain";
 
 export type GatewayBudgetAction = "warnOnly" | "block";
 

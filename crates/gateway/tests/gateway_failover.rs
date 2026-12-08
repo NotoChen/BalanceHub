@@ -1509,11 +1509,17 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
     );
     node_ra.capabilities.available_models = vec!["claude-sonnet-4-5".to_string()];
 
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     data.providers = vec![node_a, node_b, node_ra];
     data.settings.gateway = GatewayConfig {
         enabled: true,
         bind_host: "127.0.0.1".to_string(),
-        port: 0,
+        port: gw_port,
         api_key: "bh-gw-rpm".to_string(),
         default_group_id: Some("grp-rpm".to_string()),
         routing_groups: vec![
@@ -1722,6 +1728,335 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
     assert_eq!(route_test.status_code, 200);
     assert_eq!(route_test.provider_id.as_deref(), Some("node-b"));
     assert_eq!(route_test.reply_preview.as_deref(), Some("from-node-b"));
+
+    manager.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_magpie_semantic_failover_first_chunk_peek_thinking_sanitize_and_drain() {
+    // 1) 上游 A：对 claude-opus-4-6 返回 404 "无可用渠道"（模型级短冷却），但对 gpt-4o 正常返回 200；
+    //    对流式 claude-stream 返回假 200 + `data: {"error": ...}` 首包。
+    let node_a_url = spawn_mock_upstream(
+        Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|Json(body): Json<Value>| async move {
+                    let model = body["model"].as_str().unwrap_or("");
+                    if model == "claude-opus-4-6" {
+                        return Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                r#"{"error":{"message":"当前分组模型无可用渠道"}}"#,
+                            ))
+                            .unwrap();
+                    }
+                    if model == "quota-400-test" {
+                        return Response::builder()
+                            .status(StatusCode::BAD_REQUEST)
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                r#"{"error":{"message":"You're out of extra usage"}}"#,
+                            ))
+                            .unwrap();
+                    }
+                    if model == "fake-200-sse" {
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from(
+                                "data: {\"error\":{\"message\":\"server is overloaded\"}}\n\n",
+                            ))
+                            .unwrap();
+                    }
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "id": "chatcmpl-node-a",
+                                "object": "chat.completion",
+                                "model": model,
+                                "choices": [{
+                                    "index": 0,
+                                    "message": { "role": "assistant", "content": "ok-from-a" },
+                                    "finish_reason": "stop"
+                                }],
+                                "usage": { "prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6 }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/v1/messages",
+                post(|| async move {
+                    Response::builder()
+                        .status(StatusCode::BAD_REQUEST)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"error":{"message":"You're out of extra usage"}}"#,
+                        ))
+                        .unwrap()
+                }),
+            ),
+    )
+    .await;
+
+    // 2) 上游 B（备份健康节点）：验证 Anthropic 故障转移时 thinking 块已被剥离，且处理假 200 SSE 切换
+    let node_b_url = spawn_mock_upstream(
+        Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|Json(body): Json<Value>| async move {
+                    let is_stream = body["stream"].as_bool().unwrap_or(false);
+                    if is_stream {
+                        let sse = concat!(
+                            "data: {\"id\":\"chatcmpl-b\",\"object\":\"chat.completion.chunk\",\"model\":\"fake-200-sse\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered-sse\"},\"finish_reason\":null}]}\n\n",
+                            "data: {\"id\":\"chatcmpl-b\",\"object\":\"chat.completion.chunk\",\"model\":\"fake-200-sse\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":6,\"completion_tokens\":3,\"total_tokens\":9}}\n\n",
+                            "data: [DONE]\n\n"
+                        );
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from(sse))
+                            .unwrap();
+                    }
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "id": "chatcmpl-node-b",
+                                "object": "chat.completion",
+                                "model": body["model"].as_str().unwrap_or("gpt-4o"),
+                                "choices": [{
+                                    "index": 0,
+                                    "message": { "role": "assistant", "content": "ok-from-b" },
+                                    "finish_reason": "stop"
+                                }],
+                                "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/v1/messages",
+                post(|Json(body): Json<Value>| async move {
+                    // 断言故障转移后的请求里不再包含来自原节点的签名 thinking 块
+                    let has_thinking = body["messages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+                        .any(|b| b["type"].as_str() == Some("thinking"));
+                    if has_thinking {
+                        return Response::builder()
+                            .status(StatusCode::BAD_REQUEST)
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                r#"{"error":{"message":"Invalid signature in thinking block"}}"#,
+                            ))
+                            .unwrap();
+                    }
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "id": "msg_b",
+                                "type": "message",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-5",
+                                "content": [{ "type": "text", "text": "sanitized-ok" }],
+                                "stop_reason": "end_turn",
+                                "usage": { "input_tokens": 10, "output_tokens": 4 }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }),
+            ),
+    )
+    .await;
+
+    let mut data = AppData::default();
+    let node_small = make_provider("node-small", "Small $3.5", &node_b_url, "sk-s", 3.5);
+    let node_large = make_provider("node-large", "Large $80", &node_a_url, "sk-l", 80.0);
+    let node_a = make_provider("node-a", "Node A", &node_a_url, "sk-a", 50.0);
+    let node_b = make_provider("node-b", "Node B", &node_b_url, "sk-b", 50.0);
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    data.providers = vec![node_a, node_b, node_large, node_small];
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-magpie".to_string(),
+        default_group_id: Some("grp-main".to_string()),
+        routing_groups: vec![
+            GatewayRoutingGroup {
+                id: "grp-main".to_string(),
+                name: "语义容灾池".to_string(),
+                enabled: true,
+                strategy: GatewayRoutingStrategy::Priority,
+                model_patterns: vec![
+                    "claude-*".to_string(),
+                    "gpt-*".to_string(),
+                    "fake-200-*".to_string(),
+                    "quota-400-*".to_string(),
+                ],
+                members: vec![
+                    GatewayMember {
+                        provider_id: "node-a".to_string(),
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                    GatewayMember {
+                        provider_id: "node-b".to_string(),
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                ],
+            },
+            GatewayRoutingGroup {
+                id: "grp-drain".to_string(),
+                name: "Drain 余额消耗池".to_string(),
+                enabled: true,
+                strategy: GatewayRoutingStrategy::Drain,
+                model_patterns: vec!["drain-*".to_string()],
+                members: vec![
+                    GatewayMember {
+                        provider_id: "node-large".to_string(),
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                    GatewayMember {
+                        provider_id: "node-small".to_string(),
+                        enabled: true,
+                        ..GatewayMember::default()
+                    },
+                ],
+            },
+        ],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            sticky_session_ttl_secs: 0,
+            notify_on_failover: false,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 模型级缺渠道 404 触发切换至 node-b，但 node-a 对 gpt-4o 仍保持健康未冷却！
+    let model_miss = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-magpie")
+        .json(&json!({
+            "model": "claude-opus-4-6",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(model_miss.status(), StatusCode::OK);
+    assert_eq!(
+        model_miss
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-b")
+    );
+    // 同一节点 node-a 对 gpt-4o 不受 claude-opus-4-6 模型级冷却影响，依旧首选 node-a！
+    let other_model = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-magpie")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_model.status(), StatusCode::OK);
+    assert_eq!(
+        other_model
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-a")
+    );
+
+    // 2. 假 200 SSE 错误首包预检：node-a 返回 200 + `data: {"error":...}`，在提交响应头前无缝切到 node-b！
+    let sse_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-magpie")
+        .json(&json!({
+            "model": "fake-200-sse",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert_eq!(
+        sse_resp
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-b")
+    );
+    let sse_text = sse_resp.text().await.unwrap();
+    assert!(sse_text.contains("recovered-sse"));
+
+    // 3. 解除 node-a 冷却后，验证 HTTP 400 "You're out of extra usage" 触发 Anthropic 切换并自动清洗 thinking 块！
+    manager.clear_cooldowns();
+    let anth_resp = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "bh-gw-magpie")
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 64,
+            "messages": [
+                {"role": "user", "content": "step 1"},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "prior thoughts", "signature": "foreign_sig"},
+                    {"type": "text", "text": "done 1"}
+                ]},
+                {"role": "user", "content": "step 2"}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anth_resp.status(), StatusCode::OK);
+    assert_eq!(
+        anth_resp
+            .headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("node-b")
+    );
+    let anth_json: Value = anth_resp.json().await.unwrap();
+    assert_eq!(anth_json["content"][0]["text"], "sanitized-ok");
+
+    // 4. 验证 Drain 策略优先命中余额最小的 node-small ($3.5) 而非排在前面的 node-large ($80)
+    let drain_preview = manager.preview_route("drain-gpt", Some("openaiChat"));
+    assert_eq!(drain_preview.candidates[0].provider_id, "node-small");
+    assert_eq!(drain_preview.candidates[1].provider_id, "node-large");
 
     manager.stop().await;
 }

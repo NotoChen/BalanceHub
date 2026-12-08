@@ -33,11 +33,15 @@ pub struct CooldownStore {
 }
 
 impl CooldownStore {
-    pub fn record_failure(&self, provider_id: &str, base_secs: u64, reason: String) {
+    fn model_key(provider_id: &str, model: &str) -> String {
+        format!("{provider_id}::{}", model.trim().to_ascii_lowercase())
+    }
+
+    fn insert_failure(&self, key: String, base_secs: u64, reason: String) {
         let now = unix_millis() as i64;
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let consecutive = guard
-            .get(provider_id)
+            .get(&key)
             .filter(|entry| entry.until_ms > now)
             .map(|entry| entry.consecutive.saturating_add(1))
             .unwrap_or(1);
@@ -45,7 +49,7 @@ impl CooldownStore {
         let multiplier = 1u64 << (consecutive.saturating_sub(1).min(2));
         let secs = base_secs.saturating_mul(multiplier).min(900);
         guard.insert(
-            provider_id.to_string(),
+            key,
             CooldownEntry {
                 until_ms: now + (secs as i64) * 1000,
                 reason,
@@ -54,9 +58,32 @@ impl CooldownStore {
         );
     }
 
-    pub fn record_success(&self, provider_id: &str) {
+    pub fn record_failure(&self, provider_id: &str, base_secs: u64, reason: String) {
+        self.insert_failure(provider_id.to_string(), base_secs, reason);
+    }
+
+    /// 仅针对 `(节点, 模型)` 记录短冷却（如某站缺少指定模型或该模型无可用渠道），不误伤同一节点上的其他模型。
+    pub fn record_model_failure(
+        &self,
+        provider_id: &str,
+        model: &str,
+        base_secs: u64,
+        reason: String,
+    ) {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            self.record_failure(provider_id, base_secs, reason);
+            return;
+        }
+        self.insert_failure(Self::model_key(provider_id, trimmed), base_secs, reason);
+    }
+
+    pub fn record_success(&self, provider_id: &str, model: Option<&str>) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(provider_id);
+        if let Some(m) = model.map(str::trim).filter(|v| !v.is_empty()) {
+            guard.remove(&Self::model_key(provider_id, m));
+        }
     }
 
     pub fn remaining_ms(&self, provider_id: &str) -> Option<i64> {
@@ -68,14 +95,38 @@ impl CooldownStore {
             .map(|entry| entry.until_ms - now)
     }
 
+    /// 检查节点整体冷却或针对特定模型的局部冷却，返回更长的剩余冷却毫秒数。
+    pub fn remaining_ms_for(&self, provider_id: &str, model: &str) -> Option<i64> {
+        let now = unix_millis() as i64;
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let provider_rem = guard
+            .get(provider_id)
+            .filter(|entry| entry.until_ms > now)
+            .map(|entry| entry.until_ms - now);
+        let model_rem = if model.trim().is_empty() {
+            None
+        } else {
+            guard
+                .get(&Self::model_key(provider_id, model))
+                .filter(|entry| entry.until_ms > now)
+                .map(|entry| entry.until_ms - now)
+        };
+        match (provider_rem, model_rem) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
     pub fn clear_all(&self) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard.clear();
     }
 
     pub fn clear_provider(&self, provider_id: &str) {
+        let prefix = format!("{provider_id}::");
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(provider_id);
+        guard.retain(|k, _| k != provider_id && !k.starts_with(&prefix));
     }
 
     pub fn snapshot(&self, provider_names: &HashMap<String, String>) -> Vec<GatewayCooldownInfo> {
@@ -84,16 +135,27 @@ impl CooldownStore {
         guard.retain(|_, entry| entry.until_ms > now);
         let mut result: Vec<GatewayCooldownInfo> = guard
             .iter()
-            .map(|(provider_id, entry)| GatewayCooldownInfo {
-                provider_id: provider_id.clone(),
-                provider_name: provider_names
-                    .get(provider_id)
+            .map(|(key, entry)| {
+                let (real_provider_id, scoped_model) = match key.split_once("::") {
+                    Some((pid, model)) => (pid, Some(model)),
+                    None => (key.as_str(), None),
+                };
+                let base_name = provider_names
+                    .get(real_provider_id)
                     .cloned()
                     .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| provider_id.clone()),
-                reason: entry.reason.clone(),
-                remaining_secs: ((entry.until_ms - now).max(0) as u64).div_ceil(1000),
-                until_ms: entry.until_ms,
+                    .unwrap_or_else(|| real_provider_id.to_string());
+                let reason = match scoped_model {
+                    Some(model) => format!("[{model}] {}", entry.reason),
+                    None => entry.reason.clone(),
+                };
+                GatewayCooldownInfo {
+                    provider_id: real_provider_id.to_string(),
+                    provider_name: base_name,
+                    reason,
+                    remaining_secs: ((entry.until_ms - now).max(0) as u64).div_ceil(1000),
+                    until_ms: entry.until_ms,
+                }
             })
             .collect();
         result.sort_by_key(|item| item.until_ms);

@@ -70,6 +70,8 @@ pub enum GatewayRoutingStrategy {
     Cheapest,
     /// 在全部健康成员间轮询分摊负载。
     RoundRobin,
+    /// 余额消耗优先（借鉴 Magpie Drain）：优先消耗剩余额度最少的健康节点，清完零星/临期额度后再动用大池或无限额站点。
+    Drain,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

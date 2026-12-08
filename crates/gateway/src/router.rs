@@ -313,7 +313,8 @@ pub fn select_candidates(
     let mut cooled: Vec<RoutedCandidate> = Vec::new();
 
     for member in pool.members {
-        let cooled_remaining_ms = cooldowns.remaining_ms(&member.provider.identity.id);
+        let cooled_remaining_ms =
+            cooldowns.remaining_ms_for(&member.provider.identity.id, &member.target_model);
         let active_in_flight = concurrency
             .map(|tracker| tracker.active_for(&member.provider.identity.id))
             .unwrap_or(0);
@@ -383,6 +384,27 @@ pub fn select_candidates(
                     active.rotate_left(pick_idx);
                 }
             }
+        }
+        GatewayRoutingStrategy::Drain => {
+            // 余额消耗优先（借鉴 Magpie Drain）：已知正余额按升序排列，先清零星/临期余额，无限额与未知余额留作兜底。
+            active.sort_by(|left, right| {
+                let rank = |p: &Provider| -> (u8, f64) {
+                    if p.quota.unlimited {
+                        (2, f64::INFINITY)
+                    } else if p.quota.known && p.quota.available > 0.0 {
+                        (0, p.quota.available)
+                    } else {
+                        (1, f64::INFINITY)
+                    }
+                };
+                let (lt, lb) = rank(&left.provider);
+                let (rt, rb) = rank(&right.provider);
+                lt.cmp(&rt).then_with(|| lb.total_cmp(&rb)).then_with(|| {
+                    let ls = provider_health_score(&left.provider, &left.target_model);
+                    let rs = provider_health_score(&right.provider, &right.target_model);
+                    rs.cmp(&ls)
+                })
+            });
         }
     }
 

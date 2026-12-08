@@ -148,17 +148,21 @@ pub fn build_upstream_headers(
 /// 为同协议透传请求准备最终请求体：
 /// 1. 当路由别名或成员覆写了模型名时，无损替换 `model` 字段；
 /// 2. 当为流式 OpenAI Chat 请求且调用方未显式关闭 `stream_options.include_usage` 时，
-///    自动补齐 `include_usage: true`，确保用量统计与 24h 预算护栏能够采集流式 Token。
+///    自动补齐 `include_usage: true`，确保用量统计与 24h 预算护栏能够采集流式 Token；
+/// 3. 当为 Anthropic Messages 请求时，自动清理空 `thinking` 块；若处于故障转移（`is_failover`），
+///    进一步剥离跨节点带签名的 `thinking`/`redacted_thinking` 块，避免备份节点因签名不匹配返回 400（借鉴 Magpie）。
 pub fn prepare_passthrough_body(
     body: &[u8],
     protocol: GatewayProtocol,
     original_model: &str,
     target_model: &str,
     is_stream: bool,
+    is_failover: bool,
 ) -> Vec<u8> {
     let need_model_rewrite = original_model != target_model && !target_model.trim().is_empty();
     let need_usage_opt = protocol == GatewayProtocol::OpenAiChat && is_stream;
-    if !need_model_rewrite && !need_usage_opt {
+    let need_anthropic_sanitize = protocol == GatewayProtocol::AnthropicMessages;
+    if !need_model_rewrite && !need_usage_opt && !need_anthropic_sanitize {
         return body.to_vec();
     }
     let Ok(mut json) = serde_json::from_slice::<Value>(body) else {
@@ -187,14 +191,165 @@ pub fn prepare_passthrough_body(
             _ => {}
         }
     }
+    if need_anthropic_sanitize && sanitize_anthropic_thinking_blocks(map, is_failover) {
+        mutated = true;
+    }
     if !mutated {
         return body.to_vec();
     }
     serde_json::to_vec(&json).unwrap_or_else(|_| body.to_vec())
 }
 
-pub fn should_failover_status(status: u16) -> bool {
-    status == 429 || status == 401 || status == 402 || status == 403 || status >= 500
+/// 清理 Anthropic `messages` 中的空 `thinking` 块；在跨节点故障转移时剥离外部 `thinking`/`redacted_thinking` 块防止签名 400。
+fn sanitize_anthropic_thinking_blocks(
+    root: &mut serde_json::Map<String, Value>,
+    strip_all_thinking: bool,
+) -> bool {
+    let Some(Value::Array(messages)) = root.get_mut("messages") else {
+        return false;
+    };
+    let mut changed = false;
+    for msg in messages.iter_mut() {
+        let Some(content_val) = msg.get_mut("content") else {
+            continue;
+        };
+        let Value::Array(blocks) = content_val else {
+            continue;
+        };
+        let before = blocks.len();
+        blocks.retain(|block| {
+            let block_type = block.get("type").and_then(Value::as_str).unwrap_or("");
+            if block_type == "thinking" {
+                if strip_all_thinking {
+                    return false;
+                }
+                let text = block.get("thinking").and_then(Value::as_str).unwrap_or("");
+                return !text.trim().is_empty();
+            }
+            if block_type == "redacted_thinking" && strip_all_thinking {
+                return false;
+            }
+            true
+        });
+        if blocks.len() != before {
+            changed = true;
+            if blocks.is_empty() {
+                blocks.push(serde_json::json!({ "type": "text", "text": "..." }));
+            }
+        }
+    }
+    changed
+}
+
+/// 上游错误语义分类（借鉴 Magpie `fallback.go`）：区分限流、额度耗尽、单模型缺渠道、鉴权、服务端错误与不可重试的客户端错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamFailureKind {
+    ClientNonRetryable,
+    RateLimited,
+    QuotaExhausted,
+    ModelUnavailable,
+    AuthError,
+    ServerError,
+}
+
+impl UpstreamFailureKind {
+    pub fn should_failover(self) -> bool {
+        !matches!(self, Self::ClientNonRetryable)
+    }
+}
+
+/// 基于 HTTP 状态码与上游错误正文综合判定故障语义，避免把 `"out of extra usage"`、`"余额不足"`、
+/// `"无可用渠道"` 等中转站非标准 400/404 误判为不可切换的客户端参数错误。
+pub fn classify_upstream_failure(status: u16, body: &[u8]) -> UpstreamFailureKind {
+    let text = String::from_utf8_lossy(&body[..body.len().min(2048)]).to_ascii_lowercase();
+
+    let looks_like_quota = [
+        "insufficient_quota",
+        "quota exceeded",
+        "exceeded your current quota",
+        "out of extra usage",
+        "credit balance is too low",
+        "insufficient balance",
+        "insufficient_user_quota",
+        "余额不足",
+        "额度不足",
+        "额度已用尽",
+        "配额不足",
+        "billing hard limit",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+
+    let looks_like_rate = [
+        "rate_limit",
+        "rate limit",
+        "too many requests",
+        "overloaded_error",
+        "server is overloaded",
+        "requests per minute",
+        "tokens per minute",
+        "请求过于频繁",
+        "并发上限",
+        "负载过高",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+
+    let looks_like_model_missing = [
+        "model_not_found",
+        "model not found",
+        "no available channel",
+        "does not exist or you do not have access",
+        "无可用渠道",
+        "不支持该模型",
+        "当前分组负载已饱和",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+
+    if status == 402 || looks_like_quota {
+        return UpstreamFailureKind::QuotaExhausted;
+    }
+    if status == 429 || status == 529 || looks_like_rate {
+        return UpstreamFailureKind::RateLimited;
+    }
+    if looks_like_model_missing && matches!(status, 400 | 403 | 404 | 500 | 502 | 503) {
+        return UpstreamFailureKind::ModelUnavailable;
+    }
+    if status == 401 || status == 403 {
+        return UpstreamFailureKind::AuthError;
+    }
+    if status == 408 || status >= 500 {
+        return UpstreamFailureKind::ServerError;
+    }
+    UpstreamFailureKind::ClientNonRetryable
+}
+
+/// 识别部分中转站返回 HTTP 200 SSE 却在首包吐出错误 JSON / `event: error` 的假成功流。
+pub fn detect_fake_200_stream_error(first_chunk: &[u8]) -> Option<(UpstreamFailureKind, String)> {
+    let raw = std::str::from_utf8(&first_chunk[..first_chunk.len().min(2048)]).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("\"choices\"")
+        || trimmed.contains("\"content_block_")
+        || trimmed.contains("\"message_start\"")
+        || trimmed.contains("\"response.created\"")
+    {
+        return None;
+    }
+    let looks_like_error_frame = trimmed.starts_with("{\"error\"")
+        || trimmed.starts_with("data: {\"error\"")
+        || trimmed.starts_with("event: error");
+    if !looks_like_error_frame {
+        return None;
+    }
+    let kind = match classify_upstream_failure(500, trimmed.as_bytes()) {
+        UpstreamFailureKind::ClientNonRetryable => UpstreamFailureKind::ServerError,
+        other => other,
+    };
+    Some((kind, "上游 200 流首包返回错误事件".to_string()))
 }
 
 #[cfg(test)]
@@ -232,6 +387,7 @@ mod tests {
             "alias-gpt",
             "gpt-4o",
             true,
+            false,
         );
         let parsed: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(parsed["model"], "gpt-4o");
@@ -245,8 +401,59 @@ mod tests {
             "gpt-4o",
             "gpt-4o",
             true,
+            false,
         );
         let kept_val: Value = serde_json::from_slice(&kept).unwrap();
         assert_eq!(kept_val["stream_options"]["include_usage"], false);
+    }
+
+    #[test]
+    fn classifies_quota_400_model_missing_and_sanitizes_thinking_on_failover() {
+        assert_eq!(
+            classify_upstream_failure(400, br#"{"error":{"message":"You're out of extra usage"}}"#),
+            UpstreamFailureKind::QuotaExhausted
+        );
+        assert_eq!(
+            classify_upstream_failure(
+                404,
+                r#"{"error":{"message":"当前模型无可用渠道"}}"#.as_bytes()
+            ),
+            UpstreamFailureKind::ModelUnavailable
+        );
+        assert_eq!(
+            classify_upstream_failure(400, br#"{"error":{"message":"invalid json syntax"}}"#),
+            UpstreamFailureKind::ClientNonRetryable
+        );
+
+        let anth = br#"{"model":"claude-sonnet-4-5","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"s0"},{"type":"thinking","thinking":"deep","signature":"s1"},{"type":"text","text":"answer"}]}]}"#;
+        let normal = prepare_passthrough_body(
+            anth,
+            GatewayProtocol::AnthropicMessages,
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-5",
+            false,
+            false,
+        );
+        let normal_val: Value = serde_json::from_slice(&normal).unwrap();
+        assert_eq!(
+            normal_val["messages"][0]["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let failover = prepare_passthrough_body(
+            anth,
+            GatewayProtocol::AnthropicMessages,
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-5",
+            false,
+            true,
+        );
+        let failover_val: Value = serde_json::from_slice(&failover).unwrap();
+        let blocks = failover_val["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "text");
     }
 }

@@ -35,8 +35,9 @@ use crate::{
         ChatToResponsesSseTranslator,
     },
     upstream::{
-        build_upstream_client, build_upstream_headers, prepare_passthrough_body,
-        resolve_upstream_api_key, resolve_upstream_url, should_failover_status, GatewayProtocol,
+        build_upstream_client, build_upstream_headers, classify_upstream_failure,
+        detect_fake_200_stream_error, prepare_passthrough_body, resolve_upstream_api_key,
+        resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
     },
     usage::{estimate_cost_usd, extract_usage_from_value, SseUsageTracker},
 };
@@ -541,6 +542,7 @@ async fn forward_anthropic_count_tokens(
             &requested_model,
             &candidate.target_model,
             false,
+            false,
         );
 
         if let Ok(resp) = client
@@ -658,16 +660,40 @@ fn extract_first_text(value: &Value, max_bytes: usize) -> String {
     out
 }
 
+/// 剥离常见编码 Agent 注入在首条用户消息中的模板化环境块（如 `<system-reminder>`、`<environment_context>`），
+/// 避免不同会话因共享相同工作区前导文本导致粘性指纹碰撞（借鉴 Magpie Issue #3938 修复思路）。
+fn strip_agent_boilerplate(input: &str) -> String {
+    let mut current = input.to_string();
+    for (open, close) in [
+        ("<system-reminder>", "</system-reminder>"),
+        ("<environment_context>", "</environment_context>"),
+        ("<ide_opened_file>", "</ide_opened_file>"),
+    ] {
+        while let Some(start) = current.find(open) {
+            if let Some(rel_end) = current[start..].find(close) {
+                let end = start + rel_end + close.len();
+                current.replace_range(start..end, " ");
+            } else {
+                break;
+            }
+        }
+    }
+    current.trim().to_string()
+}
+
 /// 提取稳定的会话亲和键，用于 Prompt-Cache 粘性路由。
 fn extract_session_key(
     headers: &HeaderMap,
     body: Option<&Value>,
     protocol: GatewayProtocol,
     resolved_model: &str,
+    forced_group_id: Option<&str>,
 ) -> Option<String> {
+    let scope = forced_group_id.unwrap_or("*");
     for header_name in [
         "x-session-id",
         "x-claude-session-id",
+        "session-id",
         "session_id",
         "x-conversation-id",
     ] {
@@ -678,7 +704,7 @@ fn extract_session_key(
             .filter(|v| !v.is_empty())
         {
             return Some(format!(
-                "hdr:{}:{resolved_model}:{value}",
+                "hdr:{scope}:{}:{resolved_model}:{value}",
                 protocol.as_str()
             ));
         }
@@ -692,7 +718,7 @@ fn extract_session_key(
         .filter(|v| !v.is_empty())
     {
         return Some(format!(
-            "pck:{}:{resolved_model}:{cache_key}",
+            "pck:{scope}:{}:{resolved_model}:{cache_key}",
             protocol.as_str()
         ));
     }
@@ -705,13 +731,15 @@ fn extract_session_key(
         .filter(|v| !v.is_empty())
     {
         return Some(format!(
-            "usr:{}:{resolved_model}:{user_id}",
+            "usr:{scope}:{}:{resolved_model}:{user_id}",
             protocol.as_str()
         ));
     }
 
-    // 兜底：基于 system + 首条 user 消息前缀构造确定性会话指纹，同一长对话的多轮请求自然命中同一节点。
+    // 兜底：剥离环境样板后基于 system + 首条实质性 user 消息构造确定性会话指纹。
     let mut seed = String::new();
+    seed.push_str(scope);
+    seed.push('|');
     seed.push_str(protocol.as_str());
     seed.push('|');
     seed.push_str(resolved_model);
@@ -723,21 +751,120 @@ fn extract_session_key(
     }
     seed.push('|');
     if let Some(messages) = body.get("messages").and_then(Value::as_array) {
-        if let Some(first_user) = messages
+        for msg in messages
             .iter()
-            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-            .and_then(|m| m.get("content"))
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
         {
-            seed.push_str(&extract_first_text(first_user, 256));
+            if let Some(content) = msg.get("content") {
+                let raw = extract_first_text(content, 512);
+                let cleaned = strip_agent_boilerplate(&raw);
+                if !cleaned.is_empty() {
+                    let mut end = cleaned.len().min(256);
+                    while end > 0 && !cleaned.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    seed.push_str(&cleaned[..end]);
+                    break;
+                }
+            }
         }
     } else if let Some(input) = body.get("input") {
-        seed.push_str(&extract_first_text(input, 256));
+        let raw = extract_first_text(input, 512);
+        let cleaned = strip_agent_boilerplate(&raw);
+        let mut end = cleaned.len().min(256);
+        while end > 0 && !cleaned.is_char_boundary(end) {
+            end -= 1;
+        }
+        seed.push_str(&cleaned[..end]);
     }
 
-    if seed.len() <= protocol.as_str().len() + resolved_model.len() + 3 {
+    if seed.len() <= scope.len() + protocol.as_str().len() + resolved_model.len() + 4 {
         return None;
     }
     Some(format!("fp:{:016x}", fnv1a_64(seed.as_bytes())))
+}
+
+/// 包装已预检首块字节的上游流，并在静默超过 15 秒时输出 SSE `: keepalive\n\n` 心跳（借鉴 Magpie `keepQuiet`）。
+struct BufferedUpstreamResponse {
+    first_chunk: Option<Bytes>,
+    resp: reqwest::Response,
+}
+
+enum StreamReadOutcome {
+    Chunk(Bytes),
+    Keepalive,
+    Eof,
+    Error(reqwest::Error),
+}
+
+impl BufferedUpstreamResponse {
+    async fn next_chunk_or_keepalive(&mut self) -> StreamReadOutcome {
+        if let Some(chunk) = self.first_chunk.take() {
+            return StreamReadOutcome::Chunk(chunk);
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(15), self.resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => StreamReadOutcome::Chunk(chunk),
+            Ok(Ok(None)) => StreamReadOutcome::Eof,
+            Ok(Err(err)) => StreamReadOutcome::Error(err),
+            Err(_) => StreamReadOutcome::Keepalive,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_upstream_cooldown(
+    state: &GatewayAppState,
+    data: &balancehub_core::models::AppData,
+    provider_id: &str,
+    provider_name: &str,
+    target_model: &str,
+    kind: UpstreamFailureKind,
+    retry_after_secs: Option<u64>,
+    reason: String,
+) {
+    let failover = &data.settings.gateway.failover;
+    let cooldown_secs = match kind {
+        UpstreamFailureKind::QuotaExhausted => failover.cooldown_429_secs.max(180),
+        UpstreamFailureKind::RateLimited => retry_after_secs.unwrap_or(failover.cooldown_429_secs),
+        UpstreamFailureKind::ModelUnavailable => 120,
+        UpstreamFailureKind::AuthError | UpstreamFailureKind::ServerError => {
+            failover.cooldown_5xx_secs
+        }
+        UpstreamFailureKind::ClientNonRetryable => return,
+    };
+
+    if kind == UpstreamFailureKind::ModelUnavailable {
+        // 单模型缺渠道仅做 (节点, 模型) 级短冷却，不影响该站点其他模型和粘性会话。
+        state.cooldowns.record_model_failure(
+            provider_id,
+            target_model,
+            cooldown_secs,
+            reason.clone(),
+        );
+    } else {
+        state
+            .cooldowns
+            .record_failure(provider_id, cooldown_secs, reason.clone());
+        state.sticky_sessions.invalidate_provider(provider_id);
+    }
+
+    if failover.notify_on_failover && kind != UpstreamFailureKind::ModelUnavailable {
+        let settings_clone = data.settings.clone();
+        let throttle_key = format!("gateway:cooldown:{provider_id}");
+        let title = format!("BalanceHub 本地网关节点冷却：{provider_name}");
+        let body = format!(
+            "节点 **{provider_name}** 在转发模型 `{target_model}` 时触发 **{reason}**，已自动冷却 {cooldown_secs} 秒并切换下一健康节点。"
+        );
+        tokio::spawn(async move {
+            let _ = balancehub_core::services::notifications::send_throttled_system_notification(
+                &settings_clone,
+                &throttle_key,
+                title,
+                body,
+            )
+            .await;
+        });
+    }
 }
 
 async fn forward_inference(
@@ -859,6 +986,7 @@ async fn forward_inference(
             parsed_body.as_ref(),
             protocol,
             &resolved_for_session,
+            forced_group_id.as_deref(),
         )
     } else {
         None
@@ -1034,6 +1162,7 @@ async fn forward_inference(
                 &requested_model,
                 &candidate.target_model,
                 is_stream,
+                attempt_idx > 0,
             ),
         };
 
@@ -1103,56 +1232,140 @@ async fn forward_inference(
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
 
-        if should_failover_status(status_u16) {
+        let mut response_opt = Some(response);
+        let mut pre_read_error_body: Option<Bytes> = None;
+        if !status.is_success() {
+            let err_resp = response_opt.take().expect("response present");
             let retry_after_secs = if status_u16 == 429 {
-                parse_retry_after_secs(response.headers())
+                parse_retry_after_secs(err_resp.headers())
             } else {
                 None
             };
-            let cooldown_secs = if status_u16 == 429 {
-                retry_after_secs.unwrap_or(data.settings.gateway.failover.cooldown_429_secs)
-            } else {
-                data.settings.gateway.failover.cooldown_5xx_secs
-            };
-            let err_bytes = response.bytes().await.unwrap_or_default();
-            let reason = match retry_after_secs {
-                Some(secs) => format!("HTTP 429 (Retry-After {secs}s)"),
-                None => format!("HTTP {status_u16}"),
-            };
-            state
-                .cooldowns
-                .record_failure(&provider_id, cooldown_secs, reason.clone());
-            state.sticky_sessions.invalidate_provider(&provider_id);
-            if data.settings.gateway.failover.notify_on_failover {
-                let settings_clone = data.settings.clone();
-                let throttle_key = format!("gateway:cooldown:{provider_id}");
-                let title = format!("BalanceHub 本地网关节点冷却：{provider_name}");
-                let body = format!(
-                        "节点 **{provider_name}** 在转发模型 `{}` 时返回 **{reason}**，已自动冷却 {} 秒并切换下一健康节点。",
-                        candidate.target_model, cooldown_secs
-                    );
-                tokio::spawn(async move {
-                    let _ =
-                            balancehub_core::services::notifications::send_throttled_system_notification(
-                                &settings_clone,
-                                &throttle_key,
-                                title,
-                                body,
-                            )
-                            .await;
-                });
+            let err_bytes = err_resp.bytes().await.unwrap_or_default();
+            let failure_kind = classify_upstream_failure(status_u16, &err_bytes);
+            if failure_kind.should_failover() {
+                let reason = match (failure_kind, retry_after_secs) {
+                    (UpstreamFailureKind::RateLimited, Some(secs)) => {
+                        format!("HTTP {status_u16} (Retry-After {secs}s)")
+                    }
+                    (UpstreamFailureKind::QuotaExhausted, _) => {
+                        format!("HTTP {status_u16} (额度/配额耗尽)")
+                    }
+                    (UpstreamFailureKind::ModelUnavailable, _) => {
+                        format!("HTTP {status_u16} (模型无可用渠道)")
+                    }
+                    _ => format!("HTTP {status_u16}"),
+                };
+                apply_upstream_cooldown(
+                    &state,
+                    &data,
+                    &provider_id,
+                    &provider_name,
+                    &candidate.target_model,
+                    failure_kind,
+                    retry_after_secs,
+                    reason.clone(),
+                );
+                let chain_tag = match failure_kind {
+                    UpstreamFailureKind::QuotaExhausted => format!("{provider_name}(额度不足)"),
+                    UpstreamFailureKind::ModelUnavailable => format!("{provider_name}(无此模型)"),
+                    _ => format!("{provider_name}({status_u16})"),
+                };
+                failover_chain.push(chain_tag);
+                last_status = status;
+                last_error_message = format!("{provider_name} 返回 {reason}");
+                last_error_body = Some(err_bytes);
+                last_error_content_type = content_type;
+                continue;
             }
-            failover_chain.push(format!("{provider_name}({status_u16})"));
-            last_status = status;
-            last_error_message = format!("{provider_name} 返回 {reason}");
-            last_error_body = Some(err_bytes);
-            last_error_content_type = content_type;
-            continue;
+            pre_read_error_body = Some(err_bytes);
         }
 
-        // 成功命中上游（或收到 400 等客户端参数错误，不适合切换节点），直接回传。
+        let response_is_stream = status.is_success()
+            && (is_stream
+                || content_type
+                    .as_ref()
+                    .and_then(|v| v.to_str().ok())
+                    .map(|ct| ct.contains("text/event-stream"))
+                    .unwrap_or(false));
+
+        // 若为流式成功响应，在提交 HTTP 200 响应头前预检首块字节：
+        // 若上游吐出假 200 错误事件或 0 字节 EOF，仍可零感知切换到下一健康节点（借鉴 Magpie）。
+        let buffered_stream_resp = if response_is_stream {
+            let mut stream_resp = response_opt.take().expect("response present");
+            match stream_resp.chunk().await {
+                Ok(Some(first_chunk)) => {
+                    if let Some((fake_kind, fake_reason)) =
+                        detect_fake_200_stream_error(&first_chunk)
+                    {
+                        apply_upstream_cooldown(
+                            &state,
+                            &data,
+                            &provider_id,
+                            &provider_name,
+                            &candidate.target_model,
+                            fake_kind,
+                            None,
+                            fake_reason.clone(),
+                        );
+                        failover_chain.push(format!("{provider_name}(假200流错)"));
+                        last_status = StatusCode::BAD_GATEWAY;
+                        last_error_message = format!("{provider_name} 返回 {fake_reason}");
+                        last_error_body = Some(first_chunk);
+                        last_error_content_type = content_type;
+                        continue;
+                    }
+                    Some(BufferedUpstreamResponse {
+                        first_chunk: Some(first_chunk),
+                        resp: stream_resp,
+                    })
+                }
+                Ok(None) => {
+                    let reason = "上游 200 空流 (0 字节 EOF)".to_string();
+                    apply_upstream_cooldown(
+                        &state,
+                        &data,
+                        &provider_id,
+                        &provider_name,
+                        &candidate.target_model,
+                        UpstreamFailureKind::ServerError,
+                        None,
+                        reason.clone(),
+                    );
+                    failover_chain.push(format!("{provider_name}(空流EOF)"));
+                    last_status = StatusCode::BAD_GATEWAY;
+                    last_error_message = format!("{provider_name} {reason}");
+                    last_error_body = None;
+                    continue;
+                }
+                Err(err) => {
+                    let reason = format!("首包读取中断: {err}");
+                    apply_upstream_cooldown(
+                        &state,
+                        &data,
+                        &provider_id,
+                        &provider_name,
+                        &candidate.target_model,
+                        UpstreamFailureKind::ServerError,
+                        None,
+                        reason.clone(),
+                    );
+                    failover_chain.push(format!("{provider_name}(首包异常)"));
+                    last_status = StatusCode::BAD_GATEWAY;
+                    last_error_message = format!("{provider_name} {reason}");
+                    last_error_body = None;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        // 成功命中上游（或收到不可重试的客户端参数错误），记录健康态并提交响应。
         if status.is_success() {
-            state.cooldowns.record_success(&provider_id);
+            state
+                .cooldowns
+                .record_success(&provider_id, Some(&candidate.target_model));
             if let Some(key) = session_key.as_deref() {
                 state
                     .sticky_sessions
@@ -1163,12 +1376,6 @@ async fn forward_inference(
 
         let ttft_ms = started.elapsed().as_millis() as u64;
         let failover_count = attempt_idx as u8;
-        let response_is_stream = is_stream
-            || content_type
-                .as_ref()
-                .and_then(|v| v.to_str().ok())
-                .map(|ct| ct.contains("text/event-stream"))
-                .unwrap_or(false);
 
         let mut builder = Response::builder().status(status);
         if is_translated {
@@ -1208,8 +1415,8 @@ async fn forward_inference(
             }
         }
 
-        if response_is_stream {
-            // 流式透传或跨协议流式翻译：边读边吐，在流结束时落盘耗时、Token 与估算费用。
+        if let Some(buffered_resp) = buffered_stream_resp {
+            // 流式透传或跨协议流式翻译：边读边吐（含 15s SSE 心跳保活），在流结束时落盘耗时、Token 与估算费用。
             let telemetry = Arc::clone(&state.telemetry);
             let provider_snapshot = provider.clone();
             let resolved_model_for_cost = candidate.target_model.clone();
@@ -1247,7 +1454,7 @@ async fn forward_inference(
                     });
                 let body_stream = stream::unfold(
                     (
-                        response,
+                        buffered_resp,
                         translator,
                         Some((record_base, in_flight_guard)),
                         telemetry,
@@ -1265,8 +1472,8 @@ async fn forward_inference(
                         started,
                     )| async move {
                         loop {
-                            match resp.chunk().await {
-                                Ok(Some(chunk)) => {
+                            match resp.next_chunk_or_keepalive().await {
+                                StreamReadOutcome::Chunk(chunk) => {
                                     let out = translator.feed(&chunk);
                                     if out.is_empty() {
                                         continue;
@@ -1284,7 +1491,23 @@ async fn forward_inference(
                                         ),
                                     ));
                                 }
-                                Ok(None) => {
+                                StreamReadOutcome::Keepalive => {
+                                    return Some((
+                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                                            b": keepalive\n\n",
+                                        )),
+                                        (
+                                            resp,
+                                            translator,
+                                            record_opt,
+                                            telemetry,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                                StreamReadOutcome::Eof => {
                                     let (tail, usage) = translator.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1311,7 +1534,7 @@ async fn forward_inference(
                                     }
                                     return None;
                                 }
-                                Err(err) => {
+                                StreamReadOutcome::Error(err) => {
                                     let (_, usage) = translator.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1356,7 +1579,7 @@ async fn forward_inference(
                     });
                 let body_stream = stream::unfold(
                     (
-                        response,
+                        buffered_resp,
                         translator,
                         Some((record_base, in_flight_guard)),
                         telemetry,
@@ -1374,8 +1597,8 @@ async fn forward_inference(
                         started,
                     )| async move {
                         loop {
-                            match resp.chunk().await {
-                                Ok(Some(chunk)) => {
+                            match resp.next_chunk_or_keepalive().await {
+                                StreamReadOutcome::Chunk(chunk) => {
                                     let out = translator.feed(&chunk);
                                     if out.is_empty() {
                                         continue;
@@ -1393,7 +1616,23 @@ async fn forward_inference(
                                         ),
                                     ));
                                 }
-                                Ok(None) => {
+                                StreamReadOutcome::Keepalive => {
+                                    return Some((
+                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                                            b": keepalive\n\n",
+                                        )),
+                                        (
+                                            resp,
+                                            translator,
+                                            record_opt,
+                                            telemetry,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                                StreamReadOutcome::Eof => {
                                     let (tail, usage) = translator.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1420,7 +1659,7 @@ async fn forward_inference(
                                     }
                                     return None;
                                 }
-                                Err(err) => {
+                                StreamReadOutcome::Error(err) => {
                                     let (_, usage) = translator.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1465,7 +1704,7 @@ async fn forward_inference(
                     });
                 let body_stream = stream::unfold(
                     (
-                        response,
+                        buffered_resp,
                         translator,
                         Some((record_base, in_flight_guard)),
                         telemetry,
@@ -1483,8 +1722,8 @@ async fn forward_inference(
                         started,
                     )| async move {
                         loop {
-                            match resp.chunk().await {
-                                Ok(Some(chunk)) => {
+                            match resp.next_chunk_or_keepalive().await {
+                                StreamReadOutcome::Chunk(chunk) => {
                                     let out = translator.feed(&chunk);
                                     if out.is_empty() {
                                         continue;
@@ -1502,7 +1741,23 @@ async fn forward_inference(
                                         ),
                                     ));
                                 }
-                                Ok(None) => {
+                                StreamReadOutcome::Keepalive => {
+                                    return Some((
+                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                                            b": keepalive\n\n",
+                                        )),
+                                        (
+                                            resp,
+                                            translator,
+                                            record_opt,
+                                            telemetry,
+                                            provider_snap,
+                                            cost_model,
+                                            started,
+                                        ),
+                                    ));
+                                }
+                                StreamReadOutcome::Eof => {
                                     let (tail, usage) = translator.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1529,7 +1784,7 @@ async fn forward_inference(
                                     }
                                     return None;
                                 }
-                                Err(err) => {
+                                StreamReadOutcome::Error(err) => {
                                     let (_, usage) = translator.finish();
                                     if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                         rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1568,7 +1823,7 @@ async fn forward_inference(
             let tracker = SseUsageTracker::new(effective_protocol);
             let body_stream = stream::unfold(
                 (
-                    response,
+                    buffered_resp,
                     tracker,
                     Some((record_base, in_flight_guard)),
                     telemetry,
@@ -1585,8 +1840,8 @@ async fn forward_inference(
                     cost_model,
                     started,
                 )| async move {
-                    match resp.chunk().await {
-                        Ok(Some(chunk)) => {
+                    match resp.next_chunk_or_keepalive().await {
+                        StreamReadOutcome::Chunk(chunk) => {
                             tracker.feed(&chunk);
                             Some((
                                 Ok::<Bytes, std::io::Error>(chunk),
@@ -1601,7 +1856,19 @@ async fn forward_inference(
                                 ),
                             ))
                         }
-                        Ok(None) => {
+                        StreamReadOutcome::Keepalive => Some((
+                            Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
+                            (
+                                resp,
+                                tracker,
+                                record_opt,
+                                telemetry,
+                                provider_snap,
+                                cost_model,
+                                started,
+                            ),
+                        )),
+                        StreamReadOutcome::Eof => {
                             let usage = tracker.finish();
                             if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                 rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1614,7 +1881,7 @@ async fn forward_inference(
                             }
                             None
                         }
-                        Err(err) => {
+                        StreamReadOutcome::Error(err) => {
                             let usage = tracker.finish();
                             if let Some((mut rec, _in_flight_guard)) = record_opt.take() {
                                 rec.duration_ms = started.elapsed().as_millis() as u64;
@@ -1650,36 +1917,39 @@ async fn forward_inference(
                 });
         }
 
-        let raw_bytes = match response.bytes().await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                let err_msg = format!("读取上游响应体失败: {err}");
-                state.telemetry.record(GatewayRequestRecord {
-                    id: request_id,
-                    timestamp_ms,
-                    protocol: protocol.as_str().to_string(),
-                    requested_model: plan.requested_model,
-                    resolved_model: candidate.target_model.clone(),
-                    group_id: plan.group_id,
-                    group_name: plan.group_name,
-                    provider_id: Some(provider_id),
-                    provider_name: Some(provider_name),
-                    status_code: StatusCode::BAD_GATEWAY.as_u16(),
-                    ttft_ms: Some(ttft_ms),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    failover_count,
-                    failover_chain,
-                    stream: false,
-                    translated: is_translated,
-                    sticky_hit,
-                    input_tokens: None,
-                    output_tokens: None,
-                    cached_tokens: None,
-                    estimated_cost_usd: None,
-                    error: Some(err_msg.clone()),
-                });
-                return json_error(StatusCode::BAD_GATEWAY, &err_msg);
-            }
+        let raw_bytes = match pre_read_error_body {
+            Some(bytes) => bytes,
+            None => match response_opt.take().expect("response present").bytes().await {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    let err_msg = format!("读取上游响应体失败: {err}");
+                    state.telemetry.record(GatewayRequestRecord {
+                        id: request_id,
+                        timestamp_ms,
+                        protocol: protocol.as_str().to_string(),
+                        requested_model: plan.requested_model,
+                        resolved_model: candidate.target_model.clone(),
+                        group_id: plan.group_id,
+                        group_name: plan.group_name,
+                        provider_id: Some(provider_id),
+                        provider_name: Some(provider_name),
+                        status_code: StatusCode::BAD_GATEWAY.as_u16(),
+                        ttft_ms: Some(ttft_ms),
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        failover_count,
+                        failover_chain,
+                        stream: false,
+                        translated: is_translated,
+                        sticky_hit,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cached_tokens: None,
+                        estimated_cost_usd: None,
+                        error: Some(err_msg.clone()),
+                    });
+                    return json_error(StatusCode::BAD_GATEWAY, &err_msg);
+                }
+            },
         };
 
         let (final_bytes, usage) = if is_translated && status.is_success() {
