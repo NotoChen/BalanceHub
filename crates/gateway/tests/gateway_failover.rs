@@ -3721,3 +3721,161 @@ async fn gateway_stream_for_non_stream_recovers_mid_stream_drop_and_emits_reques
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_sse_client_disconnect_records_partial_usage_and_frees_concurrency() {
+    use axum::body::Bytes;
+    use futures_util::stream;
+
+    let slow_anthropic_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            let sse_stream = stream::unfold(0u8, |step| async move {
+                match step {
+                    0 => {
+                        let first = concat!(
+                            "event: message_start\n",
+                            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_abort\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":500,\"cache_read_input_tokens\":2000,\"output_tokens\":0}}}\n\n",
+                            "event: content_block_delta\n",
+                            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n"
+                        );
+                        Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(first.as_bytes())), 1))
+                    }
+                    1 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        let second = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" more\"}}\n\n";
+                        Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(second.as_bytes())), 2))
+                    }
+                    2 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        let done = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+                        Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(done.as_bytes())), 3))
+                    }
+                    _ => None,
+                }
+            });
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(sse_stream))
+                .unwrap()
+        }),
+    ))
+    .await;
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut data = AppData {
+        providers: vec![make_provider(
+            "p-claude-slot",
+            "单并发 Claude 站",
+            &slow_anthropic_upstream,
+            "sk-claude-slot",
+            10.0,
+        )],
+        ..AppData::default()
+    };
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-abort".to_string(),
+        default_group_id: Some("grp-abort".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-abort".to_string(),
+            name: "断连测试池".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["*".to_string()],
+            members: vec![GatewayMember {
+                provider_id: "p-claude-slot".to_string(),
+                upstream_protocol: GatewayUpstreamProtocol::AnthropicMessages,
+                max_concurrency: 1,
+                ..GatewayMember::default()
+            }],
+            ..GatewayRoutingGroup::default()
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            max_attempts: 1,
+            notify_on_failover: false,
+            sticky_session_ttl_secs: 0,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
+
+    // 1. 发起流式请求，读到首块含 `message_start` 用量的 SSE 后立即主动断开客户端连接
+    let mut resp = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "bh-gw-abort")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 128,
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let first_chunk = resp.chunk().await.unwrap().expect("first SSE chunk");
+    assert!(String::from_utf8_lossy(&first_chunk).contains("message_start"));
+    drop(resp);
+
+    // 2. 等待服务端检测到写断连并触发 SseStreamFinalizer::Drop 落盘遥测、释放唯一并发槽
+    let mut abort_logged = false;
+    for _ in 0..30 {
+        let logs = manager.recent_logs(10);
+        if let Some(rec) = logs.first() {
+            if rec
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("客户端中断流式连接")
+            {
+                assert_eq!(rec.input_tokens, Some(2500));
+                assert_eq!(rec.cached_tokens, Some(2000));
+                abort_logged = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        abort_logged,
+        "client mid-stream disconnect must record partial usage and abort error in telemetry"
+    );
+
+    // 3. 验证唯一的 max_concurrency=1 槽位已立即释放，紧接着的新请求可直接命中该站成功完成
+    let next_resp = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "bh-gw-abort")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 128,
+            "stream": true,
+            "messages": [{"role": "user", "content": "second"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(next_resp.status(), StatusCode::OK);
+    let full_text = next_resp.text().await.unwrap();
+    assert!(full_text.contains("message_stop"));
+
+    manager.stop().await;
+}

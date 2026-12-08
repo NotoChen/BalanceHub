@@ -208,6 +208,10 @@ impl SseUsageTracker {
         }
     }
 
+    pub fn snapshot(&self) -> ExtractedUsage {
+        self.usage.clone()
+    }
+
     pub fn finish(&mut self) -> ExtractedUsage {
         let remaining = self.pending.trim().to_string();
         self.pending.clear();

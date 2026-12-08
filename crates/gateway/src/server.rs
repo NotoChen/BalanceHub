@@ -436,6 +436,167 @@ fn gateway_error_response(
     resp
 }
 
+struct BudgetGuardrailSpec<'a> {
+    spent_24h: f64,
+    limit: f64,
+    throttle_key: String,
+    notify_title: String,
+    notify_prefix: String,
+    block_error: String,
+    group_id: Option<String>,
+    group_name: Option<String>,
+    requested_model: &'a str,
+    resolved_model: &'a str,
+}
+
+enum BudgetGuardrailOutcome {
+    Ok,
+    WarnOnly,
+    Blocked(Response),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_budget_guardrail(
+    state: &GatewayAppState,
+    data: &balancehub_core::models::AppData,
+    protocol: GatewayProtocol,
+    request_id: &str,
+    timestamp_ms: i64,
+    started: Instant,
+    is_stream: bool,
+    spec: BudgetGuardrailSpec<'_>,
+) -> BudgetGuardrailOutcome {
+    if spec.spent_24h < spec.limit {
+        return BudgetGuardrailOutcome::Ok;
+    }
+    let is_block = matches!(
+        data.settings.gateway.failover.budget_action,
+        GatewayBudgetAction::Block
+    );
+    if data.settings.gateway.failover.notify_on_failover {
+        let settings_clone = data.settings.clone();
+        let throttle_key = spec.throttle_key;
+        let title = spec.notify_title;
+        let body = format!(
+            "{}近 24 小时估算消费 **${:.4}** 已达到上限 **${:.2}**（动作：{}）。",
+            spec.notify_prefix,
+            spec.spent_24h,
+            spec.limit,
+            if is_block {
+                "熔断拦截"
+            } else {
+                "仅告警提醒"
+            }
+        );
+        tokio::spawn(async move {
+            let _ = balancehub_core::services::notifications::send_throttled_system_notification(
+                &settings_clone,
+                &throttle_key,
+                title,
+                body,
+            )
+            .await;
+        });
+    }
+    if !is_block {
+        return BudgetGuardrailOutcome::WarnOnly;
+    }
+    state.telemetry.record(GatewayRequestRecord {
+        id: request_id.to_string(),
+        timestamp_ms,
+        protocol: protocol.as_str().to_string(),
+        requested_model: spec.requested_model.to_string(),
+        resolved_model: spec.resolved_model.to_string(),
+        group_id: spec.group_id,
+        group_name: spec.group_name,
+        provider_id: None,
+        provider_name: None,
+        status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+        ttft_ms: None,
+        duration_ms: started.elapsed().as_millis() as u64,
+        failover_count: 0,
+        failover_chain: Vec::new(),
+        stream: is_stream,
+        translated: false,
+        sticky_hit: false,
+        intent_offloaded: false,
+        input_tokens: None,
+        output_tokens: None,
+        cached_tokens: None,
+        estimated_cost_usd: None,
+        cache_saved_usd: None,
+        error: Some(spec.block_error.clone()),
+    });
+    BudgetGuardrailOutcome::Blocked(gateway_error_response(
+        protocol,
+        StatusCode::TOO_MANY_REQUESTS,
+        &spec.block_error,
+        request_id,
+    ))
+}
+
+async fn aggregate_buffered_sse_stream(
+    mut buffered_resp: BufferedUpstreamResponse,
+    protocol: GatewayProtocol,
+    target_model: &str,
+) -> Result<(Vec<u8>, crate::usage::ExtractedUsage), (&'static str, String)> {
+    let mut aggregator = match protocol {
+        GatewayProtocol::AnthropicMessages => {
+            StreamAggregator::Anthropic(AnthropicSseAggregator::new(target_model))
+        }
+        _ => StreamAggregator::OpenAi(OpenAiSseAggregator::new(target_model)),
+    };
+    loop {
+        match buffered_resp.next_chunk_or_keepalive().await {
+            StreamReadOutcome::Chunk(chunk) => aggregator.feed(&chunk),
+            StreamReadOutcome::Keepalive => continue,
+            StreamReadOutcome::Eof => break,
+            StreamReadOutcome::Error(err) => {
+                return Err(("聚合流中断", format!("聚合流式读取中断: {err}")));
+            }
+        }
+    }
+    aggregator
+        .finish()
+        .map_err(|err_msg| ("聚合流空响应", err_msg))
+}
+
+fn translate_non_stream_response(
+    translation: TranslationDirection,
+    raw_bytes: &[u8],
+    requested_model: &str,
+) -> Result<(Vec<u8>, crate::usage::ExtractedUsage), String> {
+    match translation {
+        TranslationDirection::AnthropicToOpenAi => {
+            translate_openai_to_anthropic_response(raw_bytes, requested_model)
+        }
+        TranslationDirection::OpenAiToAnthropic => {
+            translate_anthropic_to_openai_response(raw_bytes, requested_model)
+        }
+        TranslationDirection::ResponsesToOpenAiChat => {
+            translate_chat_to_responses_response(raw_bytes, requested_model)
+        }
+        TranslationDirection::ResponsesToAnthropic => {
+            translate_anthropic_to_openai_response(raw_bytes, requested_model).and_then(
+                |(chat_bytes, anthropic_usage)| {
+                    translate_chat_to_responses_response(&chat_bytes, requested_model)
+                        .map(|(encoded, _)| (encoded, anthropic_usage))
+                },
+            )
+        }
+        TranslationDirection::GeminiToOpenAiChat => translate_openai_to_gemini_response(raw_bytes),
+        TranslationDirection::GeminiToAnthropic => {
+            translate_anthropic_to_openai_response(raw_bytes, requested_model).and_then(
+                |(chat_bytes, anthropic_usage)| {
+                    translate_openai_to_gemini_response(&chat_bytes)
+                        .map(|(encoded, _)| (encoded, anthropic_usage))
+                },
+            )
+        }
+        TranslationDirection::None => unreachable!(),
+    }
+}
+
 #[derive(Default)]
 struct InferenceOverrides {
     model: Option<String>,
@@ -526,74 +687,33 @@ async fn forward_inference_with_overrides(
         .filter(|limit| limit.is_finite() && *limit > 0.0)
     {
         let spent_24h = state.telemetry.rolling_24h_cost_usd();
-        if spent_24h >= daily_limit {
-            budget_warning = true;
-            if data.settings.gateway.failover.notify_on_failover {
-                let settings_clone = data.settings.clone();
-                let title = "BalanceHub 本地网关触发日预算上限".to_string();
-                let body = format!(
-                    "近 24 小时估算消费 **${spent_24h:.4}** 已达到日预算上限 **${daily_limit:.2}**（动作：{}）。",
-                    if matches!(
-                        data.settings.gateway.failover.budget_action,
-                        GatewayBudgetAction::Block
-                    ) {
-                        "熔断拦截"
-                    } else {
-                        "仅告警提醒"
-                    }
-                );
-                tokio::spawn(async move {
-                    let _ =
-                        balancehub_core::services::notifications::send_throttled_system_notification(
-                            &settings_clone,
-                            "gateway:daily-budget-exceeded",
-                            title,
-                            body,
-                        )
-                        .await;
-                });
-            }
-            if matches!(
-                data.settings.gateway.failover.budget_action,
-                GatewayBudgetAction::Block
-            ) {
-                let error = format!(
+        let resolved_model = resolve_model_alias(&data.settings.gateway, &requested_model);
+        match evaluate_budget_guardrail(
+            &state,
+            &data,
+            protocol,
+            &request_id,
+            timestamp_ms,
+            started,
+            is_stream,
+            BudgetGuardrailSpec {
+                spent_24h,
+                limit: daily_limit,
+                throttle_key: "gateway:daily-budget-exceeded".to_string(),
+                notify_title: "BalanceHub 本地网关触发日预算上限".to_string(),
+                notify_prefix: String::new(),
+                block_error: format!(
                     "已触发本地网关 24 小时预算上限（已消费 ${spent_24h:.4} / 上限 ${daily_limit:.2}），可在网关设置中调高预算或切为仅告警"
-                );
-                let err_request_id = request_id.clone();
-                state.telemetry.record(GatewayRequestRecord {
-                    id: request_id,
-                    timestamp_ms,
-                    protocol: protocol.as_str().to_string(),
-                    requested_model: requested_model.clone(),
-                    resolved_model: resolve_model_alias(&data.settings.gateway, &requested_model),
-                    group_id: None,
-                    group_name: None,
-                    provider_id: None,
-                    provider_name: None,
-                    status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
-                    ttft_ms: None,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    failover_count: 0,
-                    failover_chain: Vec::new(),
-                    stream: is_stream,
-                    translated: false,
-                    sticky_hit: false,
-                    intent_offloaded: false,
-                    input_tokens: None,
-                    output_tokens: None,
-                    cached_tokens: None,
-                    estimated_cost_usd: None,
-                    cache_saved_usd: None,
-                    error: Some(error.clone()),
-                });
-                return gateway_error_response(
-                    protocol,
-                    StatusCode::TOO_MANY_REQUESTS,
-                    &error,
-                    &err_request_id,
-                );
-            }
+                ),
+                group_id: None,
+                group_name: None,
+                requested_model: &requested_model,
+                resolved_model: &resolved_model,
+            },
+        ) {
+            BudgetGuardrailOutcome::Ok => {}
+            BudgetGuardrailOutcome::WarnOnly => budget_warning = true,
+            BudgetGuardrailOutcome::Blocked(resp) => return resp,
         }
     }
 
@@ -652,79 +772,37 @@ async fn forward_inference_with_overrides(
             .filter(|limit| limit.is_finite() && *limit > 0.0)
         {
             let group_spent_24h = state.telemetry.rolling_24h_group_cost_usd(&group.id);
-            if group_spent_24h >= group_limit {
-                group_budget_warning = true;
-                let group_label = if group.name.trim().is_empty() {
-                    group.id.clone()
-                } else {
-                    group.name.clone()
-                };
-                if data.settings.gateway.failover.notify_on_failover {
-                    let settings_clone = data.settings.clone();
-                    let throttle_key = format!("gateway:group-budget:{}", group.id);
-                    let title = format!("BalanceHub 路由组「{group_label}」触发 24h 预算上限");
-                    let body = format!(
-                        "路由组 **{group_label}** 近 24 小时估算消费 **${group_spent_24h:.4}** 已达到上限 **${group_limit:.2}**（动作：{}）。",
-                        if matches!(
-                            data.settings.gateway.failover.budget_action,
-                            GatewayBudgetAction::Block
-                        ) {
-                            "熔断拦截"
-                        } else {
-                            "仅告警提醒"
-                        }
-                    );
-                    tokio::spawn(async move {
-                        let _ = balancehub_core::services::notifications::send_throttled_system_notification(
-                            &settings_clone,
-                            &throttle_key,
-                            title,
-                            body,
-                        )
-                        .await;
-                    });
-                }
-                if matches!(
-                    data.settings.gateway.failover.budget_action,
-                    GatewayBudgetAction::Block
-                ) {
-                    let error = format!(
+            let group_label = if group.name.trim().is_empty() {
+                group.id.clone()
+            } else {
+                group.name.clone()
+            };
+            match evaluate_budget_guardrail(
+                &state,
+                &data,
+                protocol,
+                &request_id,
+                timestamp_ms,
+                started,
+                is_stream,
+                BudgetGuardrailSpec {
+                    spent_24h: group_spent_24h,
+                    limit: group_limit,
+                    throttle_key: format!("gateway:group-budget:{}", group.id),
+                    notify_title: format!("BalanceHub 路由组「{group_label}」触发 24h 预算上限"),
+                    notify_prefix: format!("路由组 **{group_label}** "),
+                    block_error: format!(
                         "路由组「{group_label}」已触发 24 小时预算上限（已消费 ${group_spent_24h:.4} / 上限 ${group_limit:.2}），可在路由组中调高预算或切为仅告警"
-                    );
-                    let err_request_id = request_id.clone();
-                    state.telemetry.record(GatewayRequestRecord {
-                        id: request_id,
-                        timestamp_ms,
-                        protocol: protocol.as_str().to_string(),
-                        requested_model: plan.requested_model,
-                        resolved_model: plan.resolved_model,
-                        group_id: Some(group.id.clone()),
-                        group_name: Some(group_label),
-                        provider_id: None,
-                        provider_name: None,
-                        status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
-                        ttft_ms: None,
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        failover_count: 0,
-                        failover_chain: Vec::new(),
-                        stream: is_stream,
-                        translated: false,
-                        sticky_hit: false,
-                        intent_offloaded: false,
-                        input_tokens: None,
-                        output_tokens: None,
-                        cached_tokens: None,
-                        estimated_cost_usd: None,
-                        cache_saved_usd: None,
-                        error: Some(error.clone()),
-                    });
-                    return gateway_error_response(
-                        protocol,
-                        StatusCode::TOO_MANY_REQUESTS,
-                        &error,
-                        &err_request_id,
-                    );
-                }
+                    ),
+                    group_id: Some(group.id.clone()),
+                    group_name: Some(group_label),
+                    requested_model: &plan.requested_model,
+                    resolved_model: &plan.resolved_model,
+                },
+            ) {
+                BudgetGuardrailOutcome::Ok => {}
+                BudgetGuardrailOutcome::WarnOnly => group_budget_warning = true,
+                BudgetGuardrailOutcome::Blocked(resp) => return resp,
             }
         }
 
@@ -1368,52 +1446,19 @@ async fn forward_inference_with_overrides(
         let ttft_ms = started.elapsed().as_millis() as u64;
 
         // 流式代非流式模式：尚未向客户端提交任何字节，先在后台完整聚合 SSE；
-        // 若中途断流或未产出有效完成事件，直接触发冷却并无缝故障转移到下一健康节点。
+        // 若中途断流、空闲超时或未产出有效完成事件，直接触发冷却并无缝故障转移到下一健康节点。
         let mut aggregated_stream_result = None;
         if should_aggregate_stream {
-            if let Some(mut buffered_resp) = buffered_stream_resp.take() {
-                let mut aggregator = match protocol {
-                    GatewayProtocol::AnthropicMessages => StreamAggregator::Anthropic(
-                        AnthropicSseAggregator::new(&candidate.target_model),
-                    ),
-                    _ => {
-                        StreamAggregator::OpenAi(OpenAiSseAggregator::new(&candidate.target_model))
-                    }
-                };
-                let mut read_error: Option<String> = None;
-                loop {
-                    match buffered_resp.next_chunk_or_keepalive().await {
-                        StreamReadOutcome::Chunk(chunk) => aggregator.feed(&chunk),
-                        StreamReadOutcome::Keepalive => continue,
-                        StreamReadOutcome::Eof => break,
-                        StreamReadOutcome::Error(err) => {
-                            read_error = Some(format!("聚合流式读取中断: {err}"));
-                            break;
-                        }
-                    }
-                }
-                if let Some(err_msg) = read_error {
-                    apply_upstream_cooldown(
-                        &state,
-                        &data,
-                        &provider_id,
-                        &provider_name,
-                        &candidate.target_model,
-                        UpstreamFailureKind::ServerError,
-                        None,
-                        err_msg.clone(),
-                    );
-                    failover_chain.push(format!("{provider_name}(聚合流中断)"));
-                    last_status = StatusCode::BAD_GATEWAY;
-                    last_error_message = format!("{provider_name} {err_msg}");
-                    last_error_body = None;
-                    continue;
-                }
-                match aggregator.finish() {
-                    Ok(ok) => {
-                        aggregated_stream_result = Some(ok);
-                    }
-                    Err(err_msg) => {
+            if let Some(buffered_resp) = buffered_stream_resp.take() {
+                match aggregate_buffered_sse_stream(
+                    buffered_resp,
+                    protocol,
+                    &candidate.target_model,
+                )
+                .await
+                {
+                    Ok(ok) => aggregated_stream_result = Some(ok),
+                    Err((tag, err_msg)) => {
                         apply_upstream_cooldown(
                             &state,
                             &data,
@@ -1424,7 +1469,7 @@ async fn forward_inference_with_overrides(
                             None,
                             err_msg.clone(),
                         );
-                        failover_chain.push(format!("{provider_name}(聚合流空响应)"));
+                        failover_chain.push(format!("{provider_name}({tag})"));
                         last_status = StatusCode::BAD_GATEWAY;
                         last_error_message = format!("{provider_name} {err_msg}");
                         last_error_body = None;
@@ -1724,37 +1769,7 @@ async fn forward_inference_with_overrides(
         };
 
         let (final_bytes, usage) = if is_translated && status.is_success() {
-            let translated =
-                match translation {
-                    TranslationDirection::AnthropicToOpenAi => {
-                        translate_openai_to_anthropic_response(&raw_bytes, &requested_model)
-                    }
-                    TranslationDirection::OpenAiToAnthropic => {
-                        translate_anthropic_to_openai_response(&raw_bytes, &requested_model)
-                    }
-                    TranslationDirection::ResponsesToOpenAiChat => {
-                        translate_chat_to_responses_response(&raw_bytes, &requested_model)
-                    }
-                    TranslationDirection::ResponsesToAnthropic => {
-                        translate_anthropic_to_openai_response(&raw_bytes, &requested_model)
-                            .and_then(|(chat_bytes, anthropic_usage)| {
-                                translate_chat_to_responses_response(&chat_bytes, &requested_model)
-                                    .map(|(encoded, _)| (encoded, anthropic_usage))
-                            })
-                    }
-                    TranslationDirection::GeminiToOpenAiChat => {
-                        translate_openai_to_gemini_response(&raw_bytes)
-                    }
-                    TranslationDirection::GeminiToAnthropic => {
-                        translate_anthropic_to_openai_response(&raw_bytes, &requested_model)
-                            .and_then(|(chat_bytes, anthropic_usage)| {
-                                translate_openai_to_gemini_response(&chat_bytes)
-                                    .map(|(encoded, _)| (encoded, anthropic_usage))
-                            })
-                    }
-                    TranslationDirection::None => unreachable!(),
-                };
-            match translated {
+            match translate_non_stream_response(translation, &raw_bytes, &requested_model) {
                 Ok((encoded, extracted)) => (Bytes::from(encoded), extracted),
                 Err(err) => {
                     let err_request_id = request_id.clone();
