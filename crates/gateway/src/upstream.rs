@@ -130,7 +130,12 @@ pub fn build_upstream_headers(
 
     match protocol {
         GatewayProtocol::AnthropicMessages => {
-            if let Ok(value) = HeaderValue::from_str(api_key) {
+            let is_anthropic_oauth = api_key.starts_with("sk-ant-oat");
+            if is_anthropic_oauth {
+                if let Ok(value) = HeaderValue::from_str(&format!("Bearer {api_key}")) {
+                    headers.insert(AUTHORIZATION, value);
+                }
+            } else if let Ok(value) = HeaderValue::from_str(api_key) {
                 headers.insert(HeaderName::from_static("x-api-key"), value);
             }
             // 保留调用方指定的 anthropic-version / anthropic-beta，缺失版本时给安全默认值。
@@ -142,15 +147,29 @@ pub fn build_upstream_headers(
             if let Ok(value) = HeaderValue::from_str(version) {
                 headers.insert(HeaderName::from_static("anthropic-version"), value);
             }
-            if let Some(beta) = incoming
+            let incoming_beta = incoming
                 .get("anthropic-beta")
                 .and_then(|v| v.to_str().ok())
                 .filter(|v| !v.trim().is_empty())
-            {
-                if let Some(sanitized) = sanitize_anthropic_beta_header(beta, api_key) {
-                    if let Ok(value) = HeaderValue::from_str(&sanitized) {
-                        headers.insert(HeaderName::from_static("anthropic-beta"), value);
+                .and_then(|beta| sanitize_anthropic_beta_header(beta, api_key));
+            let final_beta = if is_anthropic_oauth {
+                match incoming_beta {
+                    Some(existing)
+                        if existing
+                            .split(',')
+                            .any(|t| t.trim().eq_ignore_ascii_case("oauth-2025-04-20")) =>
+                    {
+                        Some(existing)
                     }
+                    Some(existing) => Some(format!("oauth-2025-04-20,{existing}")),
+                    None => Some("oauth-2025-04-20".to_string()),
+                }
+            } else {
+                incoming_beta
+            };
+            if let Some(beta_val) = final_beta {
+                if let Ok(value) = HeaderValue::from_str(&beta_val) {
+                    headers.insert(HeaderName::from_static("anthropic-beta"), value);
                 }
             }
         }
@@ -1022,6 +1041,26 @@ mod tests {
         assert_eq!(
             headers.get("anthropic-beta").and_then(|v| v.to_str().ok()),
             Some("interleaved-thinking-2025-05-14,prompt-caching-2024-07-31")
+        );
+
+        // Anthropic OAuth Token 自动改走 Bearer 鉴权并补齐 oauth-2025-04-20 beta 标记
+        let oauth_headers = build_upstream_headers(
+            &axum::http::HeaderMap::new(),
+            GatewayProtocol::AnthropicMessages,
+            "sk-ant-oat01-secret",
+        );
+        assert!(oauth_headers.get("x-api-key").is_none());
+        assert_eq!(
+            oauth_headers
+                .get(AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer sk-ant-oat01-secret")
+        );
+        assert_eq!(
+            oauth_headers
+                .get("anthropic-beta")
+                .and_then(|v| v.to_str().ok()),
+            Some("oauth-2025-04-20")
         );
     }
 

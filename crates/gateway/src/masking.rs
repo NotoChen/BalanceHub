@@ -82,8 +82,18 @@ impl PromptMaskSession {
             session: self,
             line_buf: String::new(),
             delta_carry: String::new(),
+            last_delta_kind: SseDeltaKind::OpenAiChat,
+            last_anthropic_index: 0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SseDeltaKind {
+    OpenAiChat,
+    Anthropic,
+    OpenAiResponses,
+    Gemini,
 }
 
 /// 跨 SSE chunk 与跨 JSON Token 边界的流式还原器：
@@ -93,6 +103,8 @@ pub struct StreamUnmasker {
     session: PromptMaskSession,
     line_buf: String,
     delta_carry: String,
+    last_delta_kind: SseDeltaKind,
+    last_anthropic_index: u64,
 }
 
 impl StreamUnmasker {
@@ -110,17 +122,17 @@ impl StreamUnmasker {
         out.into_bytes()
     }
 
-    pub fn finish(&mut self) -> Vec<u8> {
-        let mut out = String::new();
-        if !self.line_buf.is_empty() {
-            let rem = std::mem::take(&mut self.line_buf);
-            self.process_sse_line(&rem, &mut out);
+    fn flush_carry_frame(&mut self, out: &mut String) {
+        if self.delta_carry.is_empty() {
+            return;
         }
-        // 若流末尾仍有未闭合的普通前缀（例如模型原文以 `[BH` 结尾），透出给调用方。
-        if !self.delta_carry.is_empty() {
-            let rem = std::mem::take(&mut self.delta_carry);
-            let restored = self.session.unmask_plain_str(&rem);
-            if !restored.is_empty() {
+        let rem = std::mem::take(&mut self.delta_carry);
+        let restored = self.session.unmask_plain_str(&rem);
+        if restored.is_empty() {
+            return;
+        }
+        match self.last_delta_kind {
+            SseDeltaKind::OpenAiChat => {
                 let payload = serde_json::json!({
                     "choices": [{ "index": 0, "delta": { "content": restored } }]
                 });
@@ -128,7 +140,47 @@ impl StreamUnmasker {
                 out.push_str(&payload.to_string());
                 out.push_str("\n\n");
             }
+            SseDeltaKind::Anthropic => {
+                let payload = serde_json::json!({
+                    "type": "content_block_delta",
+                    "index": self.last_anthropic_index,
+                    "delta": { "type": "text_delta", "text": restored }
+                });
+                out.push_str("event: content_block_delta\ndata: ");
+                out.push_str(&payload.to_string());
+                out.push_str("\n\n");
+            }
+            SseDeltaKind::OpenAiResponses => {
+                let payload = serde_json::json!({
+                    "type": "response.output_text.delta",
+                    "delta": restored
+                });
+                out.push_str("event: response.output_text.delta\ndata: ");
+                out.push_str(&payload.to_string());
+                out.push_str("\n\n");
+            }
+            SseDeltaKind::Gemini => {
+                let payload = serde_json::json!({
+                    "candidates": [{
+                        "index": 0,
+                        "content": { "role": "model", "parts": [{ "text": restored }] }
+                    }]
+                });
+                out.push_str("data: ");
+                out.push_str(&payload.to_string());
+                out.push_str("\n\n");
+            }
         }
+    }
+
+    pub fn finish(&mut self) -> Vec<u8> {
+        let mut out = String::new();
+        if !self.line_buf.is_empty() {
+            let rem = std::mem::take(&mut self.line_buf);
+            self.process_sse_line(&rem, &mut out);
+        }
+        // 若流末尾仍有未闭合的普通前缀（例如模型原文以 `[BH` 结尾），按当前协议帧格式透出给调用方。
+        self.flush_carry_frame(&mut out);
         out.into_bytes()
     }
 
@@ -142,15 +194,8 @@ impl StreamUnmasker {
         let trimmed_data = data_payload.trim();
         if trimmed_data.is_empty() || trimmed_data == "[DONE]" {
             // 遇到 [DONE] 前先把暂存的非占位符尾部作为普通内容吐出（若有）
-            if trimmed_data == "[DONE]" && !self.delta_carry.is_empty() {
-                let rem = std::mem::take(&mut self.delta_carry);
-                let restored = self.session.unmask_plain_str(&rem);
-                let flush = serde_json::json!({
-                    "choices": [{ "index": 0, "delta": { "content": restored } }]
-                });
-                out.push_str("data: ");
-                out.push_str(&flush.to_string());
-                out.push_str("\n\n");
+            if trimmed_data == "[DONE]" {
+                self.flush_carry_frame(out);
             }
             out.push_str(raw_line);
             return;
@@ -161,7 +206,24 @@ impl StreamUnmasker {
             return;
         };
 
-        if let Some(text_ref) = mutable_sse_text_delta(&mut val) {
+        // 遇到 Anthropic / Responses 块结束或流结束事件前，先刷出可能残留的普通文本前缀（如 `[BH`）。
+        if matches!(
+            val.get("type").and_then(Value::as_str),
+            Some(
+                "content_block_stop"
+                    | "message_stop"
+                    | "response.output_text.done"
+                    | "response.completed"
+            )
+        ) {
+            self.flush_carry_frame(out);
+        }
+
+        if let Some((kind, block_idx, text_ref)) = mutable_sse_text_delta(&mut val) {
+            self.last_delta_kind = kind;
+            if let Some(idx) = block_idx {
+                self.last_anthropic_index = idx;
+            }
             let combined = if self.delta_carry.is_empty() {
                 std::mem::take(text_ref)
             } else {
@@ -189,32 +251,37 @@ impl StreamUnmasker {
     }
 }
 
-fn mutable_sse_text_delta(val: &mut Value) -> Option<&mut String> {
-    let ptr = if val
+fn mutable_sse_text_delta(val: &mut Value) -> Option<(SseDeltaKind, Option<u64>, &mut String)> {
+    let (kind, ptr, block_idx) = if val
         .pointer("/choices/0/delta/content")
         .and_then(Value::as_str)
         .is_some()
     {
-        "/choices/0/delta/content"
+        (SseDeltaKind::OpenAiChat, "/choices/0/delta/content", None)
     } else if val.get("type").and_then(Value::as_str) == Some("content_block_delta")
         && val.pointer("/delta/text").and_then(Value::as_str).is_some()
     {
-        "/delta/text"
+        let idx = val.get("index").and_then(Value::as_u64);
+        (SseDeltaKind::Anthropic, "/delta/text", idx)
     } else if val.get("type").and_then(Value::as_str) == Some("response.output_text.delta")
         && val.get("delta").and_then(Value::as_str).is_some()
     {
-        "/delta"
+        (SseDeltaKind::OpenAiResponses, "/delta", None)
     } else if val
         .pointer("/candidates/0/content/parts/0/text")
         .and_then(Value::as_str)
         .is_some()
     {
-        "/candidates/0/content/parts/0/text"
+        (
+            SseDeltaKind::Gemini,
+            "/candidates/0/content/parts/0/text",
+            None,
+        )
     } else {
         return None;
     };
     match val.pointer_mut(ptr) {
-        Some(Value::String(s)) => Some(s),
+        Some(Value::String(s)) => Some((kind, block_idx, s)),
         _ => None,
     }
 }
@@ -528,5 +595,28 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("MIIEowIBAAKCAQEA"));
+    }
+
+    #[test]
+    fn flushes_dangling_prefix_in_anthropic_sse_format_instead_of_openai_frame() {
+        let req = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": "email: bob@corp.example"}]
+        });
+        let (_, session) = mask_request_body(&serde_json::to_vec(&req).unwrap()).unwrap();
+        let mut unmasker = session.into_stream_unmasker();
+        let out1 = String::from_utf8(unmasker.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"end [BH\"}}\n\n",
+        ))
+        .unwrap();
+        let out2 = String::from_utf8(unmasker.feed(
+            b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        ))
+        .unwrap();
+        let out3 = String::from_utf8(unmasker.finish()).unwrap();
+        let all = format!("{out1}{out2}{out3}");
+        assert!(all.contains("\"type\":\"text_delta\""));
+        assert!(all.contains("[BH"));
+        assert!(!all.contains("\"choices\""));
     }
 }

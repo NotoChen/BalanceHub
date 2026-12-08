@@ -1697,6 +1697,32 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
     assert_eq!(model_json["object"], "model");
     assert!(model_json["created"].as_i64().unwrap_or(0) > 0);
 
+    // 4b. 含斜杠的 Magpie 虚拟路由模型 `group/<id>` 与 Gemini 单模型元数据查询
+    let group_model_ok = client
+        .get(format!("{}/v1/models/group/grp-ra", status.base_url))
+        .header("authorization", "Bearer bh-gw-rpm")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(group_model_ok.status(), StatusCode::OK);
+    let group_model_json: Value = group_model_ok.json().await.unwrap();
+    assert_eq!(group_model_json["id"], "group/grp-ra");
+
+    let gemini_model_ok = client
+        .get(format!("{}/v1beta/models/gpt-4o", status.base_url))
+        .header("x-goog-api-key", "bh-gw-rpm")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gemini_model_ok.status(), StatusCode::OK);
+    let gemini_model_json: Value = gemini_model_ok.json().await.unwrap();
+    assert_eq!(gemini_model_json["name"], "models/gpt-4o");
+    assert!(gemini_model_json["supportedGenerationMethods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m == "countTokens"));
+
     let model_missing = client
         .get(format!("{}/v1/models/unknown-model-xyz", status.base_url))
         .header("authorization", "Bearer bh-gw-rpm")

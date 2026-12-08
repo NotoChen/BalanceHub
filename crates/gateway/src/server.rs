@@ -21,9 +21,9 @@ use std::{
 
 use crate::{
     catalog::{
-        cors_middleware, get_group_model, get_model, health, is_local_auth_valid_with_query,
-        json_error, list_gemini_models, list_group_gemini_models, list_group_models, list_models,
-        unauthorized_response,
+        cors_middleware, get_gemini_model, get_group_gemini_model, get_group_model, get_model,
+        health, is_local_auth_valid_with_query, json_error, list_gemini_models,
+        list_group_gemini_models, list_group_models, list_models, unauthorized_response,
     },
     count_tokens::{
         forward_anthropic_count_tokens, forward_gemini_count_tokens, parse_gemini_model_action,
@@ -97,7 +97,7 @@ pub fn build_router(state: GatewayAppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(list_models))
-        .route("/v1/models/{model_id}", get(get_model))
+        .route("/v1/models/{*model_id}", get(get_model))
         .route("/v1/chat/completions", post(handle_openai_chat))
         .route("/v1/responses", post(handle_openai_responses))
         .route("/v1/embeddings", post(handle_openai_embeddings))
@@ -110,11 +110,11 @@ pub fn build_router(state: GatewayAppState) -> Router {
         .route("/v1beta/models", get(list_gemini_models))
         .route(
             "/v1beta/models/{model_action}",
-            post(handle_gemini_generate),
+            get(get_gemini_model).post(handle_gemini_generate),
         )
         // 分组专属虚拟入口：允许不同项目或 CLI 直接锁定某个路由组，无需改写模型名。
         .route("/g/{group_id}/v1/models", get(list_group_models))
-        .route("/g/{group_id}/v1/models/{model_id}", get(get_group_model))
+        .route("/g/{group_id}/v1/models/{*model_id}", get(get_group_model))
         .route(
             "/g/{group_id}/v1/chat/completions",
             post(handle_group_openai_chat),
@@ -138,7 +138,7 @@ pub fn build_router(state: GatewayAppState) -> Router {
         .route("/g/{group_id}/v1beta/models", get(list_group_gemini_models))
         .route(
             "/g/{group_id}/v1beta/models/{model_action}",
-            post(handle_group_gemini_generate),
+            get(get_group_gemini_model).post(handle_group_gemini_generate),
         )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(cors_middleware))

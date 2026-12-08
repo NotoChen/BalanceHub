@@ -280,7 +280,7 @@ async fn get_model_impl(
         return unauthorized_response();
     }
 
-    let trimmed = model_id.trim();
+    let trimmed = model_id.trim().trim_start_matches('/');
     if trimmed.is_empty() {
         return json_error(StatusCode::NOT_FOUND, "模型 ID 不能为空");
     }
@@ -360,7 +360,11 @@ async fn list_gemini_models_impl(
             json!({
                 "name": format!("models/{id}"),
                 "displayName": id,
-                "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+                "supportedGenerationMethods": [
+                    "generateContent",
+                    "streamGenerateContent",
+                    "countTokens"
+                ],
             })
         })
         .collect();
@@ -382,4 +386,87 @@ pub async fn list_group_gemini_models(
     headers: HeaderMap,
 ) -> Response {
     list_gemini_models_impl(state, headers, query, Some(group_id)).await
+}
+
+async fn get_gemini_model_impl(
+    state: GatewayAppState,
+    headers: HeaderMap,
+    query: HashMap<String, String>,
+    model_id: String,
+    forced_group_id: Option<String>,
+) -> Response {
+    let data = state
+        .core
+        .data
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !is_local_auth_valid_with_query(
+        &headers,
+        query.get("key").map(String::as_str),
+        &data.settings.gateway.api_key,
+    ) {
+        return unauthorized_response();
+    }
+
+    let trimmed = model_id
+        .trim()
+        .trim_start_matches('/')
+        .trim_start_matches("models/");
+    if trimmed.is_empty() {
+        return json_error(StatusCode::NOT_FOUND, "模型 ID 不能为空");
+    }
+
+    let models = collect_available_models(&data, forced_group_id.as_deref());
+    let resolved = resolve_model_alias(&data.settings.gateway, trimmed);
+    let matches_group = data.settings.gateway.routing_groups.iter().any(|group| {
+        if !group.enabled {
+            return false;
+        }
+        if let Some(target_gid) = forced_group_id.as_deref() {
+            if group.id != target_gid {
+                return false;
+            }
+        }
+        group
+            .model_patterns
+            .iter()
+            .any(|pattern| matches_model_pattern(pattern, &resolved))
+    });
+
+    if models.contains(trimmed) || models.contains(&resolved) || matches_group {
+        Json(json!({
+            "name": format!("models/{trimmed}"),
+            "displayName": trimmed,
+            "supportedGenerationMethods": [
+                "generateContent",
+                "streamGenerateContent",
+                "countTokens"
+            ],
+        }))
+        .into_response()
+    } else {
+        json_error(
+            StatusCode::NOT_FOUND,
+            &format!("本地网关未找到 Gemini 模型：{trimmed}"),
+        )
+    }
+}
+
+pub async fn get_gemini_model(
+    State(state): State<GatewayAppState>,
+    Path(model_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    get_gemini_model_impl(state, headers, query, model_id, None).await
+}
+
+pub async fn get_group_gemini_model(
+    State(state): State<GatewayAppState>,
+    Path((group_id, model_id)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    get_gemini_model_impl(state, headers, query, model_id, Some(group_id)).await
 }
