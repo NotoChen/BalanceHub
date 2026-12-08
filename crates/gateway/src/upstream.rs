@@ -125,6 +125,7 @@ pub fn build_upstream_headers(
     protocol: GatewayProtocol,
     api_key: &str,
 ) -> reqwest::header::HeaderMap {
+    let api_key = api_key.trim();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
@@ -178,6 +179,21 @@ pub fn build_upstream_headers(
         | GatewayProtocol::OpenAiEmbeddings => {
             if let Ok(value) = HeaderValue::from_str(&format!("Bearer {api_key}")) {
                 headers.insert(AUTHORIZATION, value);
+            }
+            if matches!(
+                protocol,
+                GatewayProtocol::OpenAiChat | GatewayProtocol::OpenAiResponses
+            ) {
+                if let Some(beta) = incoming
+                    .get("openai-beta")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    if let Ok(value) = HeaderValue::from_str(beta) {
+                        headers.insert(HeaderName::from_static("openai-beta"), value);
+                    }
+                }
             }
         }
         GatewayProtocol::GeminiGenerate => {
@@ -1043,11 +1059,11 @@ mod tests {
             Some("interleaved-thinking-2025-05-14,prompt-caching-2024-07-31")
         );
 
-        // Anthropic OAuth Token 自动改走 Bearer 鉴权并补齐 oauth-2025-04-20 beta 标记
+        // Anthropic OAuth Token（含首尾空白）自动改走 Bearer 鉴权并补齐 oauth-2025-04-20 beta 标记
         let oauth_headers = build_upstream_headers(
             &axum::http::HeaderMap::new(),
             GatewayProtocol::AnthropicMessages,
-            "sk-ant-oat01-secret",
+            "  sk-ant-oat01-secret  ",
         );
         assert!(oauth_headers.get("x-api-key").is_none());
         assert_eq!(
@@ -1061,6 +1077,24 @@ mod tests {
                 .get("anthropic-beta")
                 .and_then(|v| v.to_str().ok()),
             Some("oauth-2025-04-20")
+        );
+
+        // OpenAI Chat / Responses 保留调用方 `openai-beta` 请求头
+        let mut incoming_openai = axum::http::HeaderMap::new();
+        incoming_openai.insert(
+            axum::http::header::HeaderName::from_static("openai-beta"),
+            axum::http::HeaderValue::from_static("responses=v1"),
+        );
+        let openai_headers = build_upstream_headers(
+            &incoming_openai,
+            GatewayProtocol::OpenAiResponses,
+            "sk-openai-key",
+        );
+        assert_eq!(
+            openai_headers
+                .get("openai-beta")
+                .and_then(|v| v.to_str().ok()),
+            Some("responses=v1")
         );
     }
 

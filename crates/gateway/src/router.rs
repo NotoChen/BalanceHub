@@ -266,35 +266,49 @@ fn provider_model_price_rank(provider: &Provider, model: &str) -> f64 {
     f64::INFINITY
 }
 
+fn model_pattern_specificity(pattern: &str) -> (u8, usize) {
+    let trimmed = pattern.trim();
+    if trimmed == "*" {
+        return (0, 0);
+    }
+    if !trimmed.contains('*') {
+        return (2, trimmed.len());
+    }
+    let literal_len = trimmed.bytes().filter(|&b| b != b'*').count();
+    (1, literal_len)
+}
+
 fn match_routing_group<'a>(
     config: &'a GatewayConfig,
     resolved_model: &str,
     forced_group_id: Option<&str>,
 ) -> Option<&'a GatewayRoutingGroup> {
-    // 0. 若请求来自 `/g/{group_id}/v1/...` 分组专属端点，严格锁定该路由组。
+    // 0. 若请求来自 `/g/{group_id}/v1/...` 分组专属端点或 `group/<id>` 前缀，严格锁定该路由组。
     if let Some(forced_id) = forced_group_id.map(str::trim).filter(|s| !s.is_empty()) {
         return config
             .routing_groups
             .iter()
             .find(|g| g.enabled && g.id == forced_id && !g.members.is_empty());
     }
-    // 1. 优先匹配显式声明了模型规则的启用路由组（更具体的模式优先于通配 `*`）。
-    let mut wildcard_match: Option<&GatewayRoutingGroup> = None;
+    // 1. 按匹配特异度择优命中启用路由组：精确模型名 > 更长字面量通配（如 `claude-opus-*` > `claude-*`）> 纯 `*`。
+    let mut best_match: Option<((u8, usize), &'a GatewayRoutingGroup)> = None;
     for group in &config.routing_groups {
         if !group.enabled || group.members.is_empty() {
             continue;
         }
         for pattern in &group.model_patterns {
-            if pattern.trim() == "*" {
-                if wildcard_match.is_none() {
-                    wildcard_match = Some(group);
+            if matches_model_pattern(pattern, resolved_model) {
+                let spec = model_pattern_specificity(pattern);
+                let is_better = best_match
+                    .as_ref()
+                    .is_none_or(|(best_spec, _)| spec > *best_spec);
+                if is_better {
+                    best_match = Some((spec, group));
                 }
-            } else if matches_model_pattern(pattern, resolved_model) {
-                return Some(group);
             }
         }
     }
-    if let Some(group) = wildcard_match {
+    if let Some((_, group)) = best_match {
         return Some(group);
     }
     // 2. 回落到用户指定的默认路由组。
@@ -370,6 +384,18 @@ pub fn select_candidates(
     let matched_group = match_routing_group(config, &resolved_model, effective_forced_group);
 
     let pool = if let Some(group) = matched_group {
+        let is_bare_group_virtual_model = model_group_hint.is_some()
+            && stripped_model.eq_ignore_ascii_case(requested_model.trim());
+        let group_concrete_fallback = if is_bare_group_virtual_model {
+            group
+                .model_patterns
+                .iter()
+                .map(|p| p.trim())
+                .find(|p| !p.is_empty() && !p.contains('*'))
+                .map(str::to_string)
+        } else {
+            None
+        };
         let members = group
             .members
             .iter()
@@ -393,7 +419,11 @@ pub fn select_candidates(
                 }
                 let target_model = member
                     .model_override
-                    .clone()
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| group_concrete_fallback.clone())
                     .unwrap_or_else(|| resolved_model.clone());
                 Some(RawCandidateMember {
                     provider: provider.clone(),
@@ -411,6 +441,15 @@ pub fn select_candidates(
             group_name: Some(group.name.clone()),
             strategy: group.strategy,
             members,
+        }
+    } else if effective_forced_group.is_some() {
+        // 显式指定 `/g/{group_id}/...` 但目标路由组不存在、已停用或无成员时严格隔离，
+        // 绝不静默泄漏到全局零配置兜底池，防止绕过分组预算护栏与隔离策略。
+        MatchedPool {
+            group_id: effective_forced_group.map(str::to_string),
+            group_name: None,
+            strategy: GatewayRoutingStrategy::Priority,
+            members: Vec::new(),
         }
     } else {
         // 零配置兜底池：未配置路由组时自动汇聚全部启用且有可用凭据与余额的中转站，
@@ -886,5 +925,142 @@ mod tests {
         };
         let groups = recommend_routing_groups(&data);
         assert!(groups.iter().any(|g| g.id == "rec-gemini"));
+    }
+
+    #[test]
+    fn routing_specificity_forced_group_isolation_and_bare_group_fallback_work() {
+        let mut p1 = Provider::local_gateway_virtual(&GatewayConfig::default());
+        p1.identity.id = "p1".to_string();
+        p1.identity.base_url = "https://p1.example.com".to_string();
+        p1.auth.api_key = "sk-1".to_string();
+
+        let mut p2 = Provider::local_gateway_virtual(&GatewayConfig::default());
+        p2.identity.id = "p2".to_string();
+        p2.identity.base_url = "https://p2.example.com".to_string();
+        p2.auth.api_key = "sk-2".to_string();
+
+        let mut data = AppData {
+            providers: vec![p1, p2],
+            ..AppData::default()
+        };
+        data.settings.gateway.routing_groups = vec![
+            GatewayRoutingGroup {
+                id: "broad".to_string(),
+                name: "宽泛 Claude".to_string(),
+                enabled: true,
+                model_patterns: vec!["claude-*".to_string()],
+                members: vec![GatewayMember {
+                    provider_id: "p1".to_string(),
+                    ..GatewayMember::default()
+                }],
+                ..GatewayRoutingGroup::default()
+            },
+            GatewayRoutingGroup {
+                id: "mid".to_string(),
+                name: "Opus 通配".to_string(),
+                enabled: true,
+                model_patterns: vec!["claude-opus-*".to_string()],
+                members: vec![GatewayMember {
+                    provider_id: "p2".to_string(),
+                    ..GatewayMember::default()
+                }],
+                ..GatewayRoutingGroup::default()
+            },
+            GatewayRoutingGroup {
+                id: "exact".to_string(),
+                name: "精确 Opus 4.6".to_string(),
+                enabled: true,
+                model_patterns: vec!["claude-opus-4-6".to_string()],
+                members: vec![GatewayMember {
+                    provider_id: "p2".to_string(),
+                    model_override: Some("   ".to_string()),
+                    ..GatewayMember::default()
+                }],
+                ..GatewayRoutingGroup::default()
+            },
+            GatewayRoutingGroup {
+                id: "disabled-grp".to_string(),
+                name: "已停用组".to_string(),
+                enabled: false,
+                model_patterns: vec!["*".to_string()],
+                members: vec![GatewayMember {
+                    provider_id: "p1".to_string(),
+                    ..GatewayMember::default()
+                }],
+                ..GatewayRoutingGroup::default()
+            },
+        ];
+
+        let cooldowns = CooldownStore::default();
+        let rr = AtomicU64::new(0);
+
+        // 1. 精确规则优先于更短通配，即使它在数组更靠后
+        let exact_plan = select_candidates(
+            &data,
+            "claude-opus-4-6",
+            &cooldowns,
+            None,
+            None,
+            &rr,
+            None,
+            None,
+        );
+        assert_eq!(exact_plan.group_id.as_deref(), Some("exact"));
+        // 空白 model_override 自动忽略并回退到真实解析模型名
+        assert_eq!(exact_plan.candidates[0].target_model, "claude-opus-4-6");
+
+        // 2. 更长前缀 `claude-opus-*` 优先于 `claude-*`
+        let mid_plan = select_candidates(
+            &data,
+            "claude-opus-4-1",
+            &cooldowns,
+            None,
+            None,
+            &rr,
+            None,
+            None,
+        );
+        assert_eq!(mid_plan.group_id.as_deref(), Some("mid"));
+
+        // 3. 裸 `group/exact` 在成员未填 model_override 时自动回退到组内具体模型名
+        let bare_group_plan = select_candidates(
+            &data,
+            "group/exact",
+            &cooldowns,
+            None,
+            None,
+            &rr,
+            None,
+            None,
+        );
+        assert_eq!(bare_group_plan.group_id.as_deref(), Some("exact"));
+        assert_eq!(
+            bare_group_plan.candidates[0].target_model,
+            "claude-opus-4-6"
+        );
+
+        // 4. 显式指定已停用或不存在的分组端点必须严格隔离（0 候选），不得泄漏到全局兜底池
+        let isolated = select_candidates(
+            &data,
+            "gpt-4o",
+            &cooldowns,
+            None,
+            None,
+            &rr,
+            None,
+            Some("disabled-grp"),
+        );
+        assert!(isolated.candidates.is_empty());
+        let missing = select_candidates(
+            &data,
+            "gpt-4o",
+            &cooldowns,
+            None,
+            None,
+            &rr,
+            None,
+            Some("no-such-group"),
+        );
+        assert!(missing.candidates.is_empty());
     }
 }
