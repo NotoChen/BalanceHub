@@ -365,12 +365,19 @@ function runAndMaybeClose(fn: () => void, shouldClose = false) {
             </div>
           </header>
           <ul class="action-inbox-list">
-            <li v-for="item in gatewayCooldowns" :key="item.providerId" class="action-inbox-item is-compact">
+            <li v-for="item in gatewayCooldowns" :key="`${item.providerId}:${item.reason}`" class="action-inbox-item is-compact">
               <div class="action-inbox-item-main">
                 <strong>{{ item.providerName }}</strong>
                 <p class="action-inbox-item-sub">{{ item.reason }} · 剩余冷却 {{ item.remainingSecs }}s</p>
               </div>
               <div class="action-inbox-item-actions">
+                <a-button
+                  size="mini"
+                  type="text"
+                  @click="runAndMaybeClose(() => gatewayStore.openNodeLogs(item.providerName), true)"
+                >
+                  日志
+                </a-button>
                 <a-button size="mini" type="text" @click="void gatewayStore.clearProviderCooldown(item.providerId)">
                   解封
                 </a-button>

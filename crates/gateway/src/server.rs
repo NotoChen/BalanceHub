@@ -464,7 +464,9 @@ fn apply_upstream_cooldown(
         UpstreamFailureKind::AuthError | UpstreamFailureKind::ServerError => {
             failover.cooldown_5xx_secs
         }
-        UpstreamFailureKind::ClientNonRetryable => return,
+        UpstreamFailureKind::UpstreamLimitExceeded | UpstreamFailureKind::ClientNonRetryable => {
+            return;
+        }
     };
 
     if kind == UpstreamFailureKind::ModelUnavailable {
@@ -990,6 +992,9 @@ async fn forward_inference_with_overrides(
                     (UpstreamFailureKind::ModelUnavailable, _) => {
                         format!("HTTP {status_u16} (模型无可用渠道)")
                     }
+                    (UpstreamFailureKind::UpstreamLimitExceeded, _) => {
+                        format!("HTTP {status_u16} (上下文/参数上限切换)")
+                    }
                     _ => format!("HTTP {status_u16}"),
                 };
                 apply_upstream_cooldown(
@@ -1005,6 +1010,9 @@ async fn forward_inference_with_overrides(
                 let chain_tag = match failure_kind {
                     UpstreamFailureKind::QuotaExhausted => format!("{provider_name}(额度不足)"),
                     UpstreamFailureKind::ModelUnavailable => format!("{provider_name}(无此模型)"),
+                    UpstreamFailureKind::UpstreamLimitExceeded => {
+                        format!("{provider_name}(超限切换)")
+                    }
                     _ => format!("{provider_name}({status_u16})"),
                 };
                 failover_chain.push(chain_tag);

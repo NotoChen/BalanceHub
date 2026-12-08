@@ -209,6 +209,16 @@ function run(fn: (provider: Provider) => void) {
     </button>
 
     <button
+      v-if="providerGatewayGroups.length > 0 || providerGatewayCooldown"
+      type="button"
+      role="menuitem"
+      @click="run((item) => gatewayStore.openNodeLogs(providerCardTitle(item)))"
+    >
+      <Radio :size="14" aria-hidden="true" />
+      查看该站网关日志
+    </button>
+
+    <button
       v-if="providerGatewayCooldown"
       type="button"
       role="menuitem"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { Star } from "@lucide/vue";
+import { Radio, Star } from "@lucide/vue";
 import {
   IconApps,
   IconCloud,
@@ -40,6 +40,7 @@ import {
 } from "../utils/favorite-models";
 import ModelComparisonPanel from "./ModelComparisonPanel.vue";
 import ModelMetadataLine from "./ModelMetadataLine.vue";
+import { useGatewayStore } from "../stores/gateway";
 import "../styles/modules/available-models.css";
 
 const MODELS_PER_PAGE = 100;
@@ -80,6 +81,13 @@ const emit = defineEmits<{
   switch: [provider: Provider, cliKind: AgentCliKind, model: string];
   launch: [provider: Provider, cliKind: AgentCliKind, model: string];
 }>();
+
+const gatewayStore = useGatewayStore();
+
+function previewModelInGateway(modelName: string) {
+  emit("update:visible", false);
+  gatewayStore.openRoutePreview(modelName);
+}
 
 const keyword = ref("");
 const vendorFilter = ref<ModelVendorFilter>("all");
@@ -699,6 +707,13 @@ const priceScopeNote = computed(() =>
                     <button
                       type="button"
                       class="available-model-table-copy"
+                      :aria-label="`在本地网关预演 ${row.name}`"
+                      title="在本地网关预演路由"
+                      @click="previewModelInGateway(row.name)"
+                    ><Radio :size="13" /></button>
+                    <button
+                      type="button"
+                      class="available-model-table-copy"
                       :aria-label="`复制 ${row.name}`"
                       title="复制模型名"
                       @click="emit('copy', row.name)"
@@ -779,6 +794,13 @@ const priceScopeNote = computed(() =>
                 title="跨站比价"
                 @click="openComparison(row.name)"
               ><icon-swap /></button>
+              <button
+                type="button"
+                class="available-model-compare"
+                :aria-label="`在本地网关预演 ${row.name}`"
+                title="在本地网关预演路由"
+                @click="previewModelInGateway(row.name)"
+              ><Radio :size="13" /></button>
             </div>
           </div>
           <div v-if="filteredModels.length > MODELS_PER_PAGE" class="available-models-pagination">

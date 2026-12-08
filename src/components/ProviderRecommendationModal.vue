@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ArrowRight, RefreshCw, Sparkles } from "@lucide/vue";
+import { ArrowRight, Compass, Radio, RefreshCw, Sparkles } from "@lucide/vue";
 import type { AgentCliKind, Provider } from "../stores/provider-types";
 import type { ProviderRecommendationReport } from "../stores/provider-recommendation-types";
 import { getProviderRecommendations } from "../api/provider-recommendation";
 import { withTimeout } from "../utils/promise-timeout";
 import type { RecommendationAgentContext } from "../utils/provider-recommendation-context.ts";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
+import { useGatewayStore } from "../stores/gateway";
 import "../styles/modules/provider-recommendation.css";
 
 const props = defineProps<{
@@ -22,8 +23,10 @@ const emit = defineEmits<{
 }>();
 
 const cliStore = useCliRuntimeStore();
+const gatewayStore = useGatewayStore();
 const model = ref("");
 const loading = ref(false);
+const syncingGateway = ref(false);
 const error = ref("");
 const report = ref<ProviderRecommendationReport | null>(null);
 const selectedCli = ref<AgentCliKind | "">("");
@@ -153,6 +156,44 @@ function timestampLabel(value: string | number | null) {
   });
 }
 
+const eligibleRecommendedProviders = computed<Provider[]>(() => {
+  const entries = report.value?.entries ?? [];
+  const byId = new Map(props.providers.map((p) => [p.identity.id, p]));
+  const result: Provider[] = [];
+  for (const entry of entries) {
+    if (!entry.eligible) continue;
+    const provider = byId.get(entry.providerId);
+    if (provider && provider.runtime.enabled) {
+      result.push(provider);
+    }
+  }
+  return result;
+});
+
+async function syncRecommendationsToGateway() {
+  if (syncingGateway.value || eligibleRecommendedProviders.value.length === 0) return;
+  syncingGateway.value = true;
+  try {
+    const targetModel = report.value?.model || model.value.trim();
+    const ok = await gatewayStore.upsertRoutingGroupFromRecommendations(
+      targetModel,
+      eligibleRecommendedProviders.value,
+    );
+    if (ok) {
+      emit("close");
+    }
+  } finally {
+    syncingGateway.value = false;
+  }
+}
+
+function previewSelectedModelInGateway() {
+  const targetModel = report.value?.model || model.value.trim();
+  if (!targetModel) return;
+  emit("close");
+  gatewayStore.openRoutePreview(targetModel);
+}
+
 /// 站点成功率保留一位小数，避免 99.5% 被四舍五入成 100%。
 function sitePercentLabel(value: number) {
   return `${(value * 100).toFixed(1)}%`;
@@ -260,6 +301,25 @@ onBeforeUnmount(() => {
         <a-button :loading="loading" aria-label="重新生成推荐" @click="refresh">
           <template v-if="!loading" #icon><RefreshCw :size="14" /></template>
           重新计算
+        </a-button>
+        <a-button
+          v-if="eligibleRecommendedProviders.length > 0"
+          type="outline"
+          :loading="syncingGateway"
+          title="将当前推荐排名前列的健康站点按顺序写入本地网关路由组"
+          @click="void syncRecommendationsToGateway()"
+        >
+          <template v-if="!syncingGateway" #icon><Radio :size="14" /></template>
+          同步为网关路由组
+        </a-button>
+        <a-button
+          v-if="model.trim()"
+          type="text"
+          title="在本地网关路由预演中查看该模型的命中链路"
+          @click="previewSelectedModelInGateway"
+        >
+          <template #icon><Compass :size="14" /></template>
+          网关预演
         </a-button>
       </div>
       <p v-if="error" class="provider-recommendation-error" role="alert">{{ error }}</p>

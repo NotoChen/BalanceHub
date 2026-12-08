@@ -153,6 +153,35 @@ pub fn translate_anthropic_to_openai_request(
     if let Some(stops) = obj.get("stop_sequences") {
         out.insert("stop".to_string(), stops.clone());
     }
+    // 借鉴 Magpie：将 Anthropic thinking 预算映射为 OpenAI reasoning_effort，保留思考意图。
+    if let Some(thinking) = obj.get("thinking").and_then(Value::as_object) {
+        match thinking.get("type").and_then(Value::as_str) {
+            Some("enabled") => {
+                let budget = thinking
+                    .get("budget_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_240);
+                let effort = if budget <= 4_096 {
+                    "low"
+                } else if budget <= 16_384 {
+                    "medium"
+                } else {
+                    "high"
+                };
+                out.insert(
+                    "reasoning_effort".to_string(),
+                    Value::String(effort.to_string()),
+                );
+            }
+            Some("adaptive") => {
+                out.insert(
+                    "reasoning_effort".to_string(),
+                    Value::String("medium".to_string()),
+                );
+            }
+            _ => {}
+        }
+    }
 
     let is_stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
     out.insert("stream".to_string(), Value::Bool(is_stream));
@@ -773,24 +802,64 @@ pub fn translate_openai_to_anthropic_request(
     let mut out = Map::new();
     out.insert("model".to_string(), Value::String(model));
     out.insert("messages".to_string(), Value::Array(out_messages));
-    let max_tokens = obj
+    let mut max_tokens = obj
         .get("max_completion_tokens")
         .or_else(|| obj.get("max_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(4096);
+
+    // 借鉴 Magpie：将 OpenAI reasoning_effort 映射为 Anthropic extended thinking，并保障 max_tokens > budget_tokens。
+    let mut thinking_enabled = false;
+    if let Some(effort) = obj
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        let budget = match effort.to_ascii_lowercase().as_str() {
+            "minimal" | "low" => Some(4_096u64),
+            "medium" => Some(10_240u64),
+            "high" | "xhigh" | "max" => Some(24_576u64),
+            _ => None,
+        };
+        if let Some(budget_tokens) = budget {
+            if max_tokens <= budget_tokens {
+                max_tokens = budget_tokens.saturating_add(4_096);
+            }
+            out.insert(
+                "thinking".to_string(),
+                json!({
+                    "type": "enabled",
+                    "budget_tokens": budget_tokens,
+                }),
+            );
+            thinking_enabled = true;
+        }
+    }
     out.insert("max_tokens".to_string(), json!(max_tokens));
 
     if !system_parts.is_empty() {
-        out.insert(
-            "system".to_string(),
-            Value::String(system_parts.join("\n\n")),
-        );
+        let joined_system = system_parts.join("\n\n");
+        // 借鉴 Magpie 跨协议缓存断点注入：长系统提示词自动附加 Anthropic ephemeral 缓存断点，提高跨协议命中率。
+        if joined_system.len() >= 2048 {
+            out.insert(
+                "system".to_string(),
+                json!([{
+                    "type": "text",
+                    "text": joined_system,
+                    "cache_control": { "type": "ephemeral" },
+                }]),
+            );
+        } else {
+            out.insert("system".to_string(), Value::String(joined_system));
+        }
     }
-    if let Some(temp) = obj.get("temperature") {
-        out.insert("temperature".to_string(), temp.clone());
-    }
-    if let Some(top_p) = obj.get("top_p") {
-        out.insert("top_p".to_string(), top_p.clone());
+    if !thinking_enabled {
+        if let Some(temp) = obj.get("temperature") {
+            out.insert("temperature".to_string(), temp.clone());
+        }
+        if let Some(top_p) = obj.get("top_p") {
+            out.insert("top_p".to_string(), top_p.clone());
+        }
     }
     if let Some(stop) = obj.get("stop") {
         if let Some(s) = stop.as_str() {
@@ -803,7 +872,7 @@ pub fn translate_openai_to_anthropic_request(
     out.insert("stream".to_string(), Value::Bool(is_stream));
 
     if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
-        let converted: Vec<Value> = tools
+        let mut converted: Vec<Value> = tools
             .iter()
             .filter_map(|tool| {
                 let func = tool.get("function").unwrap_or(tool);
@@ -824,6 +893,12 @@ pub fn translate_openai_to_anthropic_request(
             })
             .collect();
         if !converted.is_empty() {
+            // 工具集较大（>= 3 个工具）时在最后一个工具定义注入 ephemeral 缓存断点，显著降低 Agent 多轮工具调用开销。
+            if converted.len() >= 3 {
+                if let Some(last_obj) = converted.last_mut().and_then(Value::as_object_mut) {
+                    last_obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                }
+            }
             out.insert("tools".to_string(), Value::Array(converted));
         }
     }
@@ -1252,5 +1327,49 @@ mod tests {
         assert!(combined.contains("event: message_stop"));
         assert_eq!(usage.input_tokens, Some(100));
         assert_eq!(usage.output_tokens, Some(25));
+    }
+
+    #[test]
+    fn maps_reasoning_effort_bidirectionally_and_injects_anthropic_cache_breakpoints() {
+        let anth_req = json!({
+            "model": "claude-opus-4-6",
+            "max_tokens": 32000,
+            "thinking": { "type": "enabled", "budget_tokens": 20000 },
+            "messages": [{"role": "user", "content": "solve"}]
+        });
+        let oa_bytes =
+            translate_anthropic_to_openai_request(&serde_json::to_vec(&anth_req).unwrap(), "o3")
+                .unwrap();
+        let oa_val: Value = serde_json::from_slice(&oa_bytes).unwrap();
+        assert_eq!(oa_val["reasoning_effort"], "high");
+
+        let long_sys = "You are a senior Rust architect. ".repeat(80);
+        let oa_req = json!({
+            "model": "gpt-5",
+            "reasoning_effort": "medium",
+            "temperature": 0.7,
+            "max_tokens": 2048,
+            "messages": [
+                {"role": "system", "content": long_sys},
+                {"role": "user", "content": "review"}
+            ],
+            "tools": [
+                {"type": "function", "function": {"name": "t1", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "t2", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "t3", "parameters": {"type": "object"}}}
+            ]
+        });
+        let anth_bytes = translate_openai_to_anthropic_request(
+            &serde_json::to_vec(&oa_req).unwrap(),
+            "claude-sonnet-4-5",
+        )
+        .unwrap();
+        let anth_val: Value = serde_json::from_slice(&anth_bytes).unwrap();
+        assert_eq!(anth_val["thinking"]["type"], "enabled");
+        assert_eq!(anth_val["thinking"]["budget_tokens"], 10240);
+        assert!(anth_val["max_tokens"].as_u64().unwrap() > 10240);
+        assert!(anth_val.get("temperature").is_none());
+        assert_eq!(anth_val["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(anth_val["tools"][2]["cache_control"]["type"], "ephemeral");
     }
 }

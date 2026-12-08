@@ -267,10 +267,13 @@ fn sanitize_anthropic_thinking_blocks(
     changed
 }
 
-/// 上游错误语义分类（借鉴 Magpie `fallback.go`）：区分限流、额度耗尽、单模型缺渠道、鉴权、服务端错误与不可重试的客户端错误。
+/// 上游错误语义分类（借鉴 Magpie `fallback.go`）：区分限流、额度耗尽、单模型缺渠道、单节点能力上限、鉴权、服务端错误与不可重试的客户端错误。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpstreamFailureKind {
     ClientNonRetryable,
+    /// 单节点上下文窗口 / 工具数量 / 图片大小 / 不支持的参数上限（如 400 `prompt is too long`）：
+    /// 立即切换下一候选站尝试，但不对原节点施加全局冷却，也不误伤该站点的常规中小请求。
+    UpstreamLimitExceeded,
     RateLimited,
     QuotaExhausted,
     ModelUnavailable,
@@ -333,6 +336,21 @@ pub fn classify_upstream_failure(status: u16, body: &[u8]) -> UpstreamFailureKin
     .iter()
     .any(|needle| text.contains(needle));
 
+    let looks_like_upstream_limit = [
+        "context_length_exceeded",
+        "maximum context length",
+        "prompt is too long",
+        "input is too long",
+        "too many tokens",
+        "too many tools",
+        "image exceeds",
+        "unsupported parameter",
+        "上下文长度超限",
+        "超出最大上下文",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+
     if status == 402 || looks_like_quota {
         return UpstreamFailureKind::QuotaExhausted;
     }
@@ -341,6 +359,9 @@ pub fn classify_upstream_failure(status: u16, body: &[u8]) -> UpstreamFailureKin
     }
     if looks_like_model_missing && matches!(status, 400 | 403 | 404 | 500 | 502 | 503) {
         return UpstreamFailureKind::ModelUnavailable;
+    }
+    if looks_like_upstream_limit && matches!(status, 400 | 413 | 422) {
+        return UpstreamFailureKind::UpstreamLimitExceeded;
     }
     if status == 401 || status == 403 {
         return UpstreamFailureKind::AuthError;
@@ -743,6 +764,14 @@ mod tests {
             ),
             UpstreamFailureKind::ModelUnavailable
         );
+        assert_eq!(
+            classify_upstream_failure(
+                400,
+                br#"{"error":{"code":"context_length_exceeded","message":"prompt is too long: 150000 tokens"}}"#
+            ),
+            UpstreamFailureKind::UpstreamLimitExceeded
+        );
+        assert!(UpstreamFailureKind::UpstreamLimitExceeded.should_failover());
         assert_eq!(
             classify_upstream_failure(400, br#"{"error":{"message":"invalid json syntax"}}"#),
             UpstreamFailureKind::ClientNonRetryable

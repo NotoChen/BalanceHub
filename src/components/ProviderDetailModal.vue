@@ -407,6 +407,13 @@ function openGatewayRouting() {
   gatewayStore.openDrawer("routing");
 }
 
+function openCurrentGatewayLogs() {
+  if (!props.provider) return;
+  const query = providerDisplayLabel(props.provider);
+  emit("update:visible", false);
+  gatewayStore.openNodeLogs(query);
+}
+
 async function addCurrentToGateway() {
   if (!props.provider) return;
   await gatewayStore.addProviderToDefaultGroup(props.provider);
@@ -516,6 +523,13 @@ function runWithModel(
             <template #icon><Radio :size="13" /></template>
             管理网关路由
           </a-button>
+          <a-button
+            v-if="gatewayGroups.length > 0 || gatewayCooldown"
+            size="small"
+            @click="openCurrentGatewayLogs"
+          >
+            网关日志
+          </a-button>
         </div>
       </header>
 
@@ -535,9 +549,14 @@ function runWithModel(
             <span>
               <strong>本地网关限流冷却中</strong>（剩余 {{ gatewayCooldown.remainingSecs }}s · {{ gatewayCooldown.reason }}）
             </span>
-            <a-button size="mini" type="text" @click="void clearCurrentGatewayCooldown()">
-              立即解封
-            </a-button>
+            <div style="display: inline-flex; gap: 4px; flex-shrink: 0;">
+              <a-button size="mini" type="text" @click="openCurrentGatewayLogs">
+                看日志
+              </a-button>
+              <a-button size="mini" type="text" @click="void clearCurrentGatewayCooldown()">
+                立即解封
+              </a-button>
+            </div>
           </div>
           <p v-if="cooldownNote.text" class="provider-detail-callout is-warning" :title="cooldownNote.title">
             <strong>{{ cooldownNote.text }}</strong>

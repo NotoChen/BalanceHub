@@ -495,12 +495,37 @@ watch(
   },
 );
 
+function consumeGatewayDeepLinks() {
+  const preview = gatewayStore.consumePendingRoutePreview();
+  if (preview) {
+    routePreviewSeed.value = preview;
+    activeTab.value = "routing";
+    void runRoutePreview(preview.model, preview.protocol);
+    return;
+  }
+  const logSeed = gatewayStore.consumePendingLogSearch();
+  if (logSeed) {
+    logSearchSeed.value = logSeed;
+    activeTab.value = "logs";
+  }
+}
+
+watch(
+  () => [gatewayStore.pendingRoutePreview, gatewayStore.pendingLogSearch] as const,
+  () => {
+    if (props.visible) {
+      consumeGatewayDeepLinks();
+    }
+  },
+);
+
 watch(
   () => props.visible,
   (open) => {
     if (open) {
       activeTab.value = gatewayStore.drawerInitialTab;
       draft.value = cloneGatewayConfig(settingsStore.settings.gateway);
+      consumeGatewayDeepLinks();
       void refreshAll();
       void attachListener();
       syncStatusPolling();

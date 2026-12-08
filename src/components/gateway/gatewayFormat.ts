@@ -100,6 +100,14 @@ export function normalizePreviewProtocol(protocol: string): GatewayPreviewProtoc
   return "openaiChat";
 }
 
+export function inferPreviewProtocol(model: string): GatewayPreviewProtocol {
+  const lower = model.trim().toLowerCase();
+  if (/claude|anthropic/.test(lower)) return "anthropicMessages";
+  if (/gemini/.test(lower)) return "geminiGenerate";
+  if (/codex|(^|\/|-)(o1|o3|o4)($|-)/.test(lower)) return "openaiResponses";
+  return "openaiChat";
+}
+
 export function formatObservedTtl(secs: number | null | undefined): string {
   if (secs == null || !Number.isFinite(secs) || secs <= 0) return "";
   if (secs >= 60) {
