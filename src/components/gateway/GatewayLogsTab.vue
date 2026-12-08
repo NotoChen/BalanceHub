@@ -70,6 +70,15 @@ function filterByModel(model: string) {
   filterMode.value = "all";
 }
 
+function isRecordSuccess(rec: GatewayRequestRecord): boolean {
+  return rec.statusCode >= 200 && rec.statusCode < 300 && !rec.error;
+}
+
+function formatFailoverChain(rec: GatewayRequestRecord): string {
+  const tail = isRecordSuccess(rec) ? (rec.providerName || "成功") : "全部失败";
+  return `${rec.failoverChain.join(" → ")} → ${tail}`;
+}
+
 function buildDiagnostics(rec: GatewayRequestRecord): string {
   const lines = [
     `Request ID: ${rec.id}`,
@@ -81,7 +90,8 @@ function buildDiagnostics(rec: GatewayRequestRecord): string {
     `Tokens: in=${rec.inputTokens ?? 0}, out=${rec.outputTokens ?? 0}, cached=${rec.cachedTokens ?? 0}, estCost=${formatGatewayUsd(rec.estimatedCostUsd)}`,
   ];
   if (rec.failoverChain.length > 0) {
-    lines.push(`Failover Chain (${rec.failoverCount}): ${rec.failoverChain.join(" -> ")} -> ${rec.providerName || "FAILED"}`);
+    const tail = isRecordSuccess(rec) ? (rec.providerName || "OK") : "FAILED";
+    lines.push(`Failover Chain (${rec.failoverCount}): ${rec.failoverChain.join(" -> ")} -> ${tail}`);
   }
   if (rec.error) {
     lines.push(`Error: ${rec.error}`);
@@ -287,7 +297,7 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
           </span>
         </div>
         <div v-if="rec.failoverChain.length > 0" class="gateway-log-chain">
-          切换链路：{{ rec.failoverChain.join(" → ") }} → {{ rec.providerName || "失败" }}
+          切换链路：{{ formatFailoverChain(rec) }}
         </div>
         <div v-if="rec.error" class="gateway-log-error">{{ rec.error }}</div>
         <div v-if="expandedId === rec.id" class="gateway-log-detail" @click.stop>

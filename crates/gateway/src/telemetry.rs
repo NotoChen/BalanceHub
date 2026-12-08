@@ -441,7 +441,14 @@ impl CacheTtlTracker {
                 let cutoff = now - 3_600_000;
                 seen.retain(|_, ts| *ts > cutoff);
                 if seen.len() >= MAX_STICKY_ENTRIES {
-                    seen.clear();
+                    // 按时间戳淘汰最旧的 25% 会话，避免整表清空导致活跃会话的 TTL 观测骤然断崖。
+                    let mut oldest: Vec<((String, String), i64)> =
+                        seen.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                    oldest.sort_by_key(|(_, ts)| *ts);
+                    let evict_count = (oldest.len() / 4).max(1);
+                    for (key, _) in oldest.into_iter().take(evict_count) {
+                        seen.remove(&key);
+                    }
                 }
             }
             let prev = seen.insert((provider_id.to_string(), key.to_string()), now);
@@ -526,6 +533,8 @@ pub struct TelemetryStore {
     append_count: AtomicU64,
     persist_path: Option<PathBuf>,
     logs: Mutex<VecDeque<GatewayRequestRecord>>,
+    /// 串行化 JSONL 追加、压缩重写与清空删除，避免并发压缩覆盖同时写入的新记录或在 Windows 触发共享冲突。
+    io_lock: Mutex<()>,
 }
 
 impl TelemetryStore {
@@ -621,6 +630,7 @@ impl TelemetryStore {
         };
 
         if let Some(path) = &self.persist_path {
+            let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(all_records) = compact_snapshot {
                 let _ = write_compacted_jsonl(path, &all_records);
             } else {
@@ -644,6 +654,7 @@ impl TelemetryStore {
             guard.clear();
         }
         if let Some(path) = &self.persist_path {
+            let _io_guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = fs::remove_file(path);
         }
     }
@@ -711,12 +722,13 @@ impl TelemetryStore {
     }
 
     /// 统计近 24 小时滚动窗口内的累计估算消费（USD），用于日消费预算护栏判断。
+    /// 日志按请求完成顺序入队，长流式请求可能晚于更晚发起的短请求落盘，因此必须使用 `filter` 而非 `take_while`。
     pub fn rolling_24h_cost_usd(&self) -> f64 {
         let cutoff_ms = (unix_millis() as i64) - 24 * 3_600_000;
         let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .iter()
-            .take_while(|rec| rec.timestamp_ms >= cutoff_ms)
+            .filter(|rec| rec.timestamp_ms >= cutoff_ms)
             .filter_map(|rec| rec.estimated_cost_usd)
             .filter(|cost| cost.is_finite() && *cost > 0.0)
             .sum()
@@ -727,7 +739,7 @@ impl TelemetryStore {
         let cutoff_ms = (unix_millis() as i64) - 24 * 3_600_000;
         let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let mut by_group: HashMap<String, f64> = HashMap::new();
-        for rec in guard.iter().take_while(|rec| rec.timestamp_ms >= cutoff_ms) {
+        for rec in guard.iter().filter(|rec| rec.timestamp_ms >= cutoff_ms) {
             let Some(ref gid) = rec.group_id else {
                 continue;
             };
@@ -752,7 +764,7 @@ impl TelemetryStore {
         let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .iter()
-            .take_while(|rec| rec.timestamp_ms >= cutoff_ms)
+            .filter(|rec| rec.timestamp_ms >= cutoff_ms)
             .filter(|rec| rec.group_id.as_deref() == Some(group_id))
             .filter_map(|rec| rec.estimated_cost_usd)
             .filter(|cost| cost.is_finite() && *cost > 0.0)
@@ -874,9 +886,11 @@ impl TelemetryStore {
             let idx = ((latencies.len() as f64) * 0.95).ceil() as usize;
             latencies[idx.saturating_sub(1).min(latencies.len() - 1)]
         };
-        let cache_denom = total_input_tokens.saturating_add(total_cached_tokens);
+        // `input_tokens` 已跨协议统一包含缓存读取与缓存写入，不应再与 `cached_tokens` 相加导致分母翻倍；
+        // 使用 `.max(total_cached_tokens)` 兜底兼容极少数旧持久化记录。
+        let cache_denom = total_input_tokens.max(total_cached_tokens);
         let cache_hit_rate = if cache_denom > 0 {
-            (total_cached_tokens as f64) / (cache_denom as f64)
+            ((total_cached_tokens as f64) / (cache_denom as f64)).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -1067,15 +1081,33 @@ fn write_compacted_jsonl(path: &Path, records: &[GatewayRequestRecord]) -> Resul
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("jsonl.tmp");
-    {
+    let write_res = (|| -> Result<(), String> {
         let mut file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
         for rec in records {
             if let Ok(line) = serde_json::to_string(rec) {
-                let _ = writeln!(file, "{line}");
+                writeln!(file, "{line}").map_err(|e| e.to_string())?;
             }
         }
+        file.flush().map_err(|e| e.to_string())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    if let Err(first_err) = fs::rename(&tmp, path) {
+        // Windows 上目标文件已存在时 `fs::rename` 可能失败，在已持有 `io_lock` 的前提下先删再换。
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if let Err(second_err) = fs::rename(&tmp, path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(second_err.to_string());
+            }
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(first_err.to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1135,5 +1167,142 @@ mod tests {
             assert_eq!(e.consecutive, 1);
             assert_eq!(e.until_ms - t4, 30_000);
         }
+    }
+
+    fn sample_record(
+        id: &str,
+        timestamp_ms: i64,
+        group_id: Option<&str>,
+        input_tokens: u64,
+        cached_tokens: u64,
+        cost_usd: f64,
+    ) -> GatewayRequestRecord {
+        GatewayRequestRecord {
+            id: id.to_string(),
+            timestamp_ms,
+            protocol: "openai_chat".to_string(),
+            requested_model: "gpt-4o".to_string(),
+            resolved_model: "gpt-4o".to_string(),
+            group_id: group_id.map(str::to_string),
+            group_name: group_id.map(|g| format!("组-{g}")),
+            provider_id: Some("p1".to_string()),
+            provider_name: Some("节点一".to_string()),
+            status_code: 200,
+            ttft_ms: Some(120),
+            duration_ms: 420,
+            failover_count: 0,
+            failover_chain: Vec::new(),
+            stream: true,
+            translated: false,
+            sticky_hit: true,
+            intent_offloaded: false,
+            input_tokens: Some(input_tokens),
+            output_tokens: Some(100),
+            cached_tokens: Some(cached_tokens),
+            estimated_cost_usd: Some(cost_usd),
+            cache_saved_usd: Some(0.01),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn analytics_cache_hit_rate_and_out_of_order_24h_budget_are_accurate() {
+        let now = unix_millis() as i64;
+        let store = TelemetryStore::default();
+
+        // 先写入一条 24 小时内的正常消费记录（80% 缓存命中：8000 / 10000，不应被算成 8000 / 18000）。
+        store.record(sample_record(
+            "recent-1",
+            now - 60_000,
+            Some("grp-a"),
+            10_000,
+            8_000,
+            1.25,
+        ));
+        // 再模拟一条“更早发起（超过 24h 前）但晚完成”的长流式请求，落盘在队首；
+        // 不应把 `rolling_24h_*` 短路成 0。
+        store.record(sample_record(
+            "stale-late-finish",
+            now - 25 * 3_600_000,
+            Some("grp-a"),
+            1_000,
+            0,
+            9.99,
+        ));
+
+        let global_24h = store.rolling_24h_cost_usd();
+        assert!(
+            (global_24h - 1.25).abs() < 1e-6,
+            "stale record at queue front must not short-circuit 24h rolling cost: {global_24h}"
+        );
+        let group_24h = store.rolling_24h_group_cost_usd("grp-a");
+        assert!((group_24h - 1.25).abs() < 1e-6);
+        let group_map = store.rolling_24h_group_costs_usd();
+        assert!((group_map.get("grp-a").copied().unwrap_or(0.0) - 1.25).abs() < 1e-6);
+
+        let analytics = store.analytics(Some(24));
+        assert_eq!(analytics.total_requests, 1);
+        assert!(
+            (analytics.cache_hit_rate - 0.8).abs() < 1e-6,
+            "expected 80% cache hit rate (8000/10000), got {}",
+            analytics.cache_hit_rate
+        );
+    }
+
+    #[test]
+    fn cache_ttl_tracker_evicts_oldest_quarter_instead_of_clearing_all_sessions() {
+        let tracker = CacheTtlTracker::default();
+        let now = unix_millis() as i64;
+        {
+            let mut seen = tracker.last_seen_by_session.lock().unwrap();
+            for idx in 0..MAX_STICKY_ENTRIES {
+                // 全部在近 1 小时内活跃，但时间戳单调递增。
+                seen.insert(
+                    ("p1".to_string(), format!("sess-{idx:04}")),
+                    now - ((MAX_STICKY_ENTRIES - idx) as i64) * 1000,
+                );
+            }
+        }
+
+        // 触发一次新会话观测，应仅淘汰最旧 25% 而保留最新会话。
+        tracker.observe("p1", Some("sess-new"), Some(2000), Some(1500));
+        let seen = tracker.last_seen_by_session.lock().unwrap();
+        assert!(
+            seen.len() >= (MAX_STICKY_ENTRIES * 3) / 4,
+            "expected partial eviction retaining >=75% sessions, got {}",
+            seen.len()
+        );
+        assert!(!seen.contains_key(&("p1".to_string(), "sess-0000".to_string())));
+        assert!(seen.contains_key(&(
+            "p1".to_string(),
+            format!("sess-{:04}", MAX_STICKY_ENTRIES - 1)
+        )));
+    }
+
+    #[test]
+    fn telemetry_compaction_and_reload_preserve_recent_records() {
+        let dir = std::env::temp_dir().join(format!(
+            "balancehub-telemetry-test-{}-{}",
+            std::process::id(),
+            unix_millis()
+        ));
+        let path = dir.join("gateway-requests.jsonl");
+        let now = unix_millis() as i64;
+        {
+            let store = TelemetryStore::with_persistence_path(Some(path.clone()));
+            store.record(sample_record("r1", now - 2000, Some("g1"), 1000, 500, 0.2));
+            store.record(sample_record("r2", now - 1000, Some("g1"), 2000, 1000, 0.4));
+            let snapshot = store.recent(10);
+            let ordered: Vec<_> = snapshot.into_iter().rev().collect();
+            write_compacted_jsonl(&path, &ordered).expect("compaction succeeds");
+        }
+        let reloaded = TelemetryStore::with_persistence_path(Some(path.clone()));
+        let recent = reloaded.recent(10);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].id, "r2");
+        assert_eq!(recent[1].id, "r1");
+        reloaded.clear_logs();
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

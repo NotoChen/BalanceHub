@@ -64,9 +64,10 @@ function bucketPercent(bucket: GatewayAnalyticsBucket): number {
 }
 
 function bucketCacheHitText(bucket: GatewayAnalyticsBucket): string {
-  const denom = bucket.inputTokens + bucket.cachedTokens;
+  // 后端 `inputTokens` 已跨协议统一包含缓存读取与写入，不再与 `cachedTokens` 相加避免分母翻倍。
+  const denom = Math.max(bucket.inputTokens, bucket.cachedTokens);
   if (!denom || bucket.cachedTokens <= 0) return "";
-  return formatPercent(bucket.cachedTokens / denom);
+  return formatPercent(Math.min(1, bucket.cachedTokens / denom));
 }
 
 function canInspectBucket(bucket: GatewayAnalyticsBucket): boolean {
