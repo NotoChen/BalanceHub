@@ -285,6 +285,13 @@ impl RpmTracker {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+pub struct ProviderRecentMetrics {
+    pub requests: u64,
+    pub success: u64,
+    pub avg_ttft_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TelemetryCounters {
     pub total: u64,
     pub success: u64,
@@ -447,6 +454,50 @@ impl TelemetryStore {
     pub fn recent(&self, limit: usize) -> Vec<GatewayRequestRecord> {
         let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         guard.iter().take(limit.clamp(1, 500)).cloned().collect()
+    }
+
+    /// 统计指定时间窗口内各节点的请求数、成功数与平均首字延迟，用于实时健康矩阵展示。
+    pub fn recent_provider_metrics(
+        &self,
+        window_ms: i64,
+    ) -> HashMap<String, ProviderRecentMetrics> {
+        let cutoff = (unix_millis() as i64).saturating_sub(window_ms.max(0));
+        let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut acc: HashMap<String, (u64, u64, u64, u64)> = HashMap::new();
+        for rec in guard.iter() {
+            if rec.timestamp_ms < cutoff {
+                continue;
+            }
+            let Some(ref pid) = rec.provider_id else {
+                continue;
+            };
+            if pid.is_empty() {
+                continue;
+            }
+            let ok = (200..300).contains(&rec.status_code) && rec.error.is_none();
+            let entry = acc.entry(pid.clone()).or_insert((0, 0, 0, 0));
+            entry.0 += 1;
+            if ok {
+                entry.1 += 1;
+            }
+            if let Some(ttft) = rec.ttft_ms {
+                entry.2 = entry.2.saturating_add(ttft);
+                entry.3 += 1;
+            }
+        }
+        acc.into_iter()
+            .map(|(pid, (requests, success, ttft_sum, ttft_cnt))| {
+                let avg_ttft_ms = ttft_sum.checked_div(ttft_cnt);
+                (
+                    pid,
+                    ProviderRecentMetrics {
+                        requests,
+                        success,
+                        avg_ttft_ms,
+                    },
+                )
+            })
+            .collect()
     }
 
     /// 统计近 24 小时滚动窗口内的累计估算消费（USD），用于日消费预算护栏判断。

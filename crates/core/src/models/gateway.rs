@@ -343,6 +343,32 @@ pub struct GatewayCooldownInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GatewayNodeHealth {
+    pub provider_id: String,
+    pub provider_name: String,
+    #[serde(default)]
+    pub group_names: Vec<String>,
+    #[serde(default)]
+    pub in_flight: usize,
+    #[serde(default)]
+    pub max_concurrency: u16,
+    #[serde(default)]
+    pub current_rpm: usize,
+    #[serde(default)]
+    pub max_rpm: u32,
+    #[serde(default)]
+    pub recent_requests: u64,
+    pub recent_success_rate: Option<f64>,
+    pub avg_ttft_ms: Option<u64>,
+    pub available_balance: Option<f64>,
+    #[serde(default)]
+    pub unlimited: bool,
+    pub cooled_remaining_secs: Option<u64>,
+    pub cooldown_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GatewayStatus {
     pub running: bool,
     pub enabled: bool,
@@ -369,6 +395,8 @@ pub struct GatewayStatus {
     #[serde(default)]
     pub in_flight_requests: usize,
     pub active_cooldowns: Vec<GatewayCooldownInfo>,
+    #[serde(default)]
+    pub node_health: Vec<GatewayNodeHealth>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

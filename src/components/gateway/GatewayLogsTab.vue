@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ChevronDown, ChevronRight, Copy, Download, RefreshCw, Trash2 } from "@lucide/vue";
 import type { GatewayRequestRecord } from "../../stores/provider-types";
 import {
@@ -13,6 +13,7 @@ import {
 const props = defineProps<{
   logs: GatewayRequestRecord[];
   busy: boolean;
+  initialSearch?: string;
 }>();
 
 const emit = defineEmits<{
@@ -24,6 +25,17 @@ const emit = defineEmits<{
 const searchText = ref("");
 const filterMode = ref<"all" | "ok" | "failover" | "error" | "sticky" | "translated">("all");
 const expandedId = ref<string | null>(null);
+
+watch(
+  () => props.initialSearch,
+  (next) => {
+    if (typeof next === "string" && next.trim()) {
+      searchText.value = next.trim();
+      filterMode.value = "all";
+    }
+  },
+  { immediate: true },
+);
 
 function toggleExpand(id: string) {
   expandedId.value = expandedId.value === id ? null : id;

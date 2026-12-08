@@ -1650,6 +1650,24 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
         ra_cd.reason
     );
 
+    // 验证实时节点健康矩阵 node_health 完整反映 RPM、24h 请求与冷却状态
+    let live_status = manager.status();
+    let health_a = live_status
+        .node_health
+        .iter()
+        .find(|n| n.provider_id == "node-a")
+        .expect("node-a should appear in node_health");
+    assert_eq!(health_a.max_rpm, 1);
+    assert_eq!(health_a.current_rpm, 1);
+    assert_eq!(health_a.recent_requests, 1);
+    assert_eq!(health_a.recent_success_rate, Some(1.0));
+    let health_ra = live_status
+        .node_health
+        .iter()
+        .find(|n| n.provider_id == "node-ra")
+        .expect("node-ra should appear in node_health");
+    assert!(health_ra.cooled_remaining_secs.is_some());
+
     // 4. GET /v1/models/{id} 与 /g/{group_id}/v1/models/{id} 兼容单模型查询
     let model_ok = client
         .get(format!("{}/v1/models/gpt-4o", status.base_url))

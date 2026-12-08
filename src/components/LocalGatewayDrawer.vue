@@ -72,7 +72,10 @@ const probing = ref(false);
 const probeResult = ref<GatewayHealthProbeResult | null>(null);
 const previewLoading = ref(false);
 const routePreview = ref<GatewayRoutePreview | null>(null);
+const logSearchSeed = ref("");
 let unlistenRequest: UnlistenFn | null = null;
+let statusPollTimer: ReturnType<typeof setInterval> | null = null;
+let statusPollInFlight = false;
 let loadRevision = 0;
 let analyticsRevision = 0;
 
@@ -370,11 +373,59 @@ function detachListener() {
   }
 }
 
+function stopStatusPolling() {
+  if (statusPollTimer !== null) {
+    clearInterval(statusPollTimer);
+    statusPollTimer = null;
+  }
+}
+
+function syncStatusPolling() {
+  const shouldPoll =
+    props.visible
+    && activeTab.value === "overview"
+    && Boolean(status.value?.running)
+    && isGatewayAvailable();
+  if (!shouldPoll) {
+    stopStatusPolling();
+    return;
+  }
+  if (statusPollTimer !== null) return;
+  statusPollTimer = setInterval(() => {
+    if (statusPollInFlight || !props.visible || activeTab.value !== "overview") return;
+    statusPollInFlight = true;
+    void getGatewayStatus()
+      .then((nextStatus) => {
+        if (!props.visible) return;
+        status.value = nextStatus;
+        emit("statusChange", nextStatus);
+      })
+      .catch(() => {
+        // 后台轮询静默忽略单次超时，不打扰用户操作。
+      })
+      .finally(() => {
+        statusPollInFlight = false;
+      });
+  }, 3_000);
+}
+
+function inspectNodeLogs(providerName: string) {
+  logSearchSeed.value = providerName;
+  activeTab.value = "logs";
+}
+
 watch(activeTab, (tab) => {
   if (tab === "analytics" && props.visible) {
     void refreshAnalytics();
   }
 });
+
+watch(
+  () => [props.visible, activeTab.value, status.value?.running] as const,
+  () => {
+    syncStatusPolling();
+  },
+);
 
 watch(
   () => props.visible,
@@ -384,8 +435,10 @@ watch(
       draft.value = cloneGatewayConfig(settingsStore.settings.gateway);
       void refreshAll();
       void attachListener();
+      syncStatusPolling();
     } else {
       detachListener();
+      stopStatusPolling();
     }
   },
   { immediate: true },
@@ -393,6 +446,7 @@ watch(
 
 onBeforeUnmount(() => {
   detachListener();
+  stopStatusPolling();
 });
 </script>
 
@@ -487,6 +541,7 @@ onBeforeUnmount(() => {
         @probe-health="runHealthProbe"
         @clear-cooldowns="clearCooldowns"
         @clear-provider-cooldown="clearSingleCooldown"
+        @inspect-node-logs="inspectNodeLogs"
         @launch-cli="handleLaunchCli"
       />
 
@@ -518,6 +573,7 @@ onBeforeUnmount(() => {
         v-else
         :logs="logs"
         :busy="busy"
+        :initial-search="logSearchSeed"
         @refresh="refreshAll"
         @clear-logs="handleClearLogs"
         @copy="copy"

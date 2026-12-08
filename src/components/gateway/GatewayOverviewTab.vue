@@ -43,8 +43,23 @@ const emit = defineEmits<{
   probeHealth: [];
   clearCooldowns: [];
   clearProviderCooldown: [providerId: string];
+  inspectNodeLogs: [providerName: string];
   launchCli: [cliKind: AgentCliKind];
 }>();
+
+const nodeHealthList = computed(() => props.status?.nodeHealth ?? []);
+
+function isNodeSaturated(node: NonNullable<GatewayStatus["nodeHealth"]>[number]): boolean {
+  const concFull = node.maxConcurrency > 0 && node.inFlight >= node.maxConcurrency;
+  const rpmFull = node.maxRpm > 0 && node.currentRpm >= node.maxRpm;
+  return concFull || rpmFull;
+}
+
+function nodeTone(node: NonNullable<GatewayStatus["nodeHealth"]>[number]): "cooled" | "saturated" | "ok" {
+  if (node.cooledRemainingSecs != null) return "cooled";
+  if (isNodeSaturated(node)) return "saturated";
+  return "ok";
+}
 
 const maskedApiKey = computed(() => {
   const key = props.activeApiKey;
@@ -218,6 +233,72 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
         >
           <Copy :size="13" />
         </button>
+      </div>
+    </div>
+
+    <div v-if="nodeHealthList.length > 0" class="gateway-card">
+      <div class="gateway-card-head">
+        <h4>实时节点健康与负载（{{ nodeHealthList.length }}）</h4>
+        <span class="gateway-node-head-hint">近 24h 指标 · 运行时每 3s 自动刷新</span>
+      </div>
+      <div class="gateway-node-list">
+        <div
+          v-for="node in nodeHealthList"
+          :key="node.providerId"
+          class="gateway-node-row"
+          :class="`is-${nodeTone(node)}`"
+        >
+          <div class="gateway-node-main">
+            <span class="gateway-node-dot" :class="`is-${nodeTone(node)}`" />
+            <strong class="gateway-node-name" :title="node.providerName">{{ node.providerName }}</strong>
+            <span v-if="node.groupNames.length > 0" class="gateway-node-group" :title="node.groupNames.join('、')">
+              {{ node.groupNames[0] }}<template v-if="node.groupNames.length > 1"> +{{ node.groupNames.length - 1 }}</template>
+            </span>
+          </div>
+          <div class="gateway-node-metrics">
+            <span
+              v-if="node.inFlight > 0 || node.maxConcurrency > 0"
+              class="gateway-node-pill"
+              :class="{ 'is-saturated': node.maxConcurrency > 0 && node.inFlight >= node.maxConcurrency }"
+            >
+              并发 {{ node.inFlight }}<template v-if="node.maxConcurrency > 0">/{{ node.maxConcurrency }}</template>
+            </span>
+            <span
+              v-if="node.currentRpm > 0 || node.maxRpm > 0"
+              class="gateway-node-pill"
+              :class="{ 'is-saturated': node.maxRpm > 0 && node.currentRpm >= node.maxRpm }"
+            >
+              RPM {{ node.currentRpm }}<template v-if="node.maxRpm > 0">/{{ node.maxRpm }}</template>
+            </span>
+            <span v-if="node.recentRequests > 0" class="gateway-node-stat">
+              {{ node.recentRequests }} 次 · {{ node.recentSuccessRate != null ? `${Math.round(node.recentSuccessRate * 100)}%` : "—" }}
+              <template v-if="node.avgTtftMs != null"> · {{ node.avgTtftMs }}ms</template>
+            </span>
+            <span v-if="node.cooledRemainingSecs != null" class="gateway-node-pill is-cooled" :title="node.cooldownReason || undefined">
+              冷却 {{ node.cooledRemainingSecs }}s
+            </span>
+            <span v-else-if="node.unlimited" class="gateway-node-pill is-ok">无限额</span>
+            <span v-else-if="node.availableBalance != null" class="gateway-node-pill is-ok">
+              ${{ node.availableBalance.toFixed(2) }}
+            </span>
+            <a-button
+              v-if="node.cooledRemainingSecs != null"
+              size="mini"
+              type="text"
+              @click="emit('clearProviderCooldown', node.providerId)"
+            >
+              解封
+            </a-button>
+            <a-button
+              size="mini"
+              type="text"
+              title="按此节点筛选实时请求流"
+              @click="emit('inspectNodeLogs', node.providerName)"
+            >
+              日志
+            </a-button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -650,6 +731,119 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
 .gateway-group-endpoint-pill code {
   font-size: 10.5px;
   color: var(--accent-primary);
+}
+
+.gateway-node-head-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.gateway-node-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gateway-node-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 12px;
+}
+
+.gateway-node-row.is-cooled {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.06);
+}
+
+.gateway-node-row.is-saturated {
+  border-color: rgba(249, 115, 22, 0.38);
+}
+
+.gateway-node-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gateway-node-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #10b981;
+}
+
+.gateway-node-dot.is-cooled {
+  background: #f59e0b;
+}
+
+.gateway-node-dot.is-saturated {
+  background: #f97316;
+}
+
+.gateway-node-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-node-group {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.gateway-node-metrics {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gateway-node-stat {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.gateway-node-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.gateway-node-pill.is-ok {
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.gateway-node-pill.is-cooled {
+  color: #d97706;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.gateway-node-pill.is-saturated {
+  color: #ea580c;
+  border-color: rgba(249, 115, 22, 0.45);
 }
 
 @media (max-width: 640px) {

@@ -2211,6 +2211,23 @@ export interface GatewayCooldownInfo {
   untilMs: number;
 }
 
+export interface GatewayNodeHealth {
+  providerId: string;
+  providerName: string;
+  groupNames: string[];
+  inFlight: number;
+  maxConcurrency: number;
+  currentRpm: number;
+  maxRpm: number;
+  recentRequests: number;
+  recentSuccessRate: number | null;
+  avgTtftMs: number | null;
+  availableBalance: number | null;
+  unlimited: boolean;
+  cooledRemainingSecs: number | null;
+  cooldownReason: string | null;
+}
+
 export interface GatewayStatus {
   running: boolean;
   enabled: boolean;
@@ -2233,6 +2250,7 @@ export interface GatewayStatus {
   activeStickySessions?: number;
   inFlightRequests?: number;
   activeCooldowns: GatewayCooldownInfo[];
+  nodeHealth?: GatewayNodeHealth[];
 }
 
 export interface GatewayRequestRecord {

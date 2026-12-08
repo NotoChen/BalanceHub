@@ -16,9 +16,9 @@ pub mod usage;
 
 use balancehub_core::{
     models::{
-        GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord,
-        GatewayRoutePreview, GatewayRoutePreviewCandidate, GatewayRoutingGroup, GatewayStatus,
-        GatewayUpstreamProtocol,
+        GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayNodeHealth,
+        GatewayRequestRecord, GatewayRoutePreview, GatewayRoutePreviewCandidate,
+        GatewayRoutingGroup, GatewayStatus, GatewayUpstreamProtocol,
     },
     state::CoreState,
     util::unix_millis,
@@ -190,14 +190,23 @@ impl GatewayManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let provider_names = {
+        let (provider_names, providers_snapshot) = {
             let data = self.core.data.read().unwrap_or_else(|e| e.into_inner());
-            data.providers
+            let names = data
+                .providers
                 .iter()
                 .map(|p| (p.identity.id.clone(), p.display_label()))
-                .collect::<std::collections::HashMap<_, _>>()
+                .collect::<std::collections::HashMap<_, _>>();
+            (names, data.providers.clone())
         };
         let active_cooldowns = self.cooldowns.snapshot(&provider_names);
+        let cooldown_map: std::collections::HashMap<String, (u64, String)> = active_cooldowns
+            .iter()
+            .map(|c| (c.provider_id.clone(), (c.remaining_secs, c.reason.clone())))
+            .collect();
+        let recent_metrics = self.telemetry.recent_provider_metrics(24 * 3600 * 1000);
+        let node_health =
+            self.build_node_health(&config, &providers_snapshot, &cooldown_map, &recent_metrics);
         let counts = self.telemetry.counters();
         let today_cost_usd = self.telemetry.rolling_24h_cost_usd();
         let budget_exceeded = config
@@ -232,7 +241,136 @@ impl GatewayManager {
             active_sticky_sessions: self.sticky_sessions.active_count(),
             in_flight_requests: self.concurrency.total_in_flight(),
             active_cooldowns,
+            node_health,
         }
+    }
+
+    fn build_node_health(
+        &self,
+        config: &GatewayConfig,
+        providers: &[balancehub_core::models::Provider],
+        cooldown_map: &std::collections::HashMap<String, (u64, String)>,
+        recent_metrics: &std::collections::HashMap<String, telemetry::ProviderRecentMetrics>,
+    ) -> Vec<GatewayNodeHealth> {
+        let provider_by_id: std::collections::HashMap<&str, &balancehub_core::models::Provider> =
+            providers
+                .iter()
+                .map(|p| (p.identity.id.as_str(), p))
+                .collect();
+
+        // 收集已启用路由组中的成员配置（合并所属组名与最严格限流阈值）。
+        struct NodeSpec {
+            group_names: Vec<String>,
+            max_concurrency: u16,
+            max_rpm: u32,
+        }
+        let mut specs: std::collections::HashMap<String, NodeSpec> =
+            std::collections::HashMap::new();
+        for group in &config.routing_groups {
+            if !group.enabled {
+                continue;
+            }
+            let gname = if group.name.trim().is_empty() {
+                group.id.clone()
+            } else {
+                group.name.clone()
+            };
+            for member in &group.members {
+                if !member.enabled {
+                    continue;
+                }
+                let Some(provider) = provider_by_id.get(member.provider_id.as_str()) else {
+                    continue;
+                };
+                if !provider.runtime.enabled {
+                    continue;
+                }
+                let entry = specs.entry(member.provider_id.clone()).or_insert(NodeSpec {
+                    group_names: Vec::new(),
+                    max_concurrency: 0,
+                    max_rpm: 0,
+                });
+                if !entry.group_names.contains(&gname) {
+                    entry.group_names.push(gname.clone());
+                }
+                if member.max_concurrency > 0
+                    && (entry.max_concurrency == 0
+                        || member.max_concurrency < entry.max_concurrency)
+                {
+                    entry.max_concurrency = member.max_concurrency;
+                }
+                if member.max_rpm > 0 && (entry.max_rpm == 0 || member.max_rpm < entry.max_rpm) {
+                    entry.max_rpm = member.max_rpm;
+                }
+            }
+        }
+
+        // 未配置路由组时回落展示默认兜底池中的可用节点。
+        if specs.is_empty() {
+            for provider in providers {
+                if provider.runtime.enabled
+                    && !provider.identity.base_url.trim().is_empty()
+                    && router::provider_has_usable_credential(provider, None)
+                {
+                    specs.insert(
+                        provider.identity.id.clone(),
+                        NodeSpec {
+                            group_names: Vec::new(),
+                            max_concurrency: 0,
+                            max_rpm: 0,
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut rows: Vec<GatewayNodeHealth> = specs
+            .into_iter()
+            .filter_map(|(provider_id, spec)| {
+                let provider = provider_by_id.get(provider_id.as_str())?;
+                let metrics = recent_metrics
+                    .get(&provider_id)
+                    .copied()
+                    .unwrap_or_default();
+                let recent_success_rate = if metrics.requests > 0 {
+                    Some((metrics.success as f64) / (metrics.requests as f64))
+                } else {
+                    None
+                };
+                let (cooled_remaining_secs, cooldown_reason) = cooldown_map
+                    .get(&provider_id)
+                    .map(|(secs, reason)| (Some(*secs), Some(reason.clone())))
+                    .unwrap_or((None, None));
+                Some(GatewayNodeHealth {
+                    provider_id: provider_id.clone(),
+                    provider_name: provider.display_label(),
+                    group_names: spec.group_names,
+                    in_flight: self.concurrency.active_for(&provider_id),
+                    max_concurrency: spec.max_concurrency,
+                    current_rpm: self.rpm.current_rpm(&provider_id),
+                    max_rpm: spec.max_rpm,
+                    recent_requests: metrics.requests,
+                    recent_success_rate,
+                    avg_ttft_ms: metrics.avg_ttft_ms,
+                    available_balance: provider.quota.known.then_some(provider.quota.available),
+                    unlimited: provider.quota.unlimited,
+                    cooled_remaining_secs,
+                    cooldown_reason,
+                })
+            })
+            .collect();
+
+        rows.sort_by(|a, b| {
+            b.cooled_remaining_secs
+                .is_some()
+                .cmp(&a.cooled_remaining_secs.is_some())
+                .then_with(|| b.in_flight.cmp(&a.in_flight))
+                .then_with(|| b.current_rpm.cmp(&a.current_rpm))
+                .then_with(|| b.recent_requests.cmp(&a.recent_requests))
+                .then_with(|| a.provider_name.cmp(&b.provider_name))
+        });
+        rows.truncate(24);
+        rows
     }
 
     pub fn recent_logs(&self, limit: usize) -> Vec<GatewayRequestRecord> {
