@@ -235,6 +235,382 @@ pub fn upgrade_chat_request_to_stream(body: &[u8]) -> Option<Vec<u8>> {
     serde_json::to_vec(&val).ok()
 }
 
+/// 将非流式 Anthropic `/v1/messages` 请求体升级为 `stream: true`。
+pub fn upgrade_anthropic_request_to_stream(body: &[u8]) -> Option<Vec<u8>> {
+    let mut val: Value = serde_json::from_slice(body).ok()?;
+    let map = val.as_object_mut()?;
+    map.insert("stream".to_string(), Value::Bool(true));
+    serde_json::to_vec(&val).ok()
+}
+
+enum AnthropicAggBlock {
+    Text(String),
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    RedactedThinking {
+        data: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input_json: String,
+        initial_input: Option<Value>,
+    },
+}
+
+/// 聚合上游 Anthropic Messages SSE 事件流为单个标准非流式 JSON 响应。
+pub struct AnthropicSseAggregator {
+    buffer: String,
+    id: String,
+    model: String,
+    role: String,
+    stop_reason: Option<String>,
+    stop_sequence: Option<String>,
+    blocks: BTreeMap<usize, AnthropicAggBlock>,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    usage: ExtractedUsage,
+}
+
+impl AnthropicSseAggregator {
+    pub fn new(fallback_model: &str) -> Self {
+        Self {
+            buffer: String::new(),
+            id: "msg_balancehub".to_string(),
+            model: fallback_model.to_string(),
+            role: "assistant".to_string(),
+            stop_reason: None,
+            stop_sequence: None,
+            blocks: BTreeMap::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            usage: ExtractedUsage::default(),
+        }
+    }
+
+    pub fn feed(&mut self, chunk: &[u8]) {
+        self.buffer.push_str(&String::from_utf8_lossy(chunk));
+        while let Some(pos) = self.buffer.find('\n') {
+            let line = self.buffer[..pos].trim_end_matches('\r').to_string();
+            self.buffer.drain(..=pos);
+            self.process_line(&line);
+        }
+    }
+
+    pub fn finish(mut self) -> Result<(Vec<u8>, ExtractedUsage), String> {
+        if !self.buffer.trim().is_empty() {
+            let rem = std::mem::take(&mut self.buffer);
+            self.process_line(rem.trim());
+        }
+
+        let content: Vec<Value> = self
+            .blocks
+            .into_values()
+            .map(|block| match block {
+                AnthropicAggBlock::Text(text) => json!({
+                    "type": "text",
+                    "text": text,
+                }),
+                AnthropicAggBlock::Thinking {
+                    thinking,
+                    signature,
+                } => {
+                    let mut obj = Map::new();
+                    obj.insert("type".to_string(), Value::String("thinking".to_string()));
+                    obj.insert("thinking".to_string(), Value::String(thinking));
+                    if !signature.is_empty() {
+                        obj.insert("signature".to_string(), Value::String(signature));
+                    }
+                    Value::Object(obj)
+                }
+                AnthropicAggBlock::RedactedThinking { data } => json!({
+                    "type": "redacted_thinking",
+                    "data": data,
+                }),
+                AnthropicAggBlock::ToolUse {
+                    id,
+                    name,
+                    input_json,
+                    initial_input,
+                } => {
+                    let input = if !input_json.trim().is_empty() {
+                        serde_json::from_str::<Value>(&input_json)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({}))
+                    } else {
+                        initial_input
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({}))
+                    };
+                    json!({
+                        "type": "tool_use",
+                        "id": if id.is_empty() { "toolu_agg".to_string() } else { id },
+                        "name": name,
+                        "input": input,
+                    })
+                }
+            })
+            .collect();
+
+        let mut usage_obj = Map::new();
+        usage_obj.insert("input_tokens".to_string(), Value::from(self.input_tokens));
+        usage_obj.insert("output_tokens".to_string(), Value::from(self.output_tokens));
+        if self.cache_read_input_tokens > 0 {
+            usage_obj.insert(
+                "cache_read_input_tokens".to_string(),
+                Value::from(self.cache_read_input_tokens),
+            );
+        }
+        if self.cache_creation_input_tokens > 0 {
+            usage_obj.insert(
+                "cache_creation_input_tokens".to_string(),
+                Value::from(self.cache_creation_input_tokens),
+            );
+        }
+
+        let stop_reason = self.stop_reason.unwrap_or_else(|| "end_turn".to_string());
+        let root = json!({
+            "id": self.id,
+            "type": "message",
+            "role": self.role,
+            "model": self.model,
+            "content": content,
+            "stop_reason": stop_reason,
+            "stop_sequence": self.stop_sequence,
+            "usage": Value::Object(usage_obj),
+        });
+
+        let bytes = serde_json::to_vec(&root).map_err(|e| format!("序列化聚合响应失败: {e}"))?;
+        Ok((bytes, self.usage))
+    }
+
+    fn merge_usage_object(&mut self, usage: &Value) {
+        if let Some(v) = usage.get("input_tokens").and_then(Value::as_u64) {
+            self.input_tokens = v;
+        }
+        if let Some(v) = usage.get("output_tokens").and_then(Value::as_u64) {
+            self.output_tokens = v;
+        }
+        if let Some(v) = usage.get("cache_read_input_tokens").and_then(Value::as_u64) {
+            self.cache_read_input_tokens = v;
+        }
+        if let Some(v) = usage
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+        {
+            self.cache_creation_input_tokens = v;
+        }
+    }
+
+    fn process_line(&mut self, line: &str) {
+        let trimmed = line.trim();
+        let Some(data) = trimmed
+            .strip_prefix("data:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "[DONE]")
+        else {
+            return;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
+
+        let chunk_usage = extract_usage_from_value(GatewayProtocol::AnthropicMessages, &val);
+        if !chunk_usage.is_empty() {
+            self.usage.merge_from(&chunk_usage);
+        }
+
+        let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match event_type {
+            "message_start" => {
+                if let Some(msg) = val.get("message") {
+                    if let Some(id) = msg
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.id = id.to_string();
+                    }
+                    if let Some(model) = msg
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.model = model.to_string();
+                    }
+                    if let Some(role) = msg
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.role = role.to_string();
+                    }
+                    if let Some(usage) = msg.get("usage") {
+                        self.merge_usage_object(usage);
+                    }
+                }
+            }
+            "content_block_start" => {
+                let idx = val
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or_else(|| self.blocks.len());
+                let Some(cb) = val.get("content_block") else {
+                    return;
+                };
+                let cb_type = cb.get("type").and_then(Value::as_str).unwrap_or("");
+                let block = match cb_type {
+                    "text" => AnthropicAggBlock::Text(
+                        cb.get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    ),
+                    "thinking" => AnthropicAggBlock::Thinking {
+                        thinking: cb
+                            .get("thinking")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        signature: cb
+                            .get("signature")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    },
+                    "redacted_thinking" => AnthropicAggBlock::RedactedThinking {
+                        data: cb
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    },
+                    "tool_use" => AnthropicAggBlock::ToolUse {
+                        id: cb
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        name: cb
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        input_json: String::new(),
+                        initial_input: cb.get("input").cloned(),
+                    },
+                    _ => return,
+                };
+                self.blocks.insert(idx, block);
+            }
+            "content_block_delta" => {
+                let idx = val
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(0);
+                let Some(delta) = val.get("delta") else {
+                    return;
+                };
+                let delta_type = delta.get("type").and_then(Value::as_str).unwrap_or("");
+                match delta_type {
+                    "text_delta" => {
+                        if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                            let entry = self
+                                .blocks
+                                .entry(idx)
+                                .or_insert_with(|| AnthropicAggBlock::Text(String::new()));
+                            if let AnthropicAggBlock::Text(buf) = entry {
+                                buf.push_str(text);
+                            }
+                        }
+                    }
+                    "thinking_delta" => {
+                        if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
+                            let entry = self.blocks.entry(idx).or_insert_with(|| {
+                                AnthropicAggBlock::Thinking {
+                                    thinking: String::new(),
+                                    signature: String::new(),
+                                }
+                            });
+                            if let AnthropicAggBlock::Thinking { thinking: buf, .. } = entry {
+                                buf.push_str(thinking);
+                            }
+                        }
+                    }
+                    "signature_delta" => {
+                        if let Some(sig) = delta.get("signature").and_then(Value::as_str) {
+                            if let Some(AnthropicAggBlock::Thinking { signature, .. }) =
+                                self.blocks.get_mut(&idx)
+                            {
+                                signature.push_str(sig);
+                            }
+                        }
+                    }
+                    "input_json_delta" => {
+                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
+                            if let Some(AnthropicAggBlock::ToolUse { input_json, .. }) =
+                                self.blocks.get_mut(&idx)
+                            {
+                                input_json.push_str(partial);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                if let Some(delta) = val.get("delta") {
+                    if let Some(sr) = delta
+                        .get("stop_reason")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.stop_reason = Some(sr.to_string());
+                    }
+                    if let Some(seq) = delta.get("stop_sequence").and_then(Value::as_str) {
+                        self.stop_sequence = Some(seq.to_string());
+                    }
+                }
+                if let Some(usage) = val.get("usage") {
+                    self.merge_usage_object(usage);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 统一非流式转流式拉取聚合器分发枚举（支持 OpenAI Chat 与 Anthropic Messages）。
+pub enum StreamAggregator {
+    OpenAi(OpenAiSseAggregator),
+    Anthropic(AnthropicSseAggregator),
+}
+
+impl StreamAggregator {
+    pub fn feed(&mut self, chunk: &[u8]) {
+        match self {
+            Self::OpenAi(agg) => agg.feed(chunk),
+            Self::Anthropic(agg) => agg.feed(chunk),
+        }
+    }
+
+    pub fn finish(self) -> Result<(Vec<u8>, ExtractedUsage), String> {
+        match self {
+            Self::OpenAi(agg) => agg.finish(),
+            Self::Anthropic(agg) => agg.finish(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +642,54 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(30));
         assert_eq!(usage.output_tokens, Some(12));
         assert_eq!(usage.cached_tokens, Some(15));
+    }
+
+    #[test]
+    fn aggregates_anthropic_sse_with_thinking_tools_and_cache_usage() {
+        let mut agg = AnthropicSseAggregator::new("claude-sonnet-4-5");
+        agg.feed(
+            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_77\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":120,\"cache_read_input_tokens\":600,\"cache_creation_input_tokens\":40,\"output_tokens\":1}}}\n\n",
+        );
+        agg.feed(
+            b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        );
+        agg.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Step 1 \"}}\n\n",
+        );
+        agg.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_xyz\"}}\n\n",
+        );
+        agg.feed(
+            b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        );
+        agg.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Let me check.\"}}\n\n",
+        );
+        agg.feed(
+            b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"input\":{}}}\n\n",
+        );
+        agg.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}}\n\n",
+        );
+        agg.feed(
+            b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":48}}\n\n",
+        );
+
+        let (raw, usage) = agg.finish().unwrap();
+        let val: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(val["id"], "msg_77");
+        assert_eq!(val["type"], "message");
+        assert_eq!(val["stop_reason"], "tool_use");
+        assert_eq!(val["content"][0]["type"], "thinking");
+        assert_eq!(val["content"][0]["thinking"], "Step 1 ");
+        assert_eq!(val["content"][0]["signature"], "sig_xyz");
+        assert_eq!(val["content"][1]["text"], "Let me check.");
+        assert_eq!(val["content"][2]["name"], "get_weather");
+        assert_eq!(val["content"][2]["input"]["city"], "Tokyo");
+        assert_eq!(val["usage"]["input_tokens"], 120);
+        assert_eq!(val["usage"]["output_tokens"], 48);
+        assert_eq!(val["usage"]["cache_read_input_tokens"], 600);
+        assert_eq!(usage.output_tokens, Some(48));
+        assert_eq!(usage.cached_tokens, Some(600));
     }
 }

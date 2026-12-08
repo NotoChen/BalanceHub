@@ -22,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   changeWindow: [hours: number | null];
   refresh: [];
+  inspectLogs: [query: string];
 }>();
 
 const dimension = ref<"model" | "provider" | "group">("model");
@@ -60,6 +61,25 @@ const useCostWeight = computed(() =>
 function bucketPercent(bucket: GatewayAnalyticsBucket): number {
   const value = useCostWeight.value ? bucket.costUsd : bucket.requests;
   return Math.max(4, Math.round((value / maxBucketWeight.value) * 100));
+}
+
+function bucketCacheHitText(bucket: GatewayAnalyticsBucket): string {
+  const denom = bucket.inputTokens + bucket.cachedTokens;
+  if (!denom || bucket.cachedTokens <= 0) return "";
+  return formatPercent(bucket.cachedTokens / denom);
+}
+
+function canInspectBucket(bucket: GatewayAnalyticsBucket): boolean {
+  return (
+    Boolean(bucket.label.trim()) &&
+    bucket.key !== "__unmatched__" &&
+    bucket.key !== "__default_pool__"
+  );
+}
+
+function handleInspectBucket(bucket: GatewayAnalyticsBucket) {
+  if (!canInspectBucket(bucket)) return;
+  emit("inspectLogs", bucket.label);
 }
 
 const maxSeriesRequests = computed(() => {
@@ -199,10 +219,20 @@ function exportAnalyticsCsv() {
         暂无维度统计数据。
       </div>
       <div v-else class="gateway-bucket-list">
-        <div v-for="bucket in activeBuckets" :key="bucket.key" class="gateway-bucket-row">
+        <div
+          v-for="bucket in activeBuckets"
+          :key="bucket.key"
+          class="gateway-bucket-row"
+          :class="{ 'is-clickable': canInspectBucket(bucket) }"
+          :title="canInspectBucket(bucket) ? `点击在实时请求流中筛选「${bucket.label}」` : undefined"
+          @click="handleInspectBucket(bucket)"
+        >
           <div class="gateway-bucket-top">
             <strong class="gateway-bucket-name">{{ bucket.label }}</strong>
-            <span class="gateway-bucket-cost">{{ formatGatewayUsd(bucket.costUsd) }}</span>
+            <div class="gateway-bucket-right">
+              <span v-if="canInspectBucket(bucket)" class="gateway-bucket-jump">看日志 →</span>
+              <span class="gateway-bucket-cost">{{ formatGatewayUsd(bucket.costUsd) }}</span>
+            </div>
           </div>
           <div class="gateway-bucket-track">
             <div class="gateway-bucket-fill" :style="{ width: `${bucketPercent(bucket)}%` }" />
@@ -211,7 +241,10 @@ function exportAnalyticsCsv() {
             <span>{{ bucket.requests }} 次（成功 {{ bucket.requests ? Math.round((bucket.successRequests / bucket.requests) * 100) : 0 }}%）</span>
             <span v-if="bucket.failoverRequests > 0">转移 {{ bucket.failoverRequests }} 次</span>
             <span>入 {{ formatGatewayTokens(bucket.inputTokens) }} / 出 {{ formatGatewayTokens(bucket.outputTokens) }}</span>
-            <span v-if="bucket.cachedTokens > 0">缓存 {{ formatGatewayTokens(bucket.cachedTokens) }}</span>
+            <span v-if="bucket.cachedTokens > 0" class="gateway-bucket-cache">
+              缓存 {{ formatGatewayTokens(bucket.cachedTokens) }}
+              <template v-if="bucketCacheHitText(bucket)">（命中 {{ bucketCacheHitText(bucket) }}）</template>
+            </span>
             <span>均耗 {{ bucket.avgLatencyMs }}ms</span>
           </div>
         </div>
@@ -416,7 +449,17 @@ function exportAnalyticsCsv() {
   gap: 5px;
   padding: 8px 10px;
   border-radius: 8px;
+  border: 1px solid transparent;
   background: var(--bg-subtle);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.gateway-bucket-row.is-clickable {
+  cursor: pointer;
+}
+
+.gateway-bucket-row.is-clickable:hover {
+  border-color: var(--accent-primary, #3b82f6);
 }
 
 .gateway-bucket-top {
@@ -425,6 +468,29 @@ function exportAnalyticsCsv() {
   justify-content: space-between;
   gap: 8px;
   font-size: 12.5px;
+}
+
+.gateway-bucket-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.gateway-bucket-jump {
+  font-size: 11px;
+  color: var(--accent-primary, #3b82f6);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.gateway-bucket-row.is-clickable:hover .gateway-bucket-jump {
+  opacity: 1;
+}
+
+.gateway-bucket-cache {
+  color: #059669;
+  font-weight: 500;
 }
 
 .gateway-bucket-name {

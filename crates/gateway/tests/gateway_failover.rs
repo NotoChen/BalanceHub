@@ -2469,3 +2469,130 @@ async fn gateway_lane_spill_preserves_warm_sticky_pin() {
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_anthropic_stream_for_non_stream_aggregates_thinking_tools_and_cache() {
+    let seen_stream = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_stream_up = Arc::clone(&seen_stream);
+
+    let anthropic_url = spawn_mock_upstream(Router::new().route(
+        "/v1/messages",
+        post(move |Json(body): Json<Value>| {
+            let seen_stream = Arc::clone(&seen_stream_up);
+            async move {
+                let is_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+                seen_stream.store(is_stream, std::sync::atomic::Ordering::SeqCst);
+                let sse = concat!(
+                    "event: message_start\n",
+                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_agg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":200,\"cache_read_input_tokens\":950,\"output_tokens\":1}}}\n\n",
+                    "event: content_block_start\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Reasoning... \"}}\n\n",
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_ant_1\"}}\n\n",
+                    "event: content_block_start\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Aggregated Anthropic OK\"}}\n\n",
+                    "event: message_delta\n",
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":32}}\n\n",
+                    "event: message_stop\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream; charset=utf-8")
+                    .body(Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    ))
+    .await;
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let data = AppData {
+        providers: vec![make_provider(
+            "node-ant",
+            "Anthropic 聚合站",
+            &anthropic_url,
+            "sk-ant",
+            50.0,
+        )],
+        settings: balancehub_core::models::AppSettings {
+            gateway: GatewayConfig {
+                enabled: true,
+                bind_host: "127.0.0.1".to_string(),
+                port: gw_port,
+                api_key: "bh-gw-ant-agg".to_string(),
+                default_group_id: None,
+                routing_groups: Vec::new(),
+                model_aliases: Vec::new(),
+                failover: GatewayFailoverPolicy {
+                    stream_for_non_stream: true,
+                    notify_on_failover: false,
+                    ..GatewayFailoverPolicy::default()
+                },
+            },
+            ..Default::default()
+        },
+        ..AppData::default()
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let resp = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "bh-gw-ant-agg")
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 128,
+            "stream": false,
+            "messages": [{"role": "user", "content": "Think and reply"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        seen_stream.load(std::sync::atomic::Ordering::SeqCst),
+        "upstream should receive stream=true"
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-stream-aggregated")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["id"], "msg_agg_1");
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["stop_reason"], "end_turn");
+    assert_eq!(body["content"][0]["type"], "thinking");
+    assert_eq!(body["content"][0]["thinking"], "Reasoning... ");
+    assert_eq!(body["content"][0]["signature"], "sig_ant_1");
+    assert_eq!(body["content"][1]["text"], "Aggregated Anthropic OK");
+    assert_eq!(body["usage"]["cache_read_input_tokens"], 950);
+    assert_eq!(body["usage"]["output_tokens"], 32);
+
+    // 验证遥测与被动 Prompt-Cache 命中率已正确落盘
+    let live = manager.status();
+    let nh = live
+        .node_health
+        .iter()
+        .find(|n| n.provider_id == "node-ant")
+        .expect("node-ant should appear in node_health");
+    assert_eq!(nh.cache_hit_rate, Some(1.0));
+
+    manager.stop().await;
+}

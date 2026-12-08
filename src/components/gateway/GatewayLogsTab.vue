@@ -13,7 +13,7 @@ import {
 const props = defineProps<{
   logs: GatewayRequestRecord[];
   busy: boolean;
-  initialSearch?: string;
+  initialSearch?: { query: string; nonce: number } | null;
 }>();
 
 const emit = defineEmits<{
@@ -30,8 +30,9 @@ const expandedId = ref<string | null>(null);
 watch(
   () => props.initialSearch,
   (next) => {
-    if (typeof next === "string" && next.trim()) {
-      searchText.value = next.trim();
+    const query = next?.query.trim();
+    if (query) {
+      searchText.value = query;
       filterMode.value = "all";
     }
   },

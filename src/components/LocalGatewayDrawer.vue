@@ -80,7 +80,7 @@ const previewLoading = ref(false);
 const routePreview = ref<GatewayRoutePreview | null>(null);
 const testLoading = ref(false);
 const routeTestResult = ref<GatewayRouteTestResult | null>(null);
-const logSearchSeed = ref("");
+const logSearchSeed = ref<{ query: string; nonce: number } | null>(null);
 const routePreviewSeed = ref<{
   model: string;
   protocol: GatewayPreviewProtocol;
@@ -462,8 +462,10 @@ function syncStatusPolling() {
   }, 3_000);
 }
 
-function inspectNodeLogs(providerName: string) {
-  logSearchSeed.value = providerName;
+function inspectNodeLogs(query: string) {
+  const trimmed = query.trim();
+  if (!trimmed) return;
+  logSearchSeed.value = { query: trimmed, nonce: Date.now() };
   activeTab.value = "logs";
 }
 
@@ -638,6 +640,7 @@ onBeforeUnmount(() => {
         :loading="analyticsLoading"
         @change-window="handleChangeAnalyticsWindow"
         @refresh="refreshAnalytics()"
+        @inspect-logs="inspectNodeLogs"
       />
 
       <GatewayLogsTab

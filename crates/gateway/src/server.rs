@@ -23,7 +23,10 @@ use std::{
 use crate::{
     router::{matches_model_pattern, resolve_model_alias, select_candidates},
     session::{estimate_anthropic_input_tokens, extract_session_key},
-    stream_aggregate::{upgrade_chat_request_to_stream, OpenAiSseAggregator},
+    stream_aggregate::{
+        upgrade_anthropic_request_to_stream, upgrade_chat_request_to_stream,
+        AnthropicSseAggregator, OpenAiSseAggregator, StreamAggregator,
+    },
     telemetry::{
         CacheTtlTracker, ConcurrencyTracker, CooldownStore, InFlightGuard, RpmTracker,
         StickySessionStore, TelemetryStore,
@@ -1373,11 +1376,15 @@ async fn forward_inference_with_overrides(
 
         let mut upstream_stream_aggregate = false;
         let payload = if !is_stream
-            && protocol == GatewayProtocol::OpenAiChat
             && translation == TranslationDirection::None
             && data.settings.gateway.failover.stream_for_non_stream
         {
-            if let Some(upgraded) = upgrade_chat_request_to_stream(&payload) {
+            let upgraded = match protocol {
+                GatewayProtocol::OpenAiChat => upgrade_chat_request_to_stream(&payload),
+                GatewayProtocol::AnthropicMessages => upgrade_anthropic_request_to_stream(&payload),
+                _ => None,
+            };
+            if let Some(upgraded) = upgraded {
                 upstream_stream_aggregate = true;
                 upgraded
             } else {
@@ -1667,7 +1674,14 @@ async fn forward_inference_with_overrides(
 
         if should_aggregate_stream {
             if let Some(mut buffered_resp) = buffered_stream_resp {
-                let mut aggregator = OpenAiSseAggregator::new(&candidate.target_model);
+                let mut aggregator = match protocol {
+                    GatewayProtocol::AnthropicMessages => StreamAggregator::Anthropic(
+                        AnthropicSseAggregator::new(&candidate.target_model),
+                    ),
+                    _ => {
+                        StreamAggregator::OpenAi(OpenAiSseAggregator::new(&candidate.target_model))
+                    }
+                };
                 let mut read_error: Option<String> = None;
                 loop {
                     match buffered_resp.next_chunk_or_keepalive().await {
