@@ -438,7 +438,12 @@ impl GatewayManager {
                     (proto_str, candidate.upstream_protocol),
                     ("anthropicMessages", GatewayUpstreamProtocol::OpenAiChat)
                         | ("openaiResponses", GatewayUpstreamProtocol::OpenAiChat)
+                        | (
+                            "openaiResponses",
+                            GatewayUpstreamProtocol::AnthropicMessages
+                        )
                         | ("geminiGenerate", GatewayUpstreamProtocol::OpenAiChat)
+                        | ("geminiGenerate", GatewayUpstreamProtocol::AnthropicMessages)
                         | ("openaiChat", GatewayUpstreamProtocol::AnthropicMessages)
                 );
                 GatewayRoutePreviewCandidate {

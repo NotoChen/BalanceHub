@@ -3349,3 +3349,188 @@ async fn gateway_codex_and_gemini_to_anthropic_and_gemini_count_tokens() {
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_anthropic_passthrough_auto_fallback_to_chat_and_skips_model_not_found_404() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 节点 1：原生支持 /v1/messages 但该模型不存在（返回语义 404 model_not_found），
+    // 绝不能白发一次 /v1/chat/completions 回退，而是直接故障转移到节点 2。
+    let node1_chat_hits = Arc::new(AtomicUsize::new(0));
+    let node1_chat_hits_route = Arc::clone(&node1_chat_hits);
+    let model_missing_upstream = spawn_mock_upstream(
+        Router::new()
+            .route(
+                "/v1/messages",
+                post(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({
+                            "type": "error",
+                            "error": {
+                                "type": "not_found_error",
+                                "message": "model: claude-opus-4-6 not found"
+                            }
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move || {
+                    let hits = Arc::clone(&node1_chat_hits_route);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "id": "should-not-hit",
+                                "choices": [{"index": 0, "message": {"role": "assistant", "content": "wrong"}, "finish_reason": "stop"}]
+                            })),
+                        )
+                    }
+                }),
+            ),
+    )
+    .await;
+
+    // 节点 2：纯 OpenAI 中转站，未实现 /v1/messages（返回 404 Invalid URL），
+    // 但实现了 /v1/chat/completions；透传节点应自动在同一站降级转译成功。
+    let openai_only_upstream = spawn_mock_upstream(
+        Router::new()
+            .route(
+                "/v1/messages",
+                post(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({
+                            "error": {
+                                "message": "Invalid URL (POST /v1/messages)",
+                                "type": "invalid_request_error"
+                            }
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "chatcmpl-fb-ok",
+                            "object": "chat.completion",
+                            "model": "claude-opus-4-6",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "Claude auto-fallback OK"},
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}
+                        })),
+                    )
+                }),
+            ),
+    )
+    .await;
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut data = AppData {
+        providers: vec![
+            make_provider("p-miss", "缺模型站", &model_missing_upstream, "sk-1", 10.0),
+            make_provider(
+                "p-oaonly",
+                "纯OpenAI站",
+                &openai_only_upstream,
+                "sk-2",
+                10.0,
+            ),
+        ],
+        ..AppData::default()
+    };
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-anth-fb".to_string(),
+        default_group_id: Some("grp-anth-fb".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-anth-fb".to_string(),
+            name: "零配置Claude池".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["*".to_string()],
+            members: vec![
+                GatewayMember {
+                    provider_id: "p-miss".to_string(),
+                    ..GatewayMember::default()
+                },
+                GatewayMember {
+                    provider_id: "p-oaonly".to_string(),
+                    ..GatewayMember::default()
+                },
+            ],
+            ..GatewayRoutingGroup::default()
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            max_attempts: 3,
+            notify_on_failover: false,
+            sticky_session_ttl_secs: 0,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let resp = client
+        .post(format!("{}/v1/messages", status.base_url))
+        .header("x-api-key", "bh-gw-anth-fb")
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "claude-opus-4-6",
+            "max_tokens": 128,
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("p-oaonly")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-fallback-chat")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-translated")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        node1_chat_hits.load(Ordering::SeqCst),
+        0,
+        "model_not_found 404 must failover directly instead of wasting a chat fallback"
+    );
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "Claude auto-fallback OK");
+
+    manager.stop().await;
+}

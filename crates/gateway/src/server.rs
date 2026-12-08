@@ -1231,7 +1231,7 @@ async fn forward_inference_with_overrides(
             payload
         };
 
-        let mut response = match client
+        let response = match client
             .post(&url)
             .headers(upstream_headers)
             .body(payload)
@@ -1256,66 +1256,119 @@ async fn forward_inference_with_overrides(
         };
 
         let mut status_u16 = response.status().as_u16();
+        let mut content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
+        let mut response_opt = Some(response);
+        let mut pre_read_error_body: Option<Bytes> = None;
         let mut auto_fallback_chat = false;
 
-        // 当 Codex / OpenAI Responses 或 Gemini 原生透传请求遇到上游未实现（404/405/501）时，
+        // 当 Claude (/v1/messages)、Codex (/v1/responses) 或 Gemini 原生透传请求遇到上游未实现该端点
+        // （405/501，或 404 且非 model_not_found/配额/限流等语义错误）时，
         // 自动在同一节点降级转译至 /v1/chat/completions，实现真正零配置兼容。
         if matches!(
             protocol,
-            GatewayProtocol::OpenAiResponses | GatewayProtocol::GeminiGenerate
+            GatewayProtocol::AnthropicMessages
+                | GatewayProtocol::OpenAiResponses
+                | GatewayProtocol::GeminiGenerate
         ) && translation == TranslationDirection::None
             && matches!(status_u16, 404 | 405 | 501)
         {
-            let fallback_payload_res = if protocol == GatewayProtocol::GeminiGenerate {
-                translate_gemini_to_openai_request(&body, &candidate.target_model, is_stream)
-            } else {
-                translate_responses_to_chat_request(&body, &candidate.target_model)
-            };
-            if let Ok(fallback_payload) = fallback_payload_res {
-                let fallback_url =
-                    resolve_upstream_url(&provider.identity.base_url, GatewayProtocol::OpenAiChat);
-                let fallback_headers = build_upstream_headers(
-                    &incoming_headers,
-                    GatewayProtocol::OpenAiChat,
-                    &api_key,
-                );
-                if let Ok(fb_resp) = client
-                    .post(&fallback_url)
-                    .headers(fallback_headers)
-                    .body(fallback_payload)
-                    .send()
+            let mut should_fallback = true;
+            if status_u16 == 404 {
+                let probe_bytes = response_opt
+                    .take()
+                    .expect("response present")
+                    .bytes()
                     .await
-                {
-                    response = fb_resp;
-                    status_u16 = response.status().as_u16();
-                    translation = if protocol == GatewayProtocol::GeminiGenerate {
-                        TranslationDirection::GeminiToOpenAiChat
-                    } else {
-                        TranslationDirection::ResponsesToOpenAiChat
-                    };
-                    is_translated = true;
-                    effective_protocol = GatewayProtocol::OpenAiChat;
-                    auto_fallback_chat = true;
+                    .unwrap_or_default();
+                let probe_kind = classify_upstream_failure(404, &probe_bytes);
+                if matches!(
+                    probe_kind,
+                    UpstreamFailureKind::ModelUnavailable
+                        | UpstreamFailureKind::QuotaExhausted
+                        | UpstreamFailureKind::RateLimited
+                        | UpstreamFailureKind::AuthError
+                ) {
+                    should_fallback = false;
+                }
+                pre_read_error_body = Some(probe_bytes);
+            }
+            if should_fallback {
+                let fallback_payload_res = match protocol {
+                    GatewayProtocol::AnthropicMessages => {
+                        translate_anthropic_to_openai_request(&body, &candidate.target_model)
+                    }
+                    GatewayProtocol::GeminiGenerate => translate_gemini_to_openai_request(
+                        &body,
+                        &candidate.target_model,
+                        is_stream,
+                    ),
+                    GatewayProtocol::OpenAiResponses => {
+                        translate_responses_to_chat_request(&body, &candidate.target_model)
+                    }
+                    _ => Err("不支持自动回退".to_string()),
+                };
+                if let Ok(fallback_payload) = fallback_payload_res {
+                    let fallback_url = resolve_upstream_url(
+                        &provider.identity.base_url,
+                        GatewayProtocol::OpenAiChat,
+                    );
+                    let fallback_headers = build_upstream_headers(
+                        &incoming_headers,
+                        GatewayProtocol::OpenAiChat,
+                        &api_key,
+                    );
+                    if let Ok(fb_resp) = client
+                        .post(&fallback_url)
+                        .headers(fallback_headers)
+                        .body(fallback_payload)
+                        .send()
+                        .await
+                    {
+                        status_u16 = fb_resp.status().as_u16();
+                        content_type = fb_resp
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
+                        response_opt = Some(fb_resp);
+                        pre_read_error_body = None;
+                        translation = match protocol {
+                            GatewayProtocol::AnthropicMessages => {
+                                TranslationDirection::AnthropicToOpenAi
+                            }
+                            GatewayProtocol::GeminiGenerate => {
+                                TranslationDirection::GeminiToOpenAiChat
+                            }
+                            GatewayProtocol::OpenAiResponses => {
+                                TranslationDirection::ResponsesToOpenAiChat
+                            }
+                            _ => TranslationDirection::None,
+                        };
+                        is_translated = true;
+                        effective_protocol = GatewayProtocol::OpenAiChat;
+                        auto_fallback_chat = true;
+                    }
                 }
             }
         }
 
         let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY);
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
 
-        let mut response_opt = Some(response);
-        let mut pre_read_error_body: Option<Bytes> = None;
         if !status.is_success() {
-            let err_resp = response_opt.take().expect("response present");
-            let retry_after_secs = if matches!(status_u16, 429 | 503 | 529) {
-                parse_retry_after_secs(err_resp.headers())
-            } else {
-                None
-            };
-            let err_bytes = err_resp.bytes().await.unwrap_or_default();
+            let (err_bytes, retry_after_secs) =
+                if let Some(cached_bytes) = pre_read_error_body.take() {
+                    (cached_bytes, None)
+                } else {
+                    let err_resp = response_opt.take().expect("response present");
+                    let retry_after = if matches!(status_u16, 429 | 503 | 529) {
+                        parse_retry_after_secs(err_resp.headers())
+                    } else {
+                        None
+                    };
+                    (err_resp.bytes().await.unwrap_or_default(), retry_after)
+                };
             let failure_kind = classify_upstream_failure(status_u16, &err_bytes);
             let retry_after_secs = retry_after_secs.or_else(|| {
                 if failure_kind == UpstreamFailureKind::RateLimited {

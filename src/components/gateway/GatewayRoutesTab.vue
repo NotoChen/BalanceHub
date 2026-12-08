@@ -571,7 +571,7 @@ async function handleImportRoutingPresetFile(event: Event) {
               :model-value="member.upstreamProtocol ?? 'passthrough'"
               size="mini"
               style="max-width: 124px"
-              title="同协议透传，或执行 Anthropic ↔ OpenAI 双向流式互转"
+              title="同协议透传（上游未实现原端点时自动降级转 OpenAI），或显式执行全协议双向流式互转"
               @update:model-value="member.upstreamProtocol = $event as GatewayUpstreamProtocol"
             >
               <a-option value="passthrough">同协议透传</a-option>

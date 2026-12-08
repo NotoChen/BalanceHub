@@ -122,10 +122,36 @@ pub fn translate_anthropic_to_openai_request(
                                         .get("tool_use_id")
                                         .and_then(Value::as_str)
                                         .unwrap_or("call_0");
-                                    let result_text = block
+                                    let mut result_text = block
                                         .get("content")
                                         .map(extract_text_from_anthropic_content)
                                         .unwrap_or_default();
+                                    // 提取 tool_result.content 中嵌套的图片块（如 Claude Code 截图/视觉工具返回），
+                                    // 并入后续 user 多模态消息，避免 OpenAI 中转站丢图。
+                                    if let Some(result_blocks) =
+                                        block.get("content").and_then(Value::as_array)
+                                    {
+                                        for rb in result_blocks {
+                                            if rb.get("type").and_then(Value::as_str)
+                                                == Some("image")
+                                            {
+                                                if let Some(img_part) =
+                                                    anthropic_image_block_to_openai_part(rb)
+                                                {
+                                                    has_media = true;
+                                                    multimodal_parts.push(img_part);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if block.get("is_error").and_then(Value::as_bool) == Some(true)
+                                    {
+                                        if result_text.trim().is_empty() {
+                                            result_text = "[tool_error]".to_string();
+                                        } else if !result_text.starts_with("[tool_error]") {
+                                            result_text = format!("[tool_error] {result_text}");
+                                        }
+                                    }
                                     tool_results.push(json!({
                                         "role": "tool",
                                         "tool_call_id": tool_call_id,
@@ -142,40 +168,11 @@ pub fn translate_anthropic_to_openai_request(
                                     }
                                 }
                                 Some("image") => {
-                                    if let Some(source) =
-                                        block.get("source").and_then(Value::as_object)
+                                    if let Some(img_part) =
+                                        anthropic_image_block_to_openai_part(block)
                                     {
-                                        let kind = source
-                                            .get("type")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("");
-                                        if kind == "base64" {
-                                            if let Some(data) =
-                                                source.get("data").and_then(Value::as_str)
-                                            {
-                                                let media_type = source
-                                                    .get("media_type")
-                                                    .and_then(Value::as_str)
-                                                    .unwrap_or("image/png");
-                                                has_media = true;
-                                                multimodal_parts.push(json!({
-                                                    "type": "image_url",
-                                                    "image_url": {
-                                                        "url": format!("data:{media_type};base64,{data}")
-                                                    }
-                                                }));
-                                            }
-                                        } else if kind == "url" {
-                                            if let Some(url) =
-                                                source.get("url").and_then(Value::as_str)
-                                            {
-                                                has_media = true;
-                                                multimodal_parts.push(json!({
-                                                    "type": "image_url",
-                                                    "image_url": { "url": url }
-                                                }));
-                                            }
-                                        }
+                                        has_media = true;
+                                        multimodal_parts.push(img_part);
                                     }
                                 }
                                 _ => {}
@@ -302,6 +299,9 @@ pub fn translate_anthropic_to_openai_request(
             Some("auto") => {
                 out.insert("tool_choice".to_string(), Value::String("auto".to_string()));
             }
+            Some("none") => {
+                out.insert("tool_choice".to_string(), Value::String("none".to_string()));
+            }
             Some("any") => {
                 out.insert(
                     "tool_choice".to_string(),
@@ -318,10 +318,43 @@ pub fn translate_anthropic_to_openai_request(
             }
             _ => {}
         }
+        if choice
+            .get("disable_parallel_tool_use")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            out.insert("parallel_tool_calls".to_string(), Value::Bool(false));
+        }
     }
 
     serde_json::to_vec(&Value::Object(out))
         .map_err(|err| format!("序列化转换后的 OpenAI 请求失败: {err}"))
+}
+
+fn anthropic_image_block_to_openai_part(block: &Value) -> Option<Value> {
+    let source = block.get("source")?.as_object()?;
+    let kind = source.get("type").and_then(Value::as_str).unwrap_or("");
+    if kind == "base64" {
+        let data = source.get("data").and_then(Value::as_str)?;
+        let media_type = source
+            .get("media_type")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png");
+        Some(json!({
+            "type": "image_url",
+            "image_url": {
+                "url": format!("data:{media_type};base64,{data}")
+            }
+        }))
+    } else if kind == "url" {
+        let url = source.get("url").and_then(Value::as_str)?;
+        Some(json!({
+            "type": "image_url",
+            "image_url": { "url": url }
+        }))
+    } else {
+        None
+    }
 }
 
 fn extract_text_from_anthropic_content(value: &Value) -> String {
@@ -1055,14 +1088,25 @@ pub fn translate_openai_to_anthropic_request(
         }
     }
 
+    let disable_parallel = obj.get("parallel_tool_calls").and_then(Value::as_bool) == Some(false);
+    let mut anthropic_tool_choice: Option<Map<String, Value>> = None;
     if let Some(choice) = obj.get("tool_choice") {
         if let Some(s) = choice.as_str() {
             match s {
                 "auto" => {
-                    out.insert("tool_choice".to_string(), json!({ "type": "auto" }));
+                    let mut m = Map::new();
+                    m.insert("type".to_string(), Value::String("auto".to_string()));
+                    anthropic_tool_choice = Some(m);
+                }
+                "none" => {
+                    let mut m = Map::new();
+                    m.insert("type".to_string(), Value::String("none".to_string()));
+                    anthropic_tool_choice = Some(m);
                 }
                 "required" => {
-                    out.insert("tool_choice".to_string(), json!({ "type": "any" }));
+                    let mut m = Map::new();
+                    m.insert("type".to_string(), Value::String("any".to_string()));
+                    anthropic_tool_choice = Some(m);
                 }
                 _ => {}
             }
@@ -1071,11 +1115,21 @@ pub fn translate_openai_to_anthropic_request(
             .and_then(|f| f.get("name"))
             .and_then(Value::as_str)
         {
-            out.insert(
-                "tool_choice".to_string(),
-                json!({ "type": "tool", "name": name }),
-            );
+            let mut m = Map::new();
+            m.insert("type".to_string(), Value::String("tool".to_string()));
+            m.insert("name".to_string(), Value::String(name.to_string()));
+            anthropic_tool_choice = Some(m);
         }
+    } else if disable_parallel && out.contains_key("tools") {
+        let mut m = Map::new();
+        m.insert("type".to_string(), Value::String("auto".to_string()));
+        anthropic_tool_choice = Some(m);
+    }
+    if let Some(mut tc) = anthropic_tool_choice {
+        if disable_parallel && tc.get("type").and_then(Value::as_str) != Some("none") {
+            tc.insert("disable_parallel_tool_use".to_string(), Value::Bool(true));
+        }
+        out.insert("tool_choice".to_string(), Value::Object(tc));
     }
 
     serde_json::to_vec(&Value::Object(out))
@@ -1661,5 +1715,105 @@ mod tests {
         assert_eq!(anth_resp["usage"]["cache_read_input_tokens"], 1500);
         assert_eq!(usage.input_tokens, Some(2000));
         assert_eq!(usage.cached_tokens, Some(1500));
+    }
+
+    #[test]
+    fn preserves_tool_choice_none_parallel_flags_and_tool_result_images() {
+        // 1. Anthropic tool_result 含图片 + is_error + tool_choice(none / disable_parallel_tool_use)
+        let anth_req = json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 1024,
+            "tool_choice": { "type": "auto", "disable_parallel_tool_use": true },
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [{ "type": "tool_use", "id": "tu_1", "name": "screenshot", "input": {} }]
+                },
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "tu_1",
+                        "is_error": true,
+                        "content": [
+                            { "type": "text", "text": "captured with warning" },
+                            {
+                                "type": "image",
+                                "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw==" }
+                            }
+                        ]
+                    }]
+                }
+            ]
+        });
+        let oa_bytes = translate_anthropic_to_openai_request(
+            &serde_json::to_vec(&anth_req).unwrap(),
+            "gpt-4o",
+        )
+        .unwrap();
+        let oa_val: Value = serde_json::from_slice(&oa_bytes).unwrap();
+        assert_eq!(oa_val["tool_choice"], "auto");
+        assert_eq!(oa_val["parallel_tool_calls"], false);
+        assert_eq!(oa_val["messages"][1]["role"], "tool");
+        assert_eq!(
+            oa_val["messages"][1]["content"],
+            "[tool_error] captured with warning"
+        );
+        assert_eq!(oa_val["messages"][2]["role"], "user");
+        assert_eq!(
+            oa_val["messages"][2]["content"][0]["image_url"]["url"],
+            "data:image/png;base64,iVBORw=="
+        );
+
+        // 2. Anthropic tool_choice: none -> OpenAI "none"
+        let anth_none = json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 256,
+            "tool_choice": { "type": "none" },
+            "messages": [{ "role": "user", "content": "summarize" }]
+        });
+        let oa_none: Value = serde_json::from_slice(
+            &translate_anthropic_to_openai_request(
+                &serde_json::to_vec(&anth_none).unwrap(),
+                "gpt-4o",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oa_none["tool_choice"], "none");
+
+        // 3. OpenAI tool_choice: none & parallel_tool_calls: false -> Anthropic
+        let oa_req = json!({
+            "model": "gpt-4o",
+            "tool_choice": "auto",
+            "parallel_tool_calls": false,
+            "tools": [{ "type": "function", "function": { "name": "ping", "parameters": {} } }],
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let anth_out: Value = serde_json::from_slice(
+            &translate_openai_to_anthropic_request(
+                &serde_json::to_vec(&oa_req).unwrap(),
+                "claude-sonnet-4-5",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(anth_out["tool_choice"]["type"], "auto");
+        assert_eq!(anth_out["tool_choice"]["disable_parallel_tool_use"], true);
+
+        let oa_none_req = json!({
+            "model": "gpt-4o",
+            "tool_choice": "none",
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let anth_none_out: Value = serde_json::from_slice(
+            &translate_openai_to_anthropic_request(
+                &serde_json::to_vec(&oa_none_req).unwrap(),
+                "claude-sonnet-4-5",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(anth_none_out["tool_choice"]["type"], "none");
     }
 }

@@ -392,7 +392,11 @@ pub fn classify_upstream_failure(status: u16, body: &[u8]) -> UpstreamFailureKin
         "当前分组负载已饱和",
     ]
     .iter()
-    .any(|needle| text.contains(needle));
+    .any(|needle| text.contains(needle))
+        || (text.contains("not_found_error") && text.contains("model"))
+        || (text.contains("model:") && text.contains("not found"))
+        || (text.contains("models/") && text.contains("not found"))
+        || (text.contains("the model") && text.contains("does not exist"));
 
     let looks_like_upstream_limit = [
         "context_length_exceeded",
