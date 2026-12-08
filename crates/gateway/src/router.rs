@@ -31,7 +31,7 @@ pub struct RoutingPlan {
     pub candidates: Vec<RoutedCandidate>,
 }
 
-/// 匹配模型规则：支持 `*` 全匹配、前缀通配 `claude-*`、后缀通配 `*-mini` 或大小写不敏感精确匹配。
+/// 匹配模型规则：支持 `*` 全匹配、前缀/后缀/中缀及多通配符（如 `claude-*`、`*-mini`、`*codex*`、`claude-*-4-*`）与大小写不敏感精确匹配。
 pub fn matches_model_pattern(pattern: &str, model: &str) -> bool {
     let pat = pattern.trim().to_ascii_lowercase();
     let target = model.trim().to_ascii_lowercase();
@@ -41,13 +41,37 @@ pub fn matches_model_pattern(pattern: &str, model: &str) -> bool {
     if pat == "*" {
         return true;
     }
-    if let Some(prefix) = pat.strip_suffix('*') {
-        return target.starts_with(prefix);
+    if !pat.contains('*') {
+        return pat == target;
     }
-    if let Some(suffix) = pat.strip_prefix('*') {
-        return target.ends_with(suffix);
+    glob_match(pat.as_bytes(), target.as_bytes())
+}
+
+fn glob_match(pat: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx: usize = 0;
+
+    while t < text.len() {
+        if p < pat.len() && pat[p] == text[t] {
+            p += 1;
+            t += 1;
+        } else if p < pat.len() && pat[p] == b'*' {
+            star_idx = Some(p);
+            match_idx = t;
+            p += 1;
+        } else if let Some(star) = star_idx {
+            p = star + 1;
+            match_idx += 1;
+            t = match_idx;
+        } else {
+            return false;
+        }
     }
-    pat == target
+    while p < pat.len() && pat[p] == b'*' {
+        p += 1;
+    }
+    p == pat.len()
 }
 
 pub fn resolve_model_alias(config: &GatewayConfig, requested_model: &str) -> String {
@@ -561,6 +585,10 @@ mod tests {
         assert!(matches_model_pattern("claude-*", "Claude-Sonnet-4-5"));
         assert!(!matches_model_pattern("claude-*", "gpt-5"));
         assert!(matches_model_pattern("*-mini", "gpt-4o-mini"));
+        assert!(matches_model_pattern("*codex*", "gpt-5.3-codex"));
+        assert!(matches_model_pattern("*codex*", "codex-mini"));
+        assert!(matches_model_pattern("claude-*-4-*", "claude-sonnet-4-5"));
+        assert!(!matches_model_pattern("claude-*-4-*", "claude-3-5-sonnet"));
         assert!(matches_model_pattern("gpt-5", "GPT-5"));
     }
 }

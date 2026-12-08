@@ -19,10 +19,12 @@ use std::{
 const MAX_RECENT_LOGS: usize = 2000;
 const MAX_STICKY_ENTRIES: usize = 2048;
 const COMPACT_EVERY_APPENDS: u64 = 400;
+const BACKOFF_DECAY_WINDOW_MS: i64 = 15 * 60 * 1000;
 
 #[derive(Debug, Clone)]
 struct CooldownEntry {
     until_ms: i64,
+    last_failed_ms: i64,
     reason: String,
     consecutive: u32,
 }
@@ -37,21 +39,34 @@ impl CooldownStore {
         format!("{provider_id}::{}", model.trim().to_ascii_lowercase())
     }
 
-    fn insert_failure(&self, key: String, base_secs: u64, reason: String) {
-        let now = unix_millis() as i64;
+    fn insert_failure_at(
+        &self,
+        key: String,
+        base_secs: u64,
+        reason: String,
+        now: i64,
+        exact_duration: bool,
+    ) {
+        let decay_window_ms = ((base_secs.saturating_mul(8)).clamp(600, 1800) as i64) * 1000;
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let consecutive = guard
             .get(&key)
-            .filter(|entry| entry.until_ms > now)
+            .filter(|entry| now.saturating_sub(entry.last_failed_ms) <= decay_window_ms)
             .map(|entry| entry.consecutive.saturating_add(1))
             .unwrap_or(1);
-        // 轻量指数退避（1x -> 2x -> 4x，上限 15 分钟），避免故障节点被反复打爆。
-        let multiplier = 1u64 << (consecutive.saturating_sub(1).min(2));
-        let secs = base_secs.saturating_mul(multiplier).min(900);
+        // 明确指定 Retry-After / Reset 时精确遵循上游时长；否则按 1x -> 2x -> 4x 指数退避（上限 15 分钟），
+        // 且冷却到期后若持续失败会沿用退避阶梯，直到成功恢复或静默超 15 分钟后归零。
+        let secs = if exact_duration {
+            base_secs.clamp(3, 900)
+        } else {
+            let multiplier = 1u64 << (consecutive.saturating_sub(1).min(2));
+            base_secs.saturating_mul(multiplier).min(900)
+        };
         guard.insert(
             key,
             CooldownEntry {
                 until_ms: now + (secs as i64) * 1000,
+                last_failed_ms: now,
                 reason,
                 consecutive,
             },
@@ -59,7 +74,24 @@ impl CooldownStore {
     }
 
     pub fn record_failure(&self, provider_id: &str, base_secs: u64, reason: String) {
-        self.insert_failure(provider_id.to_string(), base_secs, reason);
+        self.insert_failure_at(
+            provider_id.to_string(),
+            base_secs,
+            reason,
+            unix_millis() as i64,
+            false,
+        );
+    }
+
+    /// 遵循上游明确下发的 `Retry-After` / `x-ratelimit-reset-*` 时长，不二次翻倍。
+    pub fn record_exact_cooldown(&self, provider_id: &str, secs: u64, reason: String) {
+        self.insert_failure_at(
+            provider_id.to_string(),
+            secs,
+            reason,
+            unix_millis() as i64,
+            true,
+        );
     }
 
     /// 仅针对 `(节点, 模型)` 记录短冷却（如某站缺少指定模型或该模型无可用渠道），不误伤同一节点上的其他模型。
@@ -75,7 +107,13 @@ impl CooldownStore {
             self.record_failure(provider_id, base_secs, reason);
             return;
         }
-        self.insert_failure(Self::model_key(provider_id, trimmed), base_secs, reason);
+        self.insert_failure_at(
+            Self::model_key(provider_id, trimmed),
+            base_secs,
+            reason,
+            unix_millis() as i64,
+            false,
+        );
     }
 
     pub fn record_success(&self, provider_id: &str, model: Option<&str>) {
@@ -132,9 +170,14 @@ impl CooldownStore {
     pub fn snapshot(&self, provider_names: &HashMap<String, String>) -> Vec<GatewayCooldownInfo> {
         let now = unix_millis() as i64;
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, entry| entry.until_ms > now);
+        // 保留仍在退避衰减窗口内的历史记录，避免冷却到期后立刻清零指数退避计数。
+        guard.retain(|_, entry| {
+            entry.until_ms > now
+                || now.saturating_sub(entry.last_failed_ms) <= BACKOFF_DECAY_WINDOW_MS
+        });
         let mut result: Vec<GatewayCooldownInfo> = guard
             .iter()
+            .filter(|(_, entry)| entry.until_ms > now)
             .map(|(key, entry)| {
                 let (real_provider_id, scoped_model) = match key.split_once("::") {
                     Some((pid, model)) => (pid, Some(model)),
@@ -978,4 +1021,64 @@ fn write_compacted_jsonl(path: &Path, records: &[GatewayRequestRecord]) -> Resul
         }
     }
     fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cooldown_escalates_across_expiry_and_resets_on_success() {
+        let store = CooldownStore::default();
+        let t0 = 1_700_000_000_000i64;
+
+        // 1. 首次失败：1x (30s)
+        store.insert_failure_at("p1".to_string(), 30, "502".to_string(), t0, false);
+        {
+            let guard = store.entries.lock().unwrap();
+            let e = guard.get("p1").unwrap();
+            assert_eq!(e.consecutive, 1);
+            assert_eq!(e.until_ms - t0, 30_000);
+        }
+
+        // 2. 冷却到期后（t0 + 35s）再次失败：应保持退避阶梯升至 2x (60s)
+        let t1 = t0 + 35_000;
+        store.insert_failure_at("p1".to_string(), 30, "502".to_string(), t1, false);
+        {
+            let guard = store.entries.lock().unwrap();
+            let e = guard.get("p1").unwrap();
+            assert_eq!(e.consecutive, 2);
+            assert_eq!(e.until_ms - t1, 60_000);
+        }
+
+        // 3. 再次到期后（t1 + 65s）继续失败：升至上限 4x (120s)
+        let t2 = t1 + 65_000;
+        store.insert_failure_at("p1".to_string(), 30, "502".to_string(), t2, false);
+        {
+            let guard = store.entries.lock().unwrap();
+            let e = guard.get("p1").unwrap();
+            assert_eq!(e.consecutive, 3);
+            assert_eq!(e.until_ms - t2, 120_000);
+        }
+
+        // 4. 精确 Retry-After 冷却不应二次翻倍
+        let t3 = t2 + 130_000;
+        store.insert_failure_at("p1".to_string(), 15, "429".to_string(), t3, true);
+        {
+            let guard = store.entries.lock().unwrap();
+            let e = guard.get("p1").unwrap();
+            assert_eq!(e.until_ms - t3, 15_000);
+        }
+
+        // 5. 节点恢复成功后清空退避计数
+        store.record_success("p1", None);
+        let t4 = t3 + 20_000;
+        store.insert_failure_at("p1".to_string(), 30, "502".to_string(), t4, false);
+        {
+            let guard = store.entries.lock().unwrap();
+            let e = guard.get("p1").unwrap();
+            assert_eq!(e.consecutive, 1);
+            assert_eq!(e.until_ms - t4, 30_000);
+        }
+    }
 }

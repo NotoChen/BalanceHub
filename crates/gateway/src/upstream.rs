@@ -378,6 +378,180 @@ pub fn detect_fake_200_stream_error(first_chunk: &[u8]) -> Option<(UpstreamFailu
     Some((kind, "上游 200 流首包返回错误事件".to_string()))
 }
 
+/// 从上游 429/503/529 响应头解析重试等待秒数（范围裁剪至 3..=900 秒）：
+/// 1. `Retry-After`（数值秒或 RFC 2822 HTTP-date）
+/// 2. `anthropic-ratelimit-requests-reset` / `anthropic-ratelimit-tokens-reset`（RFC 3339 UTC 时间戳）
+/// 3. `x-ratelimit-reset-requests` / `x-ratelimit-reset-tokens`（OpenAI 时长语法如 `1m30s`、`12s`、`500ms`）
+pub fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let now_secs = (balancehub_core::util::unix_millis() / 1000) as i64;
+    parse_retry_after_secs_at(headers, now_secs)
+}
+
+fn parse_retry_after_secs_at(headers: &reqwest::header::HeaderMap, now_secs: i64) -> Option<u64> {
+    if let Some(raw) = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(parsed) = raw.parse::<f64>() {
+            if parsed.is_finite() && parsed > 0.0 {
+                return Some((parsed.ceil() as u64).clamp(3, 900));
+            }
+        }
+        if let Some(target_secs) = parse_http_date_utc(raw) {
+            let delta = target_secs - now_secs;
+            if delta > 0 {
+                return Some((delta as u64).clamp(3, 900));
+            }
+        }
+    }
+
+    for name in [
+        "anthropic-ratelimit-requests-reset",
+        "anthropic-ratelimit-tokens-reset",
+    ] {
+        if let Some(raw) = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(target_secs) = parse_rfc3339_utc(raw) {
+                let delta = target_secs - now_secs;
+                if delta > 0 {
+                    return Some((delta as u64).clamp(3, 900));
+                }
+            }
+        }
+    }
+
+    for name in ["x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"] {
+        if let Some(raw) = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(secs) = parse_go_duration_secs(raw) {
+                if secs > 0 {
+                    return Some(secs.clamp(3, 900));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(1970..=9999).contains(&year) {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = month as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + (day as i64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn parse_hms(raw: &str) -> Option<(u32, u32, u32)> {
+    let main = raw.split('.').next()?;
+    let mut parts = main.split(':');
+    let h = parts.next()?.parse::<u32>().ok()?;
+    let m = parts.next()?.parse::<u32>().ok()?;
+    let s = parts.next()?.parse::<u32>().ok()?;
+    if h > 23 || m > 59 || s > 60 {
+        return None;
+    }
+    Some((h, m, s.min(59)))
+}
+
+fn parse_rfc3339_utc(raw: &str) -> Option<i64> {
+    let trimmed = raw
+        .strip_suffix('Z')
+        .or_else(|| raw.strip_suffix('z'))
+        .or_else(|| raw.strip_suffix("+00:00"))
+        .or_else(|| raw.strip_suffix("-00:00"))?;
+    let (date_part, time_part) = trimmed
+        .split_once('T')
+        .or_else(|| trimmed.split_once('t'))?;
+    let mut d = date_part.split('-');
+    let year = d.next()?.parse::<i64>().ok()?;
+    let month = d.next()?.parse::<u32>().ok()?;
+    let day = d.next()?.parse::<u32>().ok()?;
+    let (h, m, s) = parse_hms(time_part)?;
+    let days = days_from_civil(year, month, day)?;
+    Some(days * 86_400 + (h as i64) * 3600 + (m as i64) * 60 + (s as i64))
+}
+
+fn parse_http_date_utc(raw: &str) -> Option<i64> {
+    let after_comma = raw.split_once(',').map(|(_, rest)| rest).unwrap_or(raw);
+    let tokens: Vec<&str> = after_comma.split_whitespace().collect();
+    if tokens.len() < 4 {
+        return None;
+    }
+    let day = tokens[0].parse::<u32>().ok()?;
+    let month = match tokens[1].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year = tokens[2].parse::<i64>().ok()?;
+    let (h, m, s) = parse_hms(tokens[3])?;
+    let days = days_from_civil(year, month, day)?;
+    Some(days * 86_400 + (h as i64) * 3600 + (m as i64) * 60 + (s as i64))
+}
+
+fn parse_go_duration_secs(raw: &str) -> Option<u64> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut total_secs = 0.0f64;
+    let mut matched = false;
+
+    while i < bytes.len() {
+        let num_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        if i == num_start {
+            return None;
+        }
+        let val = raw[num_start..i].parse::<f64>().ok()?;
+        let unit_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let unit = &raw[unit_start..i];
+        let mult = match unit {
+            "h" => 3600.0,
+            "m" => 60.0,
+            "s" => 1.0,
+            "ms" => 0.001,
+            _ => return None,
+        };
+        total_secs += val * mult;
+        matched = true;
+    }
+
+    if !matched || !total_secs.is_finite() || total_secs <= 0.0 {
+        return None;
+    }
+    Some(total_secs.ceil() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +655,38 @@ mod tests {
         let blocks = failover_val["messages"][0]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["type"], "text");
+    }
+
+    #[test]
+    fn parses_retry_after_http_date_anthropic_rfc3339_and_openai_duration() {
+        let now = parse_rfc3339_utc("2026-12-08T02:00:00Z").unwrap();
+
+        let mut h1 = reqwest::header::HeaderMap::new();
+        h1.insert(
+            reqwest::header::RETRY_AFTER,
+            HeaderValue::from_static("Tue, 08 Dec 2026 02:00:45 GMT"),
+        );
+        assert_eq!(parse_retry_after_secs_at(&h1, now), Some(45));
+
+        let mut h2 = reqwest::header::HeaderMap::new();
+        h2.insert(
+            HeaderName::from_static("anthropic-ratelimit-requests-reset"),
+            HeaderValue::from_static("2026-12-08T02:01:30Z"),
+        );
+        assert_eq!(parse_retry_after_secs_at(&h2, now), Some(90));
+
+        let mut h3 = reqwest::header::HeaderMap::new();
+        h3.insert(
+            HeaderName::from_static("x-ratelimit-reset-requests"),
+            HeaderValue::from_static("1m15s"),
+        );
+        assert_eq!(parse_retry_after_secs_at(&h3, now), Some(75));
+
+        let mut h4 = reqwest::header::HeaderMap::new();
+        h4.insert(
+            HeaderName::from_static("x-ratelimit-reset-tokens"),
+            HeaderValue::from_static("400ms"),
+        );
+        assert_eq!(parse_retry_after_secs_at(&h4, now), Some(3));
     }
 }

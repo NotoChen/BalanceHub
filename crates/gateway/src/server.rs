@@ -46,8 +46,9 @@ use crate::{
     },
     upstream::{
         build_upstream_client, build_upstream_headers, classify_upstream_failure,
-        detect_fake_200_stream_error, prepare_passthrough_body, resolve_gemini_upstream_url,
-        resolve_upstream_api_key, resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
+        detect_fake_200_stream_error, parse_retry_after_secs, prepare_passthrough_body,
+        resolve_gemini_upstream_url, resolve_upstream_api_key, resolve_upstream_url,
+        GatewayProtocol, UpstreamFailureKind,
     },
     usage::{estimate_cost_usd, extract_usage_from_value, ExtractedUsage, SseUsageTracker},
 };
@@ -988,6 +989,11 @@ fn apply_upstream_cooldown(
             cooldown_secs,
             reason.clone(),
         );
+    } else if kind == UpstreamFailureKind::RateLimited && retry_after_secs.is_some() {
+        state
+            .cooldowns
+            .record_exact_cooldown(provider_id, cooldown_secs, reason.clone());
+        state.sticky_sessions.invalidate_provider(provider_id);
     } else {
         state
             .cooldowns
@@ -1473,7 +1479,7 @@ async fn forward_inference_with_overrides(
         let mut pre_read_error_body: Option<Bytes> = None;
         if !status.is_success() {
             let err_resp = response_opt.take().expect("response present");
-            let retry_after_secs = if status_u16 == 429 {
+            let retry_after_secs = if matches!(status_u16, 429 | 503 | 529) {
                 parse_retry_after_secs(err_resp.headers())
             } else {
                 None
@@ -2156,23 +2162,6 @@ async fn forward_inference_with_overrides(
             .unwrap_or_else(|_| json_error(last_status, &last_error_message));
     }
     json_error(last_status, &last_error_message)
-}
-
-/// 从上游 429 响应中解析 `Retry-After`（数值秒，支持整数或小数），范围裁剪至 3..=900 秒。
-fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    let raw = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let parsed = raw.parse::<f64>().ok()?;
-    if !parsed.is_finite() || parsed <= 0.0 {
-        return None;
-    }
-    Some((parsed.ceil() as u64).clamp(3, 900))
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
