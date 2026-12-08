@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { IconExperiment } from "@arco-design/web-vue/es/icon";
+import { Compass, Network, ShieldOff } from "@lucide/vue";
 import { useCliRuntimeStore } from "../stores/cli-runtime";
+import { useGatewayStore } from "../stores/gateway";
+import { useSettingsStore } from "../stores/settings";
 import type { AgentCliKind, LivenessRecord, Provider } from "../stores/providers";
 import { agentCliLabel, isAgentCliKind } from "../utils/cli-environment";
 import AgentCliIcon from "./AgentCliIcon.vue";
@@ -14,6 +17,41 @@ const props = defineProps<{
   provider: Provider | null;
 }>();
 const store = useCliRuntimeStore();
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
+
+const gatewayCooldown = computed(() =>
+  props.provider ? gatewayStore.providerCooldown(props.provider.identity.id) : null,
+);
+
+const hasGatewayLink = computed(() => {
+  if (!props.provider) return false;
+  if (gatewayStore.status?.running || gatewayCooldown.value) return true;
+  const pid = props.provider.identity.id;
+  if (gatewayStore.status?.nodeHealth?.some((n) => n.providerId === pid)) return true;
+  return (settingsStore.settings.gateway?.routingGroups ?? []).some((g) =>
+    g.members.some((m) => m.providerId === pid),
+  );
+});
+
+function openProviderGatewayLogs() {
+  if (!props.provider) return;
+  const name = providerDisplayLabel(props.provider);
+  emit("update:visible", false);
+  gatewayStore.openNodeLogs(name);
+}
+
+function previewRecordModel(record: LivenessRecord) {
+  const model = (record.modelId || record.model || "").trim();
+  if (!model) return;
+  emit("update:visible", false);
+  gatewayStore.openRoutePreview(model);
+}
+
+async function unblockProviderCooldown() {
+  if (!props.provider) return;
+  await gatewayStore.clearProviderCooldown(props.provider.identity.id);
+}
 
 const emit = defineEmits<{
   "update:visible": [visible: boolean];
@@ -128,6 +166,29 @@ function responseText(record: LivenessRecord) {
             <strong>{{ numberLabel(cumulative.inputTokens) }} / {{ numberLabel(cumulative.outputTokens) }}</strong>
           </div>
         </div>
+        <div v-if="hasGatewayLink" class="liveness-summary-gateway">
+          <a-tag v-if="gatewayCooldown" color="orangered" size="small">
+            网关冷却中 · 剩余 {{ gatewayCooldown.remainingSecs }}s
+          </a-tag>
+          <a-button
+            v-if="gatewayCooldown"
+            size="mini"
+            type="outline"
+            status="warning"
+            @click="unblockProviderCooldown"
+          >
+            <template #icon><ShieldOff :size="12" /></template>
+            解除网关冷却
+          </a-button>
+          <a-button
+            size="mini"
+            type="text"
+            @click="openProviderGatewayLogs"
+          >
+            <template #icon><Network :size="12" /></template>
+            查看网关日志
+          </a-button>
+        </div>
       </section>
 
       <a-empty v-if="records.length === 0" description="还没有测活记录" />
@@ -156,6 +217,17 @@ function responseText(record: LivenessRecord) {
             <span>{{ record.modelId || record.model || "--" }}</span>
             <span>{{ durationLabel(record.latencyMs) }}</span>
             <span>Token {{ numberLabel(record.totalTokens) }}</span>
+            <a-button
+              v-if="record.modelId || record.model"
+              size="mini"
+              type="text"
+              style="margin-left: auto"
+              title="在本地网关路由预演中测试此模型"
+              @click="previewRecordModel(record)"
+            >
+              <template #icon><Compass :size="12" /></template>
+              路由预演
+            </a-button>
           </div>
 
           <div class="liveness-record-grid">
@@ -232,6 +304,15 @@ function responseText(record: LivenessRecord) {
 .liveness-summary-stats strong {
   font-size: 15px;
   color: var(--color-text-1);
+}
+
+.liveness-summary-gateway {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-border-2);
 }
 
 .liveness-record-cli {

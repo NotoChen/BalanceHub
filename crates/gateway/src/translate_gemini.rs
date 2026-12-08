@@ -4,7 +4,7 @@
 //! 让 Gemini CLI 及各类 Gemini SDK 可以直接通过 BalanceHub 本地网关透明共享全部 OpenAI 兼容中转站池。
 
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::upstream::GatewayProtocol;
 use crate::usage::{extract_usage_from_value, ExtractedUsage};
@@ -34,7 +34,7 @@ pub fn translate_gemini_to_openai_request(
     }
 
     let mut call_seq = 0usize;
-    let mut last_call_id_by_name: HashMap<String, String> = HashMap::new();
+    let mut pending_call_ids_by_name: HashMap<String, VecDeque<String>> = HashMap::new();
 
     if let Some(contents) = obj.get("contents").and_then(Value::as_array) {
         for item in contents {
@@ -98,7 +98,10 @@ pub fn translate_gemini_to_openai_request(
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned)
                         .unwrap_or_else(|| format!("call_gemini_{call_seq}"));
-                    last_call_id_by_name.insert(name.clone(), id.clone());
+                    pending_call_ids_by_name
+                        .entry(name.clone())
+                        .or_default()
+                        .push_back(id.clone());
                     let args_str = match fc.get("args") {
                         Some(Value::String(s)) => s.clone(),
                         Some(other) => serde_json::to_string(other).unwrap_or_else(|_| "{}".into()),
@@ -128,7 +131,11 @@ pub fn translate_gemini_to_openai_request(
                         .get("id")
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned)
-                        .or_else(|| last_call_id_by_name.get(&name).cloned())
+                        .or_else(|| {
+                            pending_call_ids_by_name
+                                .get_mut(&name)
+                                .and_then(VecDeque::pop_front)
+                        })
                         .unwrap_or_else(|| format!("call_gemini_{name}"));
                     let resp_str = match fr.get("response") {
                         Some(Value::String(s)) => s.clone(),
@@ -222,6 +229,18 @@ pub fn translate_gemini_to_openai_request(
         {
             out.insert("stop".to_string(), stops.clone());
         }
+        if let Some(thinking_cfg) = gen_cfg
+            .get("thinkingConfig")
+            .or_else(|| gen_cfg.get("thinking_config"))
+            .and_then(Value::as_object)
+        {
+            if let Some(effort) = map_gemini_thinking_to_reasoning_effort(thinking_cfg) {
+                out.insert(
+                    "reasoning_effort".to_string(),
+                    Value::String(effort.to_string()),
+                );
+            }
+        }
     }
 
     if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
@@ -241,7 +260,11 @@ pub fn translate_gemini_to_openai_request(
                     if let Some(desc) = decl.get("description").and_then(Value::as_str) {
                         func.insert("description".to_string(), Value::String(desc.to_string()));
                     }
-                    if let Some(params) = decl.get("parameters") {
+                    if let Some(params) = decl
+                        .get("parameters")
+                        .or_else(|| decl.get("parametersJsonSchema"))
+                        .or_else(|| decl.get("parameters_json_schema"))
+                    {
                         func.insert("parameters".to_string(), normalize_gemini_schema(params));
                     } else {
                         func.insert(
@@ -261,8 +284,76 @@ pub fn translate_gemini_to_openai_request(
         }
     }
 
+    if let Some(tool_choice) =
+        map_gemini_tool_config_to_choice(obj.get("toolConfig").or_else(|| obj.get("tool_config")))
+    {
+        out.insert("tool_choice".to_string(), tool_choice);
+    }
+
     serde_json::to_vec(&Value::Object(out))
         .map_err(|err| format!("序列化 OpenAI Chat 请求失败: {err}"))
+}
+
+fn map_gemini_thinking_to_reasoning_effort(cfg: &Map<String, Value>) -> Option<&'static str> {
+    if let Some(level) = cfg
+        .get("thinkingLevel")
+        .or_else(|| cfg.get("thinking_level"))
+        .and_then(Value::as_str)
+    {
+        return match level.trim().to_ascii_lowercase().as_str() {
+            "minimal" | "low" => Some("low"),
+            "medium" => Some("medium"),
+            "high" => Some("high"),
+            _ => None,
+        };
+    }
+    let budget = cfg
+        .get("thinkingBudget")
+        .or_else(|| cfg.get("thinking_budget"))
+        .and_then(Value::as_i64)?;
+    if budget <= 0 {
+        return None;
+    }
+    if budget <= 2048 {
+        Some("low")
+    } else if budget <= 12288 {
+        Some("medium")
+    } else {
+        Some("high")
+    }
+}
+
+fn map_gemini_tool_config_to_choice(tool_config: Option<&Value>) -> Option<Value> {
+    let fc = tool_config?
+        .get("functionCallingConfig")
+        .or_else(|| tool_config?.get("function_calling_config"))?;
+    let mode = fc
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    match mode.as_str() {
+        "AUTO" => Some(Value::String("auto".to_string())),
+        "NONE" => Some(Value::String("none".to_string())),
+        "ANY" => {
+            if let Some(names) = fc
+                .get("allowedFunctionNames")
+                .or_else(|| fc.get("allowed_function_names"))
+                .and_then(Value::as_array)
+            {
+                if names.len() == 1 {
+                    if let Some(single) = names[0].as_str() {
+                        return Some(json!({
+                            "type": "function",
+                            "function": { "name": single },
+                        }));
+                    }
+                }
+            }
+            Some(Value::String("required".to_string()))
+        }
+        _ => None,
+    }
 }
 
 fn extract_parts_text(value: &Value) -> String {
@@ -379,12 +470,17 @@ pub fn translate_openai_to_gemini_response(
                 .and_then(Value::as_str)
                 .unwrap_or("{}");
             let args_val: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
-            parts.push(json!({
-                "functionCall": {
-                    "name": name,
-                    "args": args_val,
-                }
-            }));
+            let mut fc_obj = Map::new();
+            if let Some(id) = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                fc_obj.insert("id".to_string(), Value::String(id.to_string()));
+            }
+            fc_obj.insert("name".to_string(), Value::String(name.to_string()));
+            fc_obj.insert("args".to_string(), args_val);
+            parts.push(json!({ "functionCall": Value::Object(fc_obj) }));
         }
     }
     if parts.is_empty() {
@@ -410,6 +506,7 @@ pub fn translate_openai_to_gemini_response(
 
 #[derive(Default)]
 struct PendingToolCall {
+    id: String,
     name: String,
     arguments: String,
 }
@@ -514,6 +611,13 @@ impl OpenAiToGeminiSseTranslator {
                 for tc in tcs {
                     let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let entry = self.tool_calls.entry(idx).or_default();
+                    if let Some(id) = tc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        entry.id = id.to_string();
+                    }
                     if let Some(func) = tc.get("function") {
                         if let Some(name) = func.get("name").and_then(Value::as_str) {
                             entry.name.push_str(name);
@@ -550,12 +654,20 @@ impl OpenAiToGeminiSseTranslator {
                 if let Some(tc) = self.tool_calls.remove(&idx) {
                     let args_val: Value =
                         serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-                    parts.push(json!({
-                        "functionCall": {
-                            "name": if tc.name.is_empty() { "tool".to_string() } else { tc.name },
-                            "args": args_val,
-                        }
-                    }));
+                    let mut fc_obj = Map::new();
+                    if !tc.id.is_empty() {
+                        fc_obj.insert("id".to_string(), Value::String(tc.id));
+                    }
+                    fc_obj.insert(
+                        "name".to_string(),
+                        Value::String(if tc.name.is_empty() {
+                            "tool".to_string()
+                        } else {
+                            tc.name
+                        }),
+                    );
+                    fc_obj.insert("args".to_string(), args_val);
+                    parts.push(json!({ "functionCall": Value::Object(fc_obj) }));
                 }
             }
         }
@@ -641,5 +753,71 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(18));
         assert_eq!(usage.output_tokens, Some(6));
         assert_eq!(usage.cached_tokens, Some(10));
+    }
+
+    #[test]
+    fn supports_parameters_json_schema_parallel_same_name_calls_tool_config_and_thinking() {
+        let req = json!({
+            "contents": [
+                { "role": "user", "parts": [{ "text": "read two files" }] },
+                {
+                    "role": "model",
+                    "parts": [
+                        { "functionCall": { "name": "read_file", "args": { "path": "a.rs" } } },
+                        { "functionCall": { "name": "read_file", "args": { "path": "b.rs" } } }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "parts": [
+                        { "functionResponse": { "name": "read_file", "response": { "text": "A" } } },
+                        { "functionResponse": { "name": "read_file", "response": { "text": "B" } } }
+                    ]
+                }
+            ],
+            "tools": [{
+                "functionDeclarations": [{
+                    "name": "read_file",
+                    "description": "Read a file",
+                    "parametersJsonSchema": {
+                        "type": "object",
+                        "properties": { "path": { "type": "string" } },
+                        "required": ["path"]
+                    }
+                }]
+            }],
+            "toolConfig": {
+                "functionCallingConfig": {
+                    "mode": "ANY",
+                    "allowedFunctionNames": ["read_file"]
+                }
+            },
+            "generationConfig": {
+                "thinkingConfig": { "thinkingBudget": 16384 }
+            }
+        });
+        let translated = translate_gemini_to_openai_request(
+            serde_json::to_vec(&req).unwrap().as_slice(),
+            "o3-mini",
+            true,
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_slice(&translated).unwrap();
+        assert_eq!(parsed["reasoning_effort"], "high");
+        assert_eq!(
+            parsed["tool_choice"],
+            json!({ "type": "function", "function": { "name": "read_file" } })
+        );
+        assert_eq!(
+            parsed["tools"][0]["function"]["parameters"]["properties"]["path"]["type"],
+            "string"
+        );
+        let calls = parsed["messages"][1]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        let id1 = calls[0]["id"].as_str().unwrap();
+        let id2 = calls[1]["id"].as_str().unwrap();
+        assert_ne!(id1, id2);
+        assert_eq!(parsed["messages"][2]["tool_call_id"], id1);
+        assert_eq!(parsed["messages"][3]["tool_call_id"], id2);
     }
 }

@@ -1,16 +1,33 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
 import { IconLock, IconRefresh } from "@arco-design/web-vue/es/icon";
+import { Network, ShieldOff } from "@lucide/vue";
 import { PROVIDER_CREDENTIALS_CONTEXT } from "../composables/useProviderCredentials";
 import { LOGIN_ACCOUNTS_CONTEXT } from "../composables/useLoginAccounts";
 import { readProviderCredential } from "../api/login-accounts";
+import { useGatewayStore } from "../stores/gateway";
+import { useSettingsStore } from "../stores/settings";
 import CredentialSecret from "./CredentialSecret.vue";
 import ContextDetails from "./ContextDetails.vue";
 import { formatProviderSyncTime } from "../utils/provider-display";
 import { supportsCommand } from "../composables/useHostCapabilities";
 const credentials = inject(PROVIDER_CREDENTIALS_CONTEXT);
 const accounts = inject(LOGIN_ACCOUNTS_CONTEXT);
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
 const details = computed(() => credentials?.details.value ?? null);
+const gatewayCooldown = computed(() =>
+  details.value ? gatewayStore.providerCooldown(details.value.providerId) : null,
+);
+const hasGatewayLink = computed(() => {
+  if (!details.value) return false;
+  if (gatewayStore.status?.running || gatewayCooldown.value) return true;
+  const pid = details.value.providerId;
+  if (gatewayStore.status?.nodeHealth?.some((n) => n.providerId === pid)) return true;
+  return (settingsStore.settings.gateway?.routingGroups ?? []).some((g) =>
+    g.members.some((m) => m.providerId === pid),
+  );
+});
 /// 登录账号管理不依赖窗口；只有重新登录需要本机浏览器窗口。
 const browserLoginAvailable = computed(() =>
   supportsCommand("start_provider_browser_login"),
@@ -28,6 +45,16 @@ function manageAccount() {
   const id = details.value?.binding?.accountId ?? undefined;
   if (credentials) credentials.visible.value = false;
   accounts?.open(id);
+}
+function openProviderGatewayLogs() {
+  if (!details.value) return;
+  const name = details.value.providerName;
+  if (credentials) credentials.visible.value = false;
+  gatewayStore.openNodeLogs(name);
+}
+async function unblockGatewayCooldown() {
+  if (!details.value) return;
+  await gatewayStore.clearProviderCooldown(details.value.providerId);
 }
 </script>
 
@@ -50,6 +77,14 @@ function manageAccount() {
         <div class="provider-credentials-actions">
           <a-button type="primary" :disabled="!details.canValidate || Boolean(credentials.pending.value)" :loading="credentials.pending.value === 'validate'" @click="credentials.validate">{{ details.validationLabel }}</a-button>
           <a-button v-if="details.canLogin && browserLoginAvailable" :disabled="Boolean(credentials.pending.value)" @click="credentials.login">重新登录 / 授权</a-button>
+          <a-button v-if="gatewayCooldown" status="warning" type="outline" @click="unblockGatewayCooldown">
+            <template #icon><ShieldOff :size="13" /></template>
+            解除网关冷却 ({{ gatewayCooldown.remainingSecs }}s)
+          </a-button>
+          <a-button v-if="hasGatewayLink" type="text" @click="openProviderGatewayLogs">
+            <template #icon><Network :size="13" /></template>
+            网关日志
+          </a-button>
         </div>
         <div class="provider-credential-entries">
           <a-empty v-if="!details.entries.length" description="此站点没有保存的凭据" />
@@ -77,7 +112,7 @@ function manageAccount() {
 .provider-credentials-facts div { display: grid; grid-template-columns: 100px minmax(0,1fr); align-items: center; }
 .provider-credentials-facts dt { color: var(--color-text-3); }
 .provider-credentials-facts dd { margin: 0; overflow-wrap: anywhere; }
-.provider-credentials-actions { display: flex; gap: 10px; }
+.provider-credentials-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .provider-credentials-note { margin: 0; font-size: 12px; line-height: 1.7; color: var(--color-text-3); }
 .provider-credential-entries { display: grid; gap: 12px; max-height: 47vh; overflow-y: auto; padding-right: 5px; }
 .provider-credential-entry { border: 1px solid var(--color-border-2); border-radius: 8px; padding: 14px; display: grid; gap: 10px; min-width: 0; }

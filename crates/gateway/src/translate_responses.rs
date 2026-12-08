@@ -75,6 +75,19 @@ pub fn translate_responses_to_chat_request(
             out.insert("top_p".to_string(), top_p.clone());
         }
     }
+    if let Some(effort) = obj
+        .get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .or_else(|| obj.get("reasoning_effort"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert(
+            "reasoning_effort".to_string(),
+            Value::String(effort.to_string()),
+        );
+    }
     if let Some(stream) = obj.get("stream").and_then(Value::as_bool) {
         out.insert("stream".to_string(), Value::Bool(stream));
         if stream {
@@ -156,29 +169,50 @@ fn append_responses_input_to_messages(input: &Value, messages: &mut Vec<Value>) 
                             .get("arguments")
                             .and_then(Value::as_str)
                             .unwrap_or("{}");
-                        messages.push(json!({
-                            "role": "assistant",
-                            "content": Value::Null,
-                            "tool_calls": [{
-                                "id": call_id,
-                                "type": "function",
-                                "function": {
-                                    "name": name,
-                                    "arguments": arguments,
+                        let call_obj = json!({
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": arguments,
+                            }
+                        });
+                        // Codex CLI 在单轮并行调用多个工具时会在 input 中连续输出多个 function_call
+                        // （有时紧接在一条 assistant 文本说明之后）。合并到同一条 assistant.tool_calls 中，
+                        // 避免 OpenAI / DeepSeek 上游因连续多条 assistant 消息报 400。
+                        let merged_into_prev = messages
+                            .last_mut()
+                            .and_then(Value::as_object_mut)
+                            .filter(|prev| {
+                                prev.get("role").and_then(Value::as_str) == Some("assistant")
+                            })
+                            .map(|prev| {
+                                if let Some(arr) =
+                                    prev.get_mut("tool_calls").and_then(Value::as_array_mut)
+                                {
+                                    arr.push(call_obj.clone());
+                                } else {
+                                    prev.insert(
+                                        "tool_calls".to_string(),
+                                        Value::Array(vec![call_obj.clone()]),
+                                    );
                                 }
-                            }]
-                        }));
+                            })
+                            .is_some();
+                        if !merged_into_prev {
+                            messages.push(json!({
+                                "role": "assistant",
+                                "content": Value::Null,
+                                "tool_calls": [call_obj],
+                            }));
+                        }
                     }
                     "function_call_output" => {
                         let call_id = item
                             .get("call_id")
                             .and_then(Value::as_str)
                             .unwrap_or("call_1");
-                        let output_text = match item.get("output") {
-                            Some(Value::String(s)) => s.clone(),
-                            Some(other) => other.to_string(),
-                            None => String::new(),
-                        };
+                        let output_text = extract_responses_tool_output_text(item.get("output"));
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -206,6 +240,32 @@ fn append_responses_input_to_messages(input: &Value, messages: &mut Vec<Value>) 
         other => {
             messages.push(json!({ "role": "user", "content": other.to_string() }));
         }
+    }
+}
+
+fn extract_responses_tool_output_text(output: Option<&Value>) -> String {
+    match output {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => {
+            let texts: Vec<&str> = parts
+                .iter()
+                .filter_map(|part| {
+                    let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+                    if matches!(kind, "input_text" | "output_text" | "text") {
+                        part.get("text").and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !texts.is_empty() && texts.len() == parts.len() {
+                texts.join("\n")
+            } else {
+                Value::Array(parts.clone()).to_string()
+            }
+        }
+        Some(other) => other.to_string(),
+        None => String::new(),
     }
 }
 
@@ -305,8 +365,11 @@ pub fn translate_chat_to_responses_response(
     let mut output_text_joined = String::new();
 
     if let Some(reasoning) = message
-        .and_then(|m| m.get("reasoning_content"))
-        .and_then(Value::as_str)
+        .and_then(|m| {
+            m.get("reasoning_content")
+                .or_else(|| m.get("reasoning"))
+                .and_then(Value::as_str)
+        })
         .filter(|s| !s.is_empty())
     {
         output_items.push(json!({
@@ -599,7 +662,16 @@ impl ChatToResponsesSseTranslator {
         }
 
         final_outputs.sort_by_key(|(idx, _)| *idx);
-        let output_array: Vec<Value> = final_outputs.into_iter().map(|(_, v)| v).collect();
+        let mut output_array: Vec<Value> = Vec::new();
+        if !self.reasoning_text.is_empty() {
+            output_array.push(json!({
+                "id": format!("rs_{}", self.response_id),
+                "type": "reasoning",
+                "status": "completed",
+                "summary": [{ "type": "summary_text", "text": self.reasoning_text }],
+            }));
+        }
+        output_array.extend(final_outputs.into_iter().map(|(_, v)| v));
 
         push_sse(
             out,
@@ -662,6 +734,7 @@ impl ChatToResponsesSseTranslator {
 
         if let Some(reasoning) = delta
             .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
@@ -871,5 +944,53 @@ mod tests {
         assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAA");
         assert_eq!(parts[2]["type"], "image_url");
         assert_eq!(parts[2]["image_url"]["url"], "https://example.com/b.png");
+    }
+
+    #[test]
+    fn merges_parallel_function_calls_forwards_reasoning_effort_and_extracts_array_tool_output() {
+        let raw = json!({
+            "model": "gpt-5-codex",
+            "reasoning": { "effort": "high" },
+            "input": [
+                { "role": "user", "content": "read two files" },
+                { "role": "assistant", "content": [{ "type": "output_text", "text": "Reading both." }] },
+                { "type": "function_call", "call_id": "call_a", "name": "read", "arguments": "{\"path\":\"a.rs\"}" },
+                { "type": "function_call", "call_id": "call_b", "name": "read", "arguments": "{\"path\":\"b.rs\"}" },
+                { "type": "function_call_output", "call_id": "call_a", "output": [{ "type": "input_text", "text": "alpha" }, { "type": "input_text", "text": "line2" }] },
+                { "type": "function_call_output", "call_id": "call_b", "output": "beta" }
+            ]
+        });
+        let converted = translate_responses_to_chat_request(
+            serde_json::to_vec(&raw).unwrap().as_slice(),
+            "o3-mini",
+        )
+        .unwrap();
+        let val: Value = serde_json::from_slice(&converted).unwrap();
+        assert_eq!(val["reasoning_effort"], "high");
+        let msgs = val["messages"].as_array().unwrap();
+        // user + 单条合并后的 assistant(含文本+两条 tool_calls) + 两条 tool = 4 条
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["content"], "Reading both.");
+        let tcs = msgs[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(tcs.len(), 2);
+        assert_eq!(tcs[0]["id"], "call_a");
+        assert_eq!(tcs[1]["id"], "call_b");
+        assert_eq!(msgs[2]["role"], "tool");
+        assert_eq!(msgs[2]["content"], "alpha\nline2");
+        assert_eq!(msgs[3]["role"], "tool");
+        assert_eq!(msgs[3]["content"], "beta");
+
+        // 流式翻译支持 reasoning 字段并在 response.completed.output 中保留 reasoning 摘要项
+        let mut tr = ChatToResponsesSseTranslator::new("o3-mini".to_string());
+        let sse = concat!(
+            "data: {\"id\":\"cmpl_r\",\"choices\":[{\"delta\":{\"reasoning\":\"step 1\"}}]}\n\n",
+            "data: {\"id\":\"cmpl_r\",\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let out = String::from_utf8(tr.feed(sse.as_bytes())).unwrap();
+        assert!(out.contains("event: response.reasoning_summary_text.delta"));
+        assert!(out.contains("\"type\":\"reasoning\""));
+        assert!(out.contains("step 1"));
     }
 }
