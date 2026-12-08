@@ -1714,5 +1714,14 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
         .unwrap_or("")
         .contains("x-balancehub-provider-id"));
 
+    // 6. 验证 GatewayManager::test_route 端到端实测探针（返回命中节点与回复摘要）
+    let route_test = manager
+        .test_route("gpt-4o", Some("openaiChat"), Some("grp-rpm"))
+        .await;
+    assert!(route_test.ok, "test_route failed: {:?}", route_test.error);
+    assert_eq!(route_test.status_code, 200);
+    assert_eq!(route_test.provider_id.as_deref(), Some("node-b"));
+    assert_eq!(route_test.reply_preview.as_deref(), Some("from-node-b"));
+
     manager.stop().await;
 }

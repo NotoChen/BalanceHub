@@ -473,6 +473,24 @@ pub struct GatewayHealthProbeResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GatewayRouteTestResult {
+    pub ok: bool,
+    pub status_code: u16,
+    pub latency_ms: u64,
+    pub protocol: String,
+    pub model: String,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub group_name: Option<String>,
+    pub translated: bool,
+    pub fallback_chat: bool,
+    pub failovers: u8,
+    pub reply_preview: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GatewayAnalyticsBucket {
     pub key: String,
     pub label: String,

@@ -21,6 +21,8 @@ import {
   formatGatewayTokens,
   formatGatewayUsd,
 } from "./gatewayFormat";
+import { isWebHost } from "../../api/transport.ts";
+import { supportsCommand } from "../../composables/useHostCapabilities";
 
 const props = defineProps<{
   status: GatewayStatus | null;
@@ -48,6 +50,17 @@ const emit = defineEmits<{
 }>();
 
 const nodeHealthList = computed(() => props.status?.nodeHealth ?? []);
+
+const canLaunchCli = computed(() => supportsCommand("launch_temporary_cli"));
+
+const remoteLoopbackHint = computed(() => {
+  if (!isWebHost || typeof window === "undefined") return false;
+  const host = window.location.hostname;
+  const isRemote = host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]";
+  const bind = props.status?.bindHost || "";
+  const isLoopbackBind = bind === "127.0.0.1" || bind === "localhost" || bind === "::1";
+  return isRemote && isLoopbackBind;
+});
 
 function isNodeSaturated(node: NonNullable<GatewayStatus["nodeHealth"]>[number]): boolean {
   const concFull = node.maxConcurrency > 0 && node.inFlight >= node.maxConcurrency;
@@ -155,7 +168,7 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
       </div>
     </div>
 
-    <div class="gateway-card">
+    <div v-if="canLaunchCli" class="gateway-card">
       <div class="gateway-card-head">
         <div>
           <h4>一键以本地网关启动临时 CLI</h4>
@@ -208,6 +221,10 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
         <ShieldAlert v-else :size="14" />
         <span>{{ probeResult.message }}</span>
         <span class="gateway-probe-meta">{{ probeResult.latencyMs }}ms · {{ probeResult.modelCount }} 个模型</span>
+      </div>
+
+      <div v-if="remoteLoopbackHint" class="gateway-remote-hint">
+        当前通过远程浏览器访问无界面服务端，而网关绑定在 <code>{{ status?.bindHost }}</code>（仅限服务端本机访问）。若需在局域网或远程客户端直接接入，请在「路由组与故障转移」中将监听地址改为 <code>0.0.0.0</code> 或通过 SSH 端口转发访问。
       </div>
 
       <div class="gateway-kv-row">
@@ -844,6 +861,16 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
 .gateway-node-pill.is-saturated {
   color: #ea580c;
   border-color: rgba(249, 115, 22, 0.45);
+}
+
+.gateway-remote-hint {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 @media (max-width: 640px) {

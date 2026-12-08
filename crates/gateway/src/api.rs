@@ -3,7 +3,8 @@
 use balancehub_core::{
     models::{
         generate_gateway_api_key, GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult,
-        GatewayRequestRecord, GatewayRoutePreview, GatewayRoutingGroup, GatewayStatus,
+        GatewayRequestRecord, GatewayRoutePreview, GatewayRouteTestResult, GatewayRoutingGroup,
+        GatewayStatus,
     },
     storage,
 };
@@ -25,6 +26,7 @@ pub const COMMANDS: &[&str] = &[
     "clear_gateway_cooldowns",
     "clear_gateway_provider_cooldown",
     "preview_gateway_route",
+    "test_gateway_route",
     "probe_gateway_health",
     "recommend_gateway_groups",
 ];
@@ -168,6 +170,15 @@ pub fn preview_route(
     Ok(manager.preview_route(model, protocol))
 }
 
+pub async fn test_route(
+    manager: &GatewayManager,
+    model: &str,
+    protocol: Option<&str>,
+    group_id: Option<&str>,
+) -> Result<GatewayRouteTestResult, String> {
+    Ok(manager.test_route(model, protocol, group_id).await)
+}
+
 pub async fn probe_health(manager: &GatewayManager) -> Result<GatewayHealthProbeResult, String> {
     Ok(manager.probe_health().await)
 }
@@ -207,6 +218,13 @@ pub async fn dispatch(command: &str, args: Value) -> Result<Value, String> {
             let model: String = arg(&args, "model")?;
             let protocol: Option<String> = opt_arg(&args, "protocol")?;
             to_value(preview_route(mgr, &model, protocol.as_deref())?).map_err(|e| e.to_string())
+        }
+        "test_gateway_route" => {
+            let model: String = arg(&args, "model")?;
+            let protocol: Option<String> = opt_arg(&args, "protocol")?;
+            let group_id: Option<String> = opt_arg(&args, "groupId")?;
+            to_value(test_route(mgr, &model, protocol.as_deref(), group_id.as_deref()).await?)
+                .map_err(|e| e.to_string())
         }
         "probe_gateway_health" => to_value(probe_health(mgr).await?).map_err(|e| e.to_string()),
         "recommend_gateway_groups" => to_value(recommend_groups(mgr)?).map_err(|e| e.to_string()),

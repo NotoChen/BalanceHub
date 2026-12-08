@@ -1,7 +1,7 @@
 use crate::{
     models::{
         GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayRequestRecord,
-        GatewayRoutePreview, GatewayRoutingGroup, GatewayStatus,
+        GatewayRoutePreview, GatewayRouteTestResult, GatewayRoutingGroup, GatewayStatus,
     },
     state::AppState,
     tray,
@@ -95,6 +95,22 @@ pub(crate) async fn preview_gateway_route(
     protocol: Option<String>,
 ) -> Result<GatewayRoutePreview, String> {
     balancehub_gateway::api::preview_route(&state.gateway, &model, protocol.as_deref())
+}
+
+#[tauri::command]
+pub(crate) async fn test_gateway_route(
+    state: State<'_, AppState>,
+    model: String,
+    protocol: Option<String>,
+    group_id: Option<String>,
+) -> Result<GatewayRouteTestResult, String> {
+    balancehub_gateway::api::test_route(
+        &state.gateway,
+        &model,
+        protocol.as_deref(),
+        group_id.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]

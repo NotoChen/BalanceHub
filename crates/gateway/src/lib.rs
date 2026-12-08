@@ -18,7 +18,7 @@ use balancehub_core::{
     models::{
         GatewayAnalytics, GatewayConfig, GatewayHealthProbeResult, GatewayNodeHealth,
         GatewayRequestRecord, GatewayRoutePreview, GatewayRoutePreviewCandidate,
-        GatewayRoutingGroup, GatewayStatus, GatewayUpstreamProtocol,
+        GatewayRouteTestResult, GatewayRoutingGroup, GatewayStatus, GatewayUpstreamProtocol,
     },
     state::CoreState,
     util::unix_millis,
@@ -497,7 +497,8 @@ impl GatewayManager {
                 };
             }
         };
-        let url = format!("{}/v1/models", current.base_url);
+        let probe_base = local_probe_base_url(&current.bind_host, current.port);
+        let url = format!("{probe_base}/v1/models");
         let mut req = client.get(&url);
         if !current.api_key.trim().is_empty() {
             req = req.header("authorization", format!("Bearer {}", current.api_key));
@@ -537,6 +538,244 @@ impl GatewayManager {
         }
     }
 
+    /// 向运行中的本地网关发出一次最小真实探针请求，端到端验证路由命中、跨协议互转、故障转移与首字响应。
+    pub async fn test_route(
+        &self,
+        model: &str,
+        protocol: Option<&str>,
+        group_id: Option<&str>,
+    ) -> GatewayRouteTestResult {
+        let proto_str = protocol.unwrap_or("anthropicMessages").trim().to_string();
+        let trimmed_model = model.trim().to_string();
+        let current = self.status();
+        if !current.running {
+            return GatewayRouteTestResult {
+                ok: false,
+                status_code: 0,
+                latency_ms: 0,
+                protocol: proto_str,
+                model: trimmed_model,
+                provider_id: None,
+                provider_name: None,
+                group_name: None,
+                translated: false,
+                fallback_chat: false,
+                failovers: 0,
+                reply_preview: None,
+                error: Some("本地网关当前未运行，请先启动网关后再实测".to_string()),
+            };
+        }
+        if trimmed_model.is_empty() {
+            return GatewayRouteTestResult {
+                ok: false,
+                status_code: 0,
+                latency_ms: 0,
+                protocol: proto_str,
+                model: trimmed_model,
+                provider_id: None,
+                provider_name: None,
+                group_name: None,
+                translated: false,
+                fallback_chat: false,
+                failovers: 0,
+                reply_preview: None,
+                error: Some("请输入待测模型名称".to_string()),
+            };
+        }
+
+        let started = std::time::Instant::now();
+        let client = match reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(25))
+            .build()
+        {
+            Ok(c) => c,
+            Err(err) => {
+                return GatewayRouteTestResult {
+                    ok: false,
+                    status_code: 0,
+                    latency_ms: 0,
+                    protocol: proto_str,
+                    model: trimmed_model,
+                    provider_id: None,
+                    provider_name: None,
+                    group_name: None,
+                    translated: false,
+                    fallback_chat: false,
+                    failovers: 0,
+                    reply_preview: None,
+                    error: Some(format!("创建测试客户端失败: {err}")),
+                };
+            }
+        };
+
+        let probe_base = local_probe_base_url(&current.bind_host, current.port);
+        let group_prefix = group_id
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|gid| format!("/g/{gid}"))
+            .unwrap_or_default();
+
+        let (path, payload, is_anthropic) = match proto_str.as_str() {
+            "openaiChat" => (
+                "/v1/chat/completions",
+                serde_json::json!({
+                    "model": trimmed_model,
+                    "max_tokens": 16,
+                    "stream": false,
+                    "messages": [{ "role": "user", "content": "Reply with OK" }]
+                }),
+                false,
+            ),
+            "openaiResponses" => (
+                "/v1/responses",
+                serde_json::json!({
+                    "model": trimmed_model,
+                    "max_output_tokens": 16,
+                    "stream": false,
+                    "input": "Reply with OK"
+                }),
+                false,
+            ),
+            _ => (
+                "/v1/messages",
+                serde_json::json!({
+                    "model": trimmed_model,
+                    "max_tokens": 16,
+                    "stream": false,
+                    "messages": [{ "role": "user", "content": "Reply with OK" }]
+                }),
+                true,
+            ),
+        };
+
+        let url = format!("{probe_base}{group_prefix}{path}");
+        let mut req = client.post(&url).json(&payload);
+        if !current.api_key.trim().is_empty() {
+            if is_anthropic {
+                req = req
+                    .header("x-api-key", current.api_key.trim())
+                    .header("anthropic-version", "2023-06-01");
+            } else {
+                req = req.header(
+                    "authorization",
+                    format!("Bearer {}", current.api_key.trim()),
+                );
+            }
+        } else if is_anthropic {
+            req = req.header("anthropic-version", "2023-06-01");
+        }
+
+        match req.send().await {
+            Ok(resp) => {
+                let latency_ms = started.elapsed().as_millis() as u64;
+                let status_code = resp.status().as_u16();
+                let hdr = |name: &str| -> Option<String> {
+                    resp.headers()
+                        .get(name)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(ToOwned::to_owned)
+                };
+                let provider_id = hdr("x-balancehub-provider-id");
+                let mut provider_name = hdr("x-balancehub-provider");
+                if let Some(ref pid) = provider_id {
+                    let resolved = self
+                        .core
+                        .data
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .providers
+                        .iter()
+                        .find(|p| &p.identity.id == pid)
+                        .map(|p| p.display_label());
+                    if resolved.is_some() {
+                        provider_name = resolved;
+                    }
+                }
+                let group_name = hdr("x-balancehub-group");
+                let translated = hdr("x-balancehub-translated").as_deref() == Some("1");
+                let fallback_chat = hdr("x-balancehub-fallback-chat").as_deref() == Some("1");
+                let failovers = hdr("x-balancehub-failovers")
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(0);
+
+                let raw_text = resp.text().await.unwrap_or_default();
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw_text).ok();
+                let ok = (200..300).contains(&status_code);
+                let reply_preview = if ok {
+                    parsed
+                        .as_ref()
+                        .and_then(extract_test_reply_preview)
+                        .or_else(|| {
+                            let trimmed = raw_text.trim();
+                            (!trimmed.is_empty()).then(|| truncate_preview(trimmed, 120))
+                        })
+                } else {
+                    None
+                };
+                let error = if ok {
+                    None
+                } else {
+                    Some(
+                        parsed
+                            .as_ref()
+                            .and_then(|v| {
+                                v.get("error")
+                                    .and_then(|e| e.get("message").or(Some(e)))
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(ToOwned::to_owned)
+                            })
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| {
+                                let trimmed = raw_text.trim();
+                                if trimmed.is_empty() {
+                                    format!("HTTP {status_code}")
+                                } else {
+                                    format!(
+                                        "HTTP {status_code}: {}",
+                                        truncate_preview(trimmed, 160)
+                                    )
+                                }
+                            }),
+                    )
+                };
+
+                GatewayRouteTestResult {
+                    ok,
+                    status_code,
+                    latency_ms,
+                    protocol: proto_str,
+                    model: trimmed_model,
+                    provider_id,
+                    provider_name,
+                    group_name,
+                    translated,
+                    fallback_chat,
+                    failovers,
+                    reply_preview,
+                    error,
+                }
+            }
+            Err(err) => GatewayRouteTestResult {
+                ok: false,
+                status_code: 0,
+                latency_ms: started.elapsed().as_millis() as u64,
+                protocol: proto_str,
+                model: trimmed_model,
+                provider_id: None,
+                provider_name: None,
+                group_name: None,
+                translated: false,
+                fallback_chat: false,
+                failovers: 0,
+                reply_preview: None,
+                error: Some(format!("请求本地网关失败: {err}")),
+            },
+        }
+    }
+
     pub fn round_robin_count(&self) -> u64 {
         self.rr_counter.load(Ordering::Relaxed)
     }
@@ -547,4 +786,81 @@ impl GatewayManager {
         config.normalize();
         config
     }
+}
+
+fn local_probe_base_url(bind_host: &str, port: u16) -> String {
+    let trimmed = bind_host.trim();
+    let host = match trimmed {
+        "" | "0.0.0.0" => "127.0.0.1".to_string(),
+        "::" | "[::]" => "[::1]".to_string(),
+        other if other.contains(':') && !other.starts_with('[') => format!("[{other}]"),
+        other => other.to_string(),
+    };
+    format!("http://{host}:{port}")
+}
+
+fn extract_test_reply_preview(val: &serde_json::Value) -> Option<String> {
+    // OpenAI Chat Completions
+    if let Some(text) = val
+        .get("choices")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(serde_json::Value::as_str)
+    {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_preview(trimmed, 120));
+        }
+    }
+    // Anthropic Messages
+    if let Some(arr) = val.get("content").and_then(serde_json::Value::as_array) {
+        let joined: String = arr
+            .iter()
+            .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let trimmed = joined.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_preview(trimmed, 120));
+        }
+    }
+    // OpenAI Responses API
+    if let Some(output_text) = val.get("output_text").and_then(serde_json::Value::as_str) {
+        let trimmed = output_text.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_preview(trimmed, 120));
+        }
+    }
+    if let Some(arr) = val.get("output").and_then(serde_json::Value::as_array) {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(contents) = item.get("content").and_then(serde_json::Value::as_array) {
+                for block in contents {
+                    if let Some(t) = block.get("text").and_then(serde_json::Value::as_str) {
+                        parts.push(t);
+                    }
+                }
+            }
+        }
+        let joined = parts.join(" ");
+        let trimmed = joined.trim();
+        if !trimmed.is_empty() {
+            return Some(truncate_preview(trimmed, 120));
+        }
+    }
+    None
+}
+
+fn truncate_preview(input: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in input.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }

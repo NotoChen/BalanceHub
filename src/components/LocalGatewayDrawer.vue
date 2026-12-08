@@ -14,6 +14,7 @@ import type {
   GatewayHealthProbeResult,
   GatewayRequestRecord,
   GatewayRoutePreview,
+  GatewayRouteTestResult,
   GatewayStatus,
   Provider,
 } from "../stores/provider-types";
@@ -34,6 +35,7 @@ import {
   saveGatewayConfig,
   startGateway,
   stopGateway,
+  testGatewayRoute,
 } from "../api/gateway";
 import { copyText } from "../composables/useClipboard";
 import { withTimeout } from "../utils/promise-timeout";
@@ -72,6 +74,8 @@ const probing = ref(false);
 const probeResult = ref<GatewayHealthProbeResult | null>(null);
 const previewLoading = ref(false);
 const routePreview = ref<GatewayRoutePreview | null>(null);
+const testLoading = ref(false);
+const routeTestResult = ref<GatewayRouteTestResult | null>(null);
 const logSearchSeed = ref("");
 let unlistenRequest: UnlistenFn | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -303,6 +307,46 @@ async function runRoutePreview(
     Message.error(err instanceof Error ? err.message : String(err));
   } finally {
     previewLoading.value = false;
+  }
+}
+
+async function runRouteTest(
+  model: string,
+  protocol: "anthropicMessages" | "openaiChat" | "openaiResponses",
+  groupId: string | null,
+) {
+  if (testLoading.value) return;
+  const trimmed = model.trim();
+  if (!trimmed) {
+    Message.warning("请输入要实测的模型名");
+    return;
+  }
+  testLoading.value = true;
+  try {
+    routeTestResult.value = await withTimeout(
+      testGatewayRoute(trimmed, protocol, groupId),
+      30_000,
+      "实测请求超时（30 秒）",
+    );
+    void refreshAll();
+  } catch (err) {
+    routeTestResult.value = {
+      ok: false,
+      statusCode: 0,
+      latencyMs: 0,
+      protocol,
+      model: trimmed,
+      providerId: null,
+      providerName: null,
+      groupName: null,
+      translated: false,
+      fallbackChat: false,
+      failovers: 0,
+      replyPreview: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    testLoading.value = false;
   }
 }
 
@@ -550,14 +594,18 @@ onBeforeUnmount(() => {
         :draft="draft"
         :providers="providers"
         :endpoint-base="endpointBase"
+        :gateway-running="Boolean(status?.running)"
         :saving="saving"
         :recommending="recommending"
         :preview-loading="previewLoading"
         :route-preview="routePreview"
+        :test-loading="testLoading"
+        :route-test-result="routeTestResult"
         @save="saveConfig"
         @recommend-groups="runRecommendGroups"
         @copy="copy"
         @preview-route="runRoutePreview"
+        @test-route="runRouteTest"
       />
 
       <GatewayAnalyticsTab

@@ -2311,6 +2311,22 @@ export interface GatewayHealthProbeResult {
   message: string;
 }
 
+export interface GatewayRouteTestResult {
+  ok: boolean;
+  statusCode: number;
+  latencyMs: number;
+  protocol: string;
+  model: string;
+  providerId: string | null;
+  providerName: string | null;
+  groupName: string | null;
+  translated: boolean;
+  fallbackChat: boolean;
+  failovers: number;
+  replyPreview: string | null;
+  error: string | null;
+}
+
 export interface GatewayAnalyticsBucket {
   key: string;
   label: string;

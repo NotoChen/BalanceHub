@@ -3,9 +3,12 @@ import { computed, ref } from "vue";
 import {
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   Compass,
   Copy,
+  Play,
   Plus,
+  ShieldAlert,
   Sparkles,
   Trash2,
 } from "@lucide/vue";
@@ -13,6 +16,7 @@ import type {
   GatewayBudgetAction,
   GatewayConfig,
   GatewayRoutePreview,
+  GatewayRouteTestResult,
   GatewayRoutingGroup,
   GatewayUpstreamProtocol,
   Provider,
@@ -30,10 +34,13 @@ const props = defineProps<{
   draft: GatewayConfig;
   providers: Provider[];
   endpointBase: string;
+  gatewayRunning: boolean;
   saving: boolean;
   recommending: boolean;
   previewLoading: boolean;
   routePreview: GatewayRoutePreview | null;
+  testLoading: boolean;
+  routeTestResult: GatewayRouteTestResult | null;
 }>();
 
 const emit = defineEmits<{
@@ -41,10 +48,16 @@ const emit = defineEmits<{
   recommendGroups: [];
   copy: [text: string, label: string];
   previewRoute: [model: string, protocol: "anthropicMessages" | "openaiChat" | "openaiResponses"];
+  testRoute: [
+    model: string,
+    protocol: "anthropicMessages" | "openaiChat" | "openaiResponses",
+    groupId: string | null,
+  ];
 }>();
 
 const previewModel = ref("claude-sonnet-4-5");
 const previewProtocol = ref<"anthropicMessages" | "openaiChat" | "openaiResponses">("anthropicMessages");
+const previewGroupId = ref("");
 
 const enabledProviders = computed(() =>
   props.providers.filter((provider) => provider.runtime.enabled),
@@ -333,16 +346,29 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
 
     <div class="gateway-card">
       <div class="gateway-card-head">
-        <h4>路由链路实时预演（Dry-Run）</h4>
-        <a-button
-          size="mini"
-          type="outline"
-          :loading="previewLoading"
-          @click="emit('previewRoute', previewModel, previewProtocol)"
-        >
-          <template #icon><Compass :size="12" /></template>
-          模拟命中链路
-        </a-button>
+        <h4>路由链路预演与端到端实测</h4>
+        <div class="gateway-inline-actions">
+          <a-button
+            size="mini"
+            type="outline"
+            :loading="previewLoading"
+            @click="emit('previewRoute', previewModel, previewProtocol)"
+          >
+            <template #icon><Compass :size="12" /></template>
+            模拟命中链路
+          </a-button>
+          <a-button
+            size="mini"
+            type="primary"
+            :loading="testLoading"
+            :disabled="!gatewayRunning"
+            :title="gatewayRunning ? '向运行中的本地网关发送一发最小请求（max_tokens=16）验证真实连通性' : '请先启动本地网关后再实测'"
+            @click="emit('testRoute', previewModel, previewProtocol, previewGroupId || null)"
+          >
+            <template #icon><Play :size="12" /></template>
+            发一发实测
+          </a-button>
+        </div>
       </div>
       <div class="gateway-preview-controls">
         <a-input
@@ -351,11 +377,54 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
           placeholder="输入待测模型名，如 claude-sonnet-4-5"
           @press-enter="emit('previewRoute', previewModel, previewProtocol)"
         />
-        <a-select v-model="previewProtocol" size="small" style="max-width: 190px">
+        <a-select v-model="previewProtocol" size="small" style="max-width: 175px">
           <a-option value="anthropicMessages">Anthropic 入口</a-option>
           <a-option value="openaiChat">OpenAI Chat 入口</a-option>
-          <a-option value="openaiResponses">OpenAI Responses (Codex)</a-option>
+          <a-option value="openaiResponses">OpenAI Responses</a-option>
         </a-select>
+        <a-select
+          v-if="draft.routingGroups.length > 0"
+          v-model="previewGroupId"
+          size="small"
+          style="max-width: 150px"
+        >
+          <a-option value="">按模型自动匹配</a-option>
+          <a-option v-for="g in draft.routingGroups" :key="g.id" :value="g.id">
+            锁定组：{{ g.name || g.id }}
+          </a-option>
+        </a-select>
+      </div>
+      <div
+        v-if="routeTestResult"
+        class="gateway-test-result"
+        :class="routeTestResult.ok ? 'is-ok' : 'is-err'"
+      >
+        <div class="gateway-test-result-head">
+          <CheckCircle2 v-if="routeTestResult.ok" :size="14" />
+          <ShieldAlert v-else :size="14" />
+          <strong>
+            {{ routeTestResult.ok ? "实测通过" : "实测失败" }}
+            <template v-if="routeTestResult.statusCode"> · HTTP {{ routeTestResult.statusCode }}</template>
+          </strong>
+          <span class="gateway-test-meta">{{ routeTestResult.latencyMs }}ms</span>
+          <span v-if="routeTestResult.providerName" class="gateway-tag is-ok">
+            命中 {{ routeTestResult.providerName }}
+          </span>
+          <span v-if="routeTestResult.groupName" class="gateway-tag is-meta">
+            {{ routeTestResult.groupName }}
+          </span>
+          <span v-if="routeTestResult.translated" class="gateway-tag is-translate">跨协议互转</span>
+          <span v-if="routeTestResult.fallbackChat" class="gateway-tag is-translate">自动回退 Chat</span>
+          <span v-if="routeTestResult.failovers > 0" class="gateway-tag is-warn">
+            故障转移 {{ routeTestResult.failovers }} 次
+          </span>
+        </div>
+        <p v-if="routeTestResult.replyPreview" class="gateway-test-preview">
+          模型回复：<code>{{ routeTestResult.replyPreview }}</code>
+        </p>
+        <p v-else-if="routeTestResult.error" class="gateway-test-error">
+          {{ routeTestResult.error }}
+        </p>
       </div>
       <div v-if="routePreview" class="gateway-preview-result">
         <div class="gateway-preview-summary">
@@ -510,6 +579,64 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
 .gateway-tag.is-meta {
   background: var(--bg-subtle);
   color: var(--text-secondary);
+}
+
+.gateway-test-result {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.gateway-test-result.is-ok {
+  border-color: rgba(16, 185, 129, 0.38);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.gateway-test-result.is-err {
+  border-color: rgba(239, 68, 68, 0.38);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.gateway-test-result-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gateway-test-result.is-ok .gateway-test-result-head svg {
+  color: #10b981;
+}
+
+.gateway-test-result.is-err .gateway-test-result-head svg {
+  color: #ef4444;
+}
+
+.gateway-test-meta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.gateway-test-preview,
+.gateway-test-error {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.gateway-test-preview {
+  color: var(--text-secondary);
+}
+
+.gateway-test-error {
+  color: #ef4444;
 }
 
 .gateway-form-grid {
