@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { Radio } from "@lucide/vue";
 import {
   IconApps,
   IconBarChart,
@@ -32,6 +33,7 @@ import {
   providerOptionalCapabilityLabel,
 } from "../utils/provider-capabilities";
 import { formatDurationMs } from "../utils/duration";
+import { useGatewayStore } from "../stores/gateway";
 import "../styles/modules/capability-probe.css";
 
 /// 探测结果每个步骤都会渲染一次时间；格式化器在模块级复用，避免每次新建。
@@ -106,6 +108,21 @@ const emit = defineEmits<{
   "update:visible": [visible: boolean];
   retry: [];
 }>();
+
+const gatewayStore = useGatewayStore();
+const providerInGateway = computed(() =>
+  props.provider ? gatewayStore.providerGroupNames(props.provider.identity.id).length > 0 : false,
+);
+
+async function handleProbeGatewayAction() {
+  if (!props.provider) return;
+  if (providerInGateway.value) {
+    emit("update:visible", false);
+    gatewayStore.openDrawer("routing");
+    return;
+  }
+  await gatewayStore.addProviderToDefaultGroup(props.provider);
+}
 
 const modalTitle = computed(() =>
   props.provider ? `${providerDisplayLabel(props.provider)} · 站点能力探测` : "站点能力探测",
@@ -414,17 +431,28 @@ function durationLabel() {
             <span v-else>{{ resultMessage || partialError || "探测结果已写入当前中转站" }}</span>
           </div>
         </div>
-        <a-tooltip content="重新探测">
+        <div style="display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0;">
           <a-button
-            shape="circle"
-            :loading="running"
-            :disabled="running"
-            aria-label="重新探测站点能力"
-            @click="emit('retry')"
+            v-if="!running && provider.runtime.enabled"
+            size="small"
+            type="outline"
+            @click="void handleProbeGatewayAction()"
           >
-            <template #icon><icon-refresh /></template>
+            <template #icon><Radio :size="13" /></template>
+            {{ providerInGateway ? "管理网关路由" : "加入本地网关" }}
           </a-button>
-        </a-tooltip>
+          <a-tooltip content="重新探测">
+            <a-button
+              shape="circle"
+              :loading="running"
+              :disabled="running"
+              aria-label="重新探测站点能力"
+              @click="emit('retry')"
+            >
+              <template #icon><icon-refresh /></template>
+            </a-button>
+          </a-tooltip>
+        </div>
       </header>
 
       <div class="capability-probe-progress" :class="{ running, complete: probeFinished && !error }" aria-hidden="true">

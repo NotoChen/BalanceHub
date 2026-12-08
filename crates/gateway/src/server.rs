@@ -54,9 +54,10 @@ use crate::{
     },
     upstream::{
         build_upstream_client, build_upstream_headers, classify_upstream_failure,
-        detect_fake_200_stream_error, parse_retry_after_from_body, parse_retry_after_secs,
-        prepare_passthrough_body, resolve_gemini_upstream_url, resolve_upstream_api_key,
-        resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
+        detect_fake_200_stream_error, ensure_prompt_caching_beta_header,
+        parse_retry_after_from_body, parse_retry_after_secs, prepare_passthrough_body,
+        resolve_gemini_upstream_url, resolve_upstream_api_key, resolve_upstream_url,
+        GatewayProtocol, UpstreamFailureKind,
     },
     usage::{estimate_cost_usd, extract_usage_from_value},
 };
@@ -810,7 +811,7 @@ async fn forward_inference_with_overrides(
         } else {
             resolve_upstream_url(&provider.identity.base_url, effective_protocol)
         };
-        let upstream_headers =
+        let mut upstream_headers =
             build_upstream_headers(&incoming_headers, effective_protocol, &api_key);
         let payload = match translation {
             TranslationDirection::AnthropicToOpenAi => {
@@ -826,7 +827,15 @@ async fn forward_inference_with_overrides(
             }
             TranslationDirection::OpenAiToAnthropic => {
                 match translate_openai_to_anthropic_request(&body, &candidate.target_model) {
-                    Ok(translated_body) => translated_body,
+                    Ok(translated_body) => {
+                        if translated_body
+                            .windows(b"\"cache_control\"".len())
+                            .any(|w| w == b"\"cache_control\"")
+                        {
+                            ensure_prompt_caching_beta_header(&mut upstream_headers);
+                        }
+                        translated_body
+                    }
                     Err(err) => {
                         failover_chain.push(format!("{provider_name}(协议转换失败)"));
                         last_status = StatusCode::BAD_REQUEST;

@@ -89,6 +89,20 @@ function previewModelInGateway(modelName: string) {
   gatewayStore.openRoutePreview(modelName);
 }
 
+async function syncComparisonToGateway() {
+  const targetModel = comparisonModel.value.trim();
+  if (!targetModel || comparisonRows.value.length === 0) return;
+  const byId = new Map((props.providers ?? []).map((p) => [p.identity.id, p]));
+  const ordered = comparisonRows.value
+    .map((row) => byId.get(row.providerId))
+    .filter((p): p is Provider => Boolean(p && p.runtime.enabled));
+  if (ordered.length === 0) return;
+  const ok = await gatewayStore.upsertRoutingGroupFromRecommendations(targetModel, ordered);
+  if (ok) {
+    emit("update:visible", false);
+  }
+}
+
 const keyword = ref("");
 const vendorFilter = ref<ModelVendorFilter>("all");
 const page = ref(1);
@@ -821,6 +835,8 @@ const priceScopeNote = computed(() =>
           @refresh="openComparison(comparisonModel)"
           @switch="switchComparisonProvider"
           @launch="launchComparisonProvider"
+          @sync-gateway-group="void syncComparisonToGateway()"
+          @preview-gateway="previewModelInGateway(comparisonModel)"
         />
       </template>
     </div>

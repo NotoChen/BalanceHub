@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { Compass, Radio } from "@lucide/vue";
 import { IconArrowLeft, IconRefresh } from "@arco-design/web-vue/es/icon";
 import type { ModelComparisonRow } from "../utils/model-comparison";
 import type { AgentCliKind } from "../stores/providers";
@@ -18,6 +19,8 @@ const emit = defineEmits<{
   refresh: [];
   switch: [providerId: string, cliKind: AgentCliKind];
   launch: [providerId: string, cliKind: AgentCliKind];
+  syncGatewayGroup: [];
+  previewGateway: [];
 }>();
 
 const store = useCliRuntimeStore();
@@ -123,6 +126,25 @@ function launchTo(row: ModelComparisonRow) {
         <strong :title="model">{{ model }}</strong>
         <span>跨站比价 · {{ rows.length }} 个中转站</span>
       </div>
+      <a-button
+        v-if="rows.length > 0"
+        size="small"
+        type="outline"
+        title="按当前跨站比价顺序一键生成或更新本地网关优先级路由组"
+        @click="emit('syncGatewayGroup')"
+      >
+        <template #icon><Radio :size="13" /></template>
+        同步为网关路由组
+      </a-button>
+      <a-button
+        size="small"
+        type="text"
+        title="在本地网关路由预演中查看该模型的命中链路"
+        @click="emit('previewGateway')"
+      >
+        <template #icon><Compass :size="13" /></template>
+        预演
+      </a-button>
       <a-button size="small" :loading="loading" @click="emit('refresh')">
         <template #icon><icon-refresh /></template>
         重新读取

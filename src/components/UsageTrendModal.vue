@@ -90,9 +90,27 @@ const gatewaySummary = computed(() => {
   };
 });
 
+const providerGatewayHealth = computed(() => {
+  if (!props.provider) return null;
+  const health = (gatewayStore.status?.nodeHealth ?? []).find(
+    (item) => item.providerId === props.provider?.identity.id,
+  );
+  if (!health || (health.recentRequests === 0 && health.cooledRemainingSecs == null)) return null;
+  return health;
+});
+
 function openGatewayAnalytics() {
   emit("update:visible", false);
   gatewayStore.openDrawer("analytics");
+}
+
+function openGatewayLogs(query?: string) {
+  emit("update:visible", false);
+  if (query?.trim()) {
+    gatewayStore.openNodeLogs(query);
+  } else {
+    gatewayStore.openDrawer("logs");
+  }
 }
 
 /// 订阅制中转站的额度在周期窗口里，趋势面板说清最近一次额度重置，
@@ -237,8 +255,45 @@ function formatRate(value: number) {
             · 近 24h 估算 ${{ gatewaySummary.todayCostUsd.toFixed(2) }}
           </span>
         </div>
-        <a-button size="mini" type="text" @click="openGatewayAnalytics">
-          查看网关统计
+        <div style="display: inline-flex; gap: 4px; flex-shrink: 0;">
+          <a-button size="mini" type="text" @click="openGatewayLogs()">
+            实时请求流
+          </a-button>
+          <a-button size="mini" type="text" @click="openGatewayAnalytics">
+            查看网关统计
+          </a-button>
+        </div>
+      </div>
+      <div
+        v-else-if="provider && providerGatewayHealth"
+        class="usage-gateway-strip"
+        :class="{ 'is-budget-alert': providerGatewayHealth.cooledRemainingSecs != null }"
+      >
+        <div class="usage-gateway-strip-copy">
+          <Radio :size="13" aria-hidden="true" />
+          <strong>本地网关节点（近 24h）</strong>
+          <span>
+            {{ providerGatewayHealth.recentRequests }} 次转发
+            <template v-if="providerGatewayHealth.recentSuccessRate != null">
+              · 成功率 {{ Math.round(providerGatewayHealth.recentSuccessRate * 100) }}%
+            </template>
+            <template v-if="providerGatewayHealth.avgTtftMs != null">
+              · TTFT {{ providerGatewayHealth.avgTtftMs }}ms
+            </template>
+            <template v-if="providerGatewayHealth.cacheHitRate != null">
+              · 缓存命中 {{ Math.round(providerGatewayHealth.cacheHitRate * 100) }}%
+            </template>
+            <template v-if="providerGatewayHealth.cooledRemainingSecs != null">
+              · 冷却中 {{ providerGatewayHealth.cooledRemainingSecs }}s
+            </template>
+          </span>
+        </div>
+        <a-button
+          size="mini"
+          type="text"
+          @click="openGatewayLogs(providerDisplayLabel(provider))"
+        >
+          查看该站网关日志
         </a-button>
       </div>
       <a-alert v-if="error" type="error" show-icon>

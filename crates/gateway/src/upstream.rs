@@ -137,8 +137,10 @@ pub fn build_upstream_headers(
                 .and_then(|v| v.to_str().ok())
                 .filter(|v| !v.trim().is_empty())
             {
-                if let Ok(value) = HeaderValue::from_str(beta) {
-                    headers.insert(HeaderName::from_static("anthropic-beta"), value);
+                if let Some(sanitized) = sanitize_anthropic_beta_header(beta, api_key) {
+                    if let Ok(value) = HeaderValue::from_str(&sanitized) {
+                        headers.insert(HeaderName::from_static("anthropic-beta"), value);
+                    }
                 }
             }
         }
@@ -169,6 +171,55 @@ pub fn build_upstream_headers(
         }
     }
     headers
+}
+
+/// 净化 Anthropic `anthropic-beta` 请求头（借鉴 Magpie `anthropic.go`）：
+/// 当使用普通 API Key（非 `sk-ant-oat*` OAuth 令牌）向上游中转站转发时，
+/// 自动剔除仅限 Claude OAuth 使用的 `oauth-*` beta 标记，避免中转站返回 HTTP 400 Invalid beta flag。
+pub fn sanitize_anthropic_beta_header(raw: &str, api_key: &str) -> Option<String> {
+    let is_oauth_token = api_key.trim().starts_with("sk-ant-oat");
+    let mut kept: Vec<&str> = Vec::new();
+    for flag in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = flag.to_ascii_lowercase();
+        if !is_oauth_token && lower.starts_with("oauth-") {
+            continue;
+        }
+        if !kept
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(flag))
+        {
+            kept.push(flag);
+        }
+    }
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(","))
+    }
+}
+
+/// 跨协议 OpenAI → Anthropic 注入 `cache_control` 断点后，确保上游请求头携带 `prompt-caching-2024-07-31`。
+pub fn ensure_prompt_caching_beta_header(headers: &mut reqwest::header::HeaderMap) {
+    let existing = headers
+        .get("anthropic-beta")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    if existing.split(',').any(|flag| {
+        flag.trim()
+            .to_ascii_lowercase()
+            .starts_with("prompt-caching-")
+    }) {
+        return;
+    }
+    let next = if existing.is_empty() {
+        "prompt-caching-2024-07-31".to_string()
+    } else {
+        format!("{existing},prompt-caching-2024-07-31")
+    };
+    if let Ok(val) = HeaderValue::from_str(&next) {
+        headers.insert(HeaderName::from_static("anthropic-beta"), val);
+    }
 }
 
 /// 为同协议透传请求准备最终请求体：
@@ -881,6 +932,39 @@ mod tests {
         assert_eq!(
             parse_retry_after_from_body(br#"{"error":{"message":"invalid api key"}}"#),
             None
+        );
+    }
+
+    #[test]
+    fn sanitizes_oauth_only_anthropic_beta_for_api_keys_and_appends_prompt_caching() {
+        let raw = "oauth-2025-04-20, interleaved-thinking-2025-05-14, fine-grained-tool-streaming-2025-05-14";
+        assert_eq!(
+            sanitize_anthropic_beta_header(raw, "sk-relay-key").as_deref(),
+            Some("interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14")
+        );
+        assert_eq!(
+            sanitize_anthropic_beta_header(raw, "sk-ant-oat01-xyz").as_deref(),
+            Some("oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14")
+        );
+        assert_eq!(
+            sanitize_anthropic_beta_header("oauth-2025-04-20", "sk-relay-key"),
+            None
+        );
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("anthropic-beta"),
+            HeaderValue::from_static("interleaved-thinking-2025-05-14"),
+        );
+        ensure_prompt_caching_beta_header(&mut headers);
+        assert_eq!(
+            headers.get("anthropic-beta").and_then(|v| v.to_str().ok()),
+            Some("interleaved-thinking-2025-05-14,prompt-caching-2024-07-31")
+        );
+        ensure_prompt_caching_beta_header(&mut headers);
+        assert_eq!(
+            headers.get("anthropic-beta").and_then(|v| v.to_str().ok()),
+            Some("interleaved-thinking-2025-05-14,prompt-caching-2024-07-31")
         );
     }
 }
