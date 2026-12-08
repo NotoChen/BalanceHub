@@ -87,10 +87,32 @@ const routePreviewSeed = ref<{
   nonce: number;
 } | null>(null);
 let unlistenRequest: UnlistenFn | null = null;
+let listenerEpoch = 0;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollInFlight = false;
 let loadRevision = 0;
 let analyticsRevision = 0;
+let previewRevision = 0;
+let testRevision = 0;
+let probeRevision = 0;
+let statusEpoch = 0;
+let localSeedNonce = 0;
+
+function applyStatusUpdate(next: GatewayStatus, syncSettings = false) {
+  statusEpoch += 1;
+  status.value = next;
+  if (syncSettings) {
+    draft.value.enabled = next.enabled;
+    if (next.apiKey) draft.value.apiKey = next.apiKey;
+    if (settingsStore.settings.gateway) {
+      settingsStore.settings.gateway.enabled = next.enabled;
+      if (next.apiKey) {
+        settingsStore.settings.gateway.apiKey = next.apiKey;
+      }
+    }
+  }
+  emit("statusChange", next);
+}
 
 const draft = ref<GatewayConfig>(cloneGatewayConfig(settingsStore.settings.gateway));
 
@@ -132,10 +154,9 @@ async function refreshAll() {
       10_000,
       "读取本地网关状态超时",
     );
-    if (rev !== loadRevision) return;
-    status.value = nextStatus;
+    if (rev !== loadRevision || !props.visible) return;
+    applyStatusUpdate(nextStatus);
     logs.value = nextLogs;
-    emit("statusChange", nextStatus);
     if (nextStatus.apiKey && !draft.value.apiKey) {
       draft.value.apiKey = nextStatus.apiKey;
     }
@@ -156,10 +177,7 @@ async function toggleGateway() {
     const next = status.value?.running
       ? await withTimeout(stopGateway(), 10_000, "停止本地网关超时")
       : await withTimeout(startGateway(), 10_000, "启动本地网关超时");
-    status.value = next;
-    draft.value.enabled = next.enabled;
-    if (next.apiKey) draft.value.apiKey = next.apiKey;
-    emit("statusChange", next);
+    applyStatusUpdate(next, true);
     Message.success(next.running ? `本地网关已启动：${next.baseUrl}` : "本地网关已停止");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -178,10 +196,7 @@ async function handleLaunchCli(cliKind: AgentCliKind) {
     let current = status.value;
     if (!current || !current.running) {
       current = await withTimeout(startGateway(), 10_000, "自动启动本地网关超时");
-      status.value = current;
-      draft.value.enabled = current.enabled;
-      if (current.apiKey) draft.value.apiKey = current.apiKey;
-      emit("statusChange", current);
+      applyStatusUpdate(current, true);
     }
     emit("launchCli", cliKind, current);
   } catch (err) {
@@ -203,10 +218,10 @@ async function saveConfig() {
       10_000,
       "保存网关配置超时",
     );
-    status.value = next;
     draft.value.apiKey = next.apiKey;
+    draft.value.enabled = next.enabled;
     settingsStore.settings.gateway = cloneGatewayConfig(draft.value);
-    emit("statusChange", next);
+    applyStatusUpdate(next);
     Message.success("网关配置已保存并热更新");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -222,9 +237,7 @@ async function resetKey() {
   busy.value = true;
   try {
     const next = await withTimeout(regenerateGatewayApiKey(), 8_000, "轮换网关密钥超时");
-    status.value = next;
-    draft.value.apiKey = next.apiKey;
-    emit("statusChange", next);
+    applyStatusUpdate(next, true);
     Message.success("已生成新的本地网关密钥");
   } catch (err) {
     Message.error(err instanceof Error ? err.message : String(err));
@@ -236,8 +249,7 @@ async function resetKey() {
 async function clearCooldowns() {
   try {
     const next = await withTimeout(clearGatewayCooldowns(), 8_000, "清除节点冷却超时");
-    status.value = next;
-    emit("statusChange", next);
+    applyStatusUpdate(next);
     Message.success("已清除全部冷却节点与粘性绑定");
   } catch (err) {
     Message.error(err instanceof Error ? err.message : String(err));
@@ -251,8 +263,7 @@ async function clearSingleCooldown(providerId: string) {
       8_000,
       "解除节点冷却超时",
     );
-    status.value = next;
-    emit("statusChange", next);
+    applyStatusUpdate(next);
     Message.success("已立即解除该节点冷却");
   } catch (err) {
     Message.error(err instanceof Error ? err.message : String(err));
@@ -264,9 +275,8 @@ async function handleClearLogs() {
   busy.value = true;
   try {
     const next = await withTimeout(clearGatewayLogs(), 8_000, "清空网关日志超时");
-    status.value = next;
+    applyStatusUpdate(next);
     logs.value = [];
-    emit("statusChange", next);
     if (analytics.value) {
       void refreshAnalytics();
     }
@@ -279,11 +289,14 @@ async function handleClearLogs() {
 }
 
 async function runHealthProbe() {
-  if (probing.value) return;
+  const rev = ++probeRevision;
   probing.value = true;
   try {
-    probeResult.value = await withTimeout(probeGatewayHealth(), 10_000, "网关探活超时");
+    const result = await withTimeout(probeGatewayHealth(), 10_000, "网关探活超时");
+    if (rev !== probeRevision) return;
+    probeResult.value = result;
   } catch (err) {
+    if (rev !== probeRevision) return;
     probeResult.value = {
       ok: false,
       latencyMs: 0,
@@ -291,7 +304,9 @@ async function runHealthProbe() {
       message: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    probing.value = false;
+    if (rev === probeRevision) {
+      probing.value = false;
+    }
   }
 }
 
@@ -299,23 +314,29 @@ async function runRoutePreview(
   model: string,
   protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
 ) {
-  if (previewLoading.value) return;
   const trimmed = model.trim();
   if (!trimmed) {
     Message.warning("请输入要预演的模型名");
     return;
   }
+  const rev = ++previewRevision;
   previewLoading.value = true;
   try {
-    routePreview.value = await withTimeout(
+    const result = await withTimeout(
       previewGatewayRoute(trimmed, protocol),
       8_000,
       "路由预演超时",
     );
+    if (rev !== previewRevision) return;
+    routePreview.value = result;
   } catch (err) {
-    Message.error(err instanceof Error ? err.message : String(err));
+    if (rev === previewRevision) {
+      Message.error(err instanceof Error ? err.message : String(err));
+    }
   } finally {
-    previewLoading.value = false;
+    if (rev === previewRevision) {
+      previewLoading.value = false;
+    }
   }
 }
 
@@ -324,21 +345,24 @@ async function runRouteTest(
   protocol: "anthropicMessages" | "openaiChat" | "openaiResponses" | "geminiGenerate",
   groupId: string | null,
 ) {
-  if (testLoading.value) return;
   const trimmed = model.trim();
   if (!trimmed) {
     Message.warning("请输入要实测的模型名");
     return;
   }
+  const rev = ++testRevision;
   testLoading.value = true;
   try {
-    routeTestResult.value = await withTimeout(
+    const result = await withTimeout(
       testGatewayRoute(trimmed, protocol, groupId),
       30_000,
       "实测请求超时（30 秒）",
     );
+    if (rev !== testRevision) return;
+    routeTestResult.value = result;
     void refreshAll();
   } catch (err) {
+    if (rev !== testRevision) return;
     routeTestResult.value = {
       ok: false,
       statusCode: 0,
@@ -355,7 +379,9 @@ async function runRouteTest(
       error: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    testLoading.value = false;
+    if (rev === testRevision) {
+      testLoading.value = false;
+    }
   }
 }
 
@@ -394,8 +420,9 @@ function handleChangeAnalyticsWindow(hours: number | null) {
 
 async function attachListener() {
   if (!isGatewayAvailable() || unlistenRequest) return;
+  const epoch = ++listenerEpoch;
   try {
-    unlistenRequest = await listen<GatewayRequestRecord>("gateway-request", (event) => {
+    const unlisten = await listen<GatewayRequestRecord>("gateway-request", (event) => {
       logs.value = [event.payload, ...logs.value].slice(0, 200);
       if (status.value) {
         const rec = event.payload;
@@ -414,16 +441,34 @@ async function attachListener() {
         emit("statusChange", status.value);
       }
     });
+    if (epoch !== listenerEpoch || !props.visible) {
+      unlisten();
+      return;
+    }
+    unlistenRequest = unlisten;
   } catch {
     // 忽略事件订阅失败，保留手动刷新能力。
   }
 }
 
 function detachListener() {
+  listenerEpoch += 1;
   if (unlistenRequest) {
     unlistenRequest();
     unlistenRequest = null;
   }
+}
+
+function invalidatePendingDrawerRequests() {
+  loadRevision += 1;
+  analyticsRevision += 1;
+  previewRevision += 1;
+  testRevision += 1;
+  probeRevision += 1;
+  analyticsLoading.value = false;
+  previewLoading.value = false;
+  testLoading.value = false;
+  probing.value = false;
 }
 
 function stopStatusPolling() {
@@ -447,9 +492,10 @@ function syncStatusPolling() {
   statusPollTimer = setInterval(() => {
     if (statusPollInFlight || !props.visible || activeTab.value !== "overview") return;
     statusPollInFlight = true;
-    void getGatewayStatus()
+    const epochAtStart = statusEpoch;
+    void withTimeout(getGatewayStatus(), 6_000, "轮询网关状态超时")
       .then((nextStatus) => {
-        if (!props.visible) return;
+        if (!props.visible || epochAtStart !== statusEpoch) return;
         status.value = nextStatus;
         emit("statusChange", nextStatus);
       })
@@ -465,7 +511,7 @@ function syncStatusPolling() {
 function inspectNodeLogs(query: string) {
   const trimmed = query.trim();
   if (!trimmed) return;
-  logSearchSeed.value = { query: trimmed, nonce: Date.now() };
+  logSearchSeed.value = { query: trimmed, nonce: ++localSeedNonce };
   activeTab.value = "logs";
 }
 
@@ -476,7 +522,7 @@ function inspectLogRoute(model: string, protocol: string) {
   routePreviewSeed.value = {
     model: trimmed,
     protocol: normalized,
-    nonce: Date.now(),
+    nonce: ++localSeedNonce,
   };
   activeTab.value = "routing";
   void runRoutePreview(trimmed, normalized);
@@ -530,6 +576,7 @@ watch(
       void attachListener();
       syncStatusPolling();
     } else {
+      invalidatePendingDrawerRequests();
       detachListener();
       stopStatusPolling();
     }
@@ -538,6 +585,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  invalidatePendingDrawerRequests();
   detachListener();
   stopStatusPolling();
 });

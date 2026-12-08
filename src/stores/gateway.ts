@@ -21,10 +21,12 @@ import {
   type GatewayPreviewProtocol,
   inferPreviewProtocol,
 } from "../components/gateway/gatewayFormat";
+import { withTimeout } from "../utils/promise-timeout";
 import { providerCardTitle } from "../utils/provider-display";
 
 export const useGatewayStore = defineStore("gateway", () => {
   const status = ref<GatewayStatus | null>(null);
+  const toggling = ref(false);
   const drawerVisible = ref(false);
   const drawerInitialTab = ref<"overview" | "routing" | "analytics" | "logs">("overview");
   const pendingRoutePreview = ref<{
@@ -33,8 +35,11 @@ export const useGatewayStore = defineStore("gateway", () => {
     nonce: number;
   } | null>(null);
   const pendingLogSearch = ref<{ query: string; nonce: number } | null>(null);
+  let deepLinkNonce = 0;
+  let statusRevision = 0;
 
   function setStatus(next: GatewayStatus | null) {
+    statusRevision += 1;
     status.value = next;
   }
 
@@ -52,7 +57,7 @@ export const useGatewayStore = defineStore("gateway", () => {
     pendingRoutePreview.value = {
       model: trimmed,
       protocol: protocol ?? inferPreviewProtocol(trimmed),
-      nonce: Date.now(),
+      nonce: ++deepLinkNonce,
     };
     openDrawer("routing");
   }
@@ -63,7 +68,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       openDrawer("logs");
       return;
     }
-    pendingLogSearch.value = { query: trimmed, nonce: Date.now() };
+    pendingLogSearch.value = { query: trimmed, nonce: ++deepLinkNonce };
     openDrawer("logs");
   }
 
@@ -85,8 +90,10 @@ export const useGatewayStore = defineStore("gateway", () => {
 
   async function refreshStatus() {
     if (!isGatewayAvailable()) return null;
+    const rev = ++statusRevision;
     try {
-      const next = await getGatewayStatus();
+      const next = await withTimeout(getGatewayStatus(), 8_000, "读取本地网关状态超时");
+      if (rev !== statusRevision) return status.value;
       status.value = next;
       return next;
     } catch {
@@ -154,9 +161,10 @@ export const useGatewayStore = defineStore("gateway", () => {
     });
 
     try {
-      const nextStatus = await saveGatewayConfig(config);
+      const nextStatus = await withTimeout(saveGatewayConfig(config), 10_000, "保存网关配置超时");
+      if (nextStatus.apiKey) config.apiKey = nextStatus.apiKey;
       settingsStore.settings.gateway = config;
-      status.value = nextStatus;
+      setStatus(nextStatus);
       Message.success(`已将 ${label} 加入本地网关「${targetGroup.name}」`);
       return true;
     } catch (err) {
@@ -216,9 +224,10 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
 
     try {
-      const nextStatus = await saveGatewayConfig(config);
+      const nextStatus = await withTimeout(saveGatewayConfig(config), 10_000, "保存网关配置超时");
+      if (nextStatus.apiKey) config.apiKey = nextStatus.apiKey;
       settingsStore.settings.gateway = config;
-      status.value = nextStatus;
+      setStatus(nextStatus);
       Message.success(`已批量将 ${added} 个中转站加入本地网关「${targetGroup.name}」`);
       return added;
     } catch (err) {
@@ -280,9 +289,10 @@ export const useGatewayStore = defineStore("gateway", () => {
     }
 
     try {
-      const nextStatus = await saveGatewayConfig(config);
+      const nextStatus = await withTimeout(saveGatewayConfig(config), 10_000, "保存网关配置超时");
+      if (nextStatus.apiKey) config.apiKey = nextStatus.apiKey;
       settingsStore.settings.gateway = config;
-      status.value = nextStatus;
+      setStatus(nextStatus);
       Message.success(
         `已按推荐顺序${existingIdx >= 0 ? "更新" : "创建"}路由组「${groupName}」（${members.length} 个候选站）`,
       );
@@ -299,17 +309,25 @@ export const useGatewayStore = defineStore("gateway", () => {
   }
 
   async function toggleGatewayRunning(): Promise<void> {
-    if (!isGatewayAvailable()) return;
+    if (!isGatewayAvailable() || toggling.value) return;
+    toggling.value = true;
     const settingsStore = useSettingsStore();
     try {
-      const next = status.value?.running ? await stopGateway() : await startGateway();
-      status.value = next;
+      const next = status.value?.running
+        ? await withTimeout(stopGateway(), 10_000, "停止本地网关超时")
+        : await withTimeout(startGateway(), 10_000, "启动本地网关超时");
+      setStatus(next);
       if (settingsStore.settings.gateway) {
-        settingsStore.settings.gateway.enabled = next.running;
+        settingsStore.settings.gateway.enabled = next.enabled;
+        if (next.apiKey) {
+          settingsStore.settings.gateway.apiKey = next.apiKey;
+        }
       }
       Message.success(next.running ? `本地网关已启动 (${next.baseUrl})` : "本地网关已停止");
     } catch (err) {
       Message.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      toggling.value = false;
     }
   }
 
@@ -320,9 +338,10 @@ export const useGatewayStore = defineStore("gateway", () => {
     if (!target) return;
     config.defaultGroupId = target.id;
     try {
-      const next = await saveGatewayConfig(config);
+      const next = await withTimeout(saveGatewayConfig(config), 10_000, "保存网关配置超时");
+      if (next.apiKey) config.apiKey = next.apiKey;
       settingsStore.settings.gateway = config;
-      status.value = next;
+      setStatus(next);
       Message.success(`已将默认路由组切换为「${target.name || target.id}」`);
     } catch (err) {
       Message.error(err instanceof Error ? err.message : String(err));
@@ -331,8 +350,8 @@ export const useGatewayStore = defineStore("gateway", () => {
 
   async function clearAllCooldowns(): Promise<void> {
     try {
-      const next = await clearGatewayCooldowns();
-      status.value = next;
+      const next = await withTimeout(clearGatewayCooldowns(), 8_000, "清除节点冷却超时");
+      setStatus(next);
       Message.success("已清除全部冷却节点与粘性绑定");
     } catch (err) {
       Message.error(err instanceof Error ? err.message : String(err));
@@ -341,8 +360,12 @@ export const useGatewayStore = defineStore("gateway", () => {
 
   async function clearProviderCooldown(providerId: string): Promise<void> {
     try {
-      const next = await clearGatewayProviderCooldown(providerId);
-      status.value = next;
+      const next = await withTimeout(
+        clearGatewayProviderCooldown(providerId),
+        8_000,
+        "解除节点冷却超时",
+      );
+      setStatus(next);
       Message.success("已立即解除该节点冷却");
     } catch (err) {
       Message.error(err instanceof Error ? err.message : String(err));
@@ -351,6 +374,7 @@ export const useGatewayStore = defineStore("gateway", () => {
 
   return {
     status,
+    toggling,
     drawerVisible,
     drawerInitialTab,
     pendingRoutePreview,
