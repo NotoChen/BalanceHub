@@ -111,6 +111,9 @@ pub struct GatewayFailoverPolicy {
     /// 超出日消费预算后的处理动作（仅告警或熔断拦截 429）。
     #[serde(default)]
     pub budget_action: GatewayBudgetAction,
+    /// 将非流式 OpenAI Chat 请求向上游升级为流式拉取并在网关侧聚合回 JSON，避免长思考/慢推理触发中转站或 CDN 读超时（借鉴 Magpie）。
+    #[serde(default)]
+    pub stream_for_non_stream: bool,
 }
 
 impl Default for GatewayFailoverPolicy {
@@ -126,6 +129,7 @@ impl Default for GatewayFailoverPolicy {
             notify_on_failover: true,
             daily_budget_usd: None,
             budget_action: GatewayBudgetAction::WarnOnly,
+            stream_for_non_stream: false,
         }
     }
 }

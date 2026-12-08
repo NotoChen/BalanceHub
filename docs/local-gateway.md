@@ -47,7 +47,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 - **单站点多 API Key 精准绑定**：同一中转站拥有多把令牌时，可在路由组成员内独立指定具体 API Key。
 - **双向跨协议流式互转**：每个节点可独立选择 `同协议透传`、`转 OpenAI` 或 `转 Anthropic`，完整转换 `system/developer` 提示词、`tool_use ↔ tool_calls`、`thinking_delta ↔ reasoning_content` 与流式用量；Anthropic 故障转移时自动清洗空 `thinking` 块并剥离跨节点外部签名，避免备份节点返回 400。
 - **Prompt-Cache 粘性会话**：自动识别请求头（`x-session-id`、`session-id` 等）、`prompt_cache_key`、`metadata.user_id` 或剥离环境样板（`<system-reminder>` / `<environment_context>`）后的实质首轮指纹，按分组隔离粘性键以防多会话碰撞；节点一旦限流或异常立即解除粘性并无缝切换。
-- **语义级故障转移、模型级冷却与 SSE 首包预检**：支持单节点最大并发（`maxConcurrency`）与 60 秒滑动窗口 RPM 上限（`maxRpm`）；除标准 `429` / `5xx` / 超时外，还能识别中转站常见的非标准 `400/404` 语义错误（如 `"You're out of extra usage"`、`"余额不足"` 触发长冷却切换，`"无可用渠道"` / `model_not_found` 仅对该 `(节点, 模型)` 短冷却而不误伤同站其他模型）；流式 SSE 在提交响应头前预检首包以拦截假 `200` 错误流或空流 EOF，并在上游静默超过 15 秒时自动输出 `: keepalive` 心跳保活。
+- **语义级故障转移、模型级冷却、SSE 首包预检与非流式流式聚合保活**：支持单节点最大并发（`maxConcurrency`）与 60 秒滑动窗口 RPM 上限（`maxRpm`）；除标准 `429` / `5xx` / 超时外，还能识别中转站常见的非标准 `400/404` 语义错误（如 `"You're out of extra usage"`、`"余额不足"` 触发长冷却切换，`"无可用渠道"` / `model_not_found` 仅对该 `(节点, 模型)` 短冷却而不误伤同站其他模型）；流式 SSE 在提交响应头前预检首包以拦截假 `200` 错误流或空流 EOF，并在上游静默超过 15 秒时自动输出 `: keepalive` 心跳保活；可选开启「非流式转上游流式聚合」（`streamForNonStream`），防止长推理请求触发上游 CDN/代理读超时（响应附带 `x-balancehub-stream-aggregated: 1`）。
 - **24 小时滚动日消费预算护栏**：可设置 24 小时消费上限（USD），超限时支持 `仅告警提醒`（附带 `x-balancehub-budget-warning: 1` 响应头）或 `熔断拦截`（返回 `HTTP 429` 防止 Agent 死循环烧费）。
 
 ## 观测、预演与持久化报表

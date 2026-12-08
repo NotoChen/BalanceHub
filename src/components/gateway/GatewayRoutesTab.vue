@@ -129,6 +129,53 @@ function removeMember(group: GatewayRoutingGroup, index: number) {
   group.members.splice(index, 1);
 }
 
+function sortGroupMembers(group: GatewayRoutingGroup, mode: "balance" | "latency") {
+  const byId = new Map(props.providers.map((p) => [p.identity.id, p]));
+  group.members.sort((a, b) => {
+    const pa = byId.get(a.providerId);
+    const pb = byId.get(b.providerId);
+    if (mode === "balance") {
+      const score = (p?: Provider): number => {
+        if (!p) return -2;
+        if (p.quota.unlimited) return Number.POSITIVE_INFINITY;
+        return p.quota.known ? p.quota.available : -1;
+      };
+      return score(pb) - score(pa);
+    }
+    const latency = (p?: Provider): number => {
+      if (!p) return Number.POSITIVE_INFINITY;
+      const samples = Object.values(p.capabilities.performance?.models ?? {})
+        .map((m) => m.avgLatencyMs)
+        .filter((v): v is number => typeof v === "number" && v > 0);
+      if (samples.length > 0) {
+        return samples.reduce((sum, v) => sum + v, 0) / samples.length;
+      }
+      const latest = p.liveness.records?.[0]?.latencyMs;
+      return typeof latest === "number" && latest > 0 ? latest : Number.POSITIVE_INFINITY;
+    };
+    return latency(pa) - latency(pb);
+  });
+}
+
+const PRESET_ALIASES: { from: string; to: string }[] = [
+  { from: "sonnet", to: "claude-sonnet-4-5" },
+  { from: "opus", to: "claude-opus-4-6" },
+  { from: "haiku", to: "claude-haiku-4-5" },
+  { from: "gpt-fast", to: "gpt-4.1-mini" },
+  { from: "gemini-pro", to: "gemini-2.5-pro" },
+];
+
+function fillPresetAliases() {
+  const existing = new Set(
+    props.draft.modelAliases.map((item) => item.from.trim().toLowerCase()),
+  );
+  for (const preset of PRESET_ALIASES) {
+    if (!existing.has(preset.from.toLowerCase())) {
+      props.draft.modelAliases.push({ ...preset });
+    }
+  }
+}
+
 function addModelAlias() {
   props.draft.modelAliases.push({ from: "", to: "" });
 }
@@ -212,6 +259,17 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
         </label>
 
         <div class="gateway-members">
+          <div v-if="group.members.length > 1" class="gateway-members-toolbar">
+            <span>候选节点顺序（{{ group.members.length }}）</span>
+            <div class="gateway-inline-actions">
+              <a-button size="mini" type="text" @click="sortGroupMembers(group, 'balance')">
+                按余额降序
+              </a-button>
+              <a-button size="mini" type="text" @click="sortGroupMembers(group, 'latency')">
+                按延迟升序
+              </a-button>
+            </div>
+          </div>
           <div v-for="(member, mIdx) in group.members" :key="`${group.id}-${member.providerId}`" class="gateway-member-row">
             <span class="gateway-member-rank">{{ mIdx + 1 }}</span>
             <strong class="gateway-member-name">{{ providerDisplayName(providers, member.providerId) }}</strong>
@@ -327,10 +385,15 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
     <div class="gateway-card">
       <div class="gateway-card-head">
         <h4>模型别名映射</h4>
-        <a-button size="mini" type="outline" @click="addModelAlias">
-          <template #icon><Plus :size="12" /></template>
-          添加别名
-        </a-button>
+        <div class="gateway-inline-actions">
+          <a-button size="mini" type="text" @click="fillPresetAliases">
+            填充常用别名
+          </a-button>
+          <a-button size="mini" type="outline" @click="addModelAlias">
+            <template #icon><Plus :size="12" /></template>
+            添加别名
+          </a-button>
+        </div>
       </div>
       <p v-if="draft.modelAliases.length === 0" class="gateway-muted-note">
         可将简写或统一别名（如 <code>claude-sonnet</code>、<code>fast</code>）自动改写为实际目标模型后再进入路由匹配。
@@ -523,6 +586,10 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
         <a-switch v-model="draft.failover.notifyOnFailover" size="small" />
         <span>节点限流冷却或全链路失败时通过全局通知渠道发送节流告警</span>
       </label>
+      <label class="gateway-switch-row">
+        <a-switch v-model="draft.failover.streamForNonStream" size="small" />
+        <span>非流式 Chat 请求自动走上游流式拉取再聚合回 JSON（防长推理触发 524/读超时）</span>
+      </label>
       <p class="gateway-muted-note">
         粘性会话可让 Claude Code / Codex 同一对话的多轮请求优先留在同一健康节点，大幅提升 Prompt Cache 命中率；节点一旦限流或故障将自动解除粘性并无缝切换。
       </p>
@@ -569,6 +636,15 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.gateway-members-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-tertiary);
 }
 
 .gateway-mini-num {

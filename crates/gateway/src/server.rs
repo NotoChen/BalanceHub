@@ -22,6 +22,7 @@ use std::{
 
 use crate::{
     router::{matches_model_pattern, resolve_model_alias, select_candidates},
+    stream_aggregate::{upgrade_chat_request_to_stream, OpenAiSseAggregator},
     telemetry::{
         CacheTtlTracker, ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore,
         TelemetryStore,
@@ -124,7 +125,7 @@ pub fn build_router(state: GatewayAppState) -> Router {
 
 const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
 const CORS_ALLOW_HEADERS: &str = "authorization, x-api-key, x-goog-api-key, content-type, anthropic-version, anthropic-beta, x-session-id, openai-beta, x-stainless-os, x-stainless-lang, x-stainless-runtime, x-stainless-runtime-version, x-stainless-package-version, x-stainless-arch, x-stainless-retry-count, x-stainless-timeout";
-const CORS_EXPOSE_HEADERS: &str = "x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-failovers, x-balancehub-budget-warning";
+const CORS_EXPOSE_HEADERS: &str = "x-balancehub-provider, x-balancehub-provider-id, x-balancehub-group, x-balancehub-translated, x-balancehub-sticky, x-balancehub-fallback-chat, x-balancehub-stream-aggregated, x-balancehub-failovers, x-balancehub-budget-warning";
 
 async fn cors_middleware(req: Request, next: Next) -> Response {
     let origin = req
@@ -1382,6 +1383,22 @@ async fn forward_inference_with_overrides(
             ),
         };
 
+        let mut upstream_stream_aggregate = false;
+        let payload = if !is_stream
+            && protocol == GatewayProtocol::OpenAiChat
+            && translation == TranslationDirection::None
+            && data.settings.gateway.failover.stream_for_non_stream
+        {
+            if let Some(upgraded) = upgrade_chat_request_to_stream(&payload) {
+                upstream_stream_aggregate = true;
+                upgraded
+            } else {
+                payload
+            }
+        } else {
+            payload
+        };
+
         let mut response = match client
             .post(&url)
             .headers(upstream_headers)
@@ -1506,13 +1523,14 @@ async fn forward_inference_with_overrides(
             pre_read_error_body = Some(err_bytes);
         }
 
-        let response_is_stream = status.is_success()
-            && (is_stream
-                || content_type
-                    .as_ref()
-                    .and_then(|v| v.to_str().ok())
-                    .map(|ct| ct.contains("text/event-stream"))
-                    .unwrap_or(false));
+        let upstream_is_sse = content_type
+            .as_ref()
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.contains("text/event-stream"))
+            .unwrap_or(false);
+        let should_aggregate_stream =
+            status.is_success() && upstream_stream_aggregate && upstream_is_sse;
+        let response_is_stream = status.is_success() && (is_stream || upstream_is_sse);
 
         // 若为流式成功响应，在提交 HTTP 200 响应头前预检首块字节：
         // 若上游吐出假 200 错误事件或 0 字节 EOF，仍可零感知切换到下一健康节点（借鉴 Magpie）。
@@ -1603,7 +1621,13 @@ async fn forward_inference_with_overrides(
         let failover_count = attempt_idx as u8;
 
         let mut builder = Response::builder().status(status);
-        if is_translated {
+        if should_aggregate_stream {
+            builder = builder.header("content-type", HeaderValue::from_static("application/json"));
+            builder = builder.header(
+                "x-balancehub-stream-aggregated",
+                HeaderValue::from_static("1"),
+            );
+        } else if is_translated {
             builder = builder.header(
                 "content-type",
                 if response_is_stream {
@@ -1637,6 +1661,93 @@ async fn forward_inference_with_overrides(
         if failover_count > 0 {
             if let Ok(v) = HeaderValue::from_str(&failover_count.to_string()) {
                 builder = builder.header("x-balancehub-failovers", v);
+            }
+        }
+
+        if should_aggregate_stream {
+            if let Some(mut buffered_resp) = buffered_stream_resp {
+                let mut aggregator = OpenAiSseAggregator::new(&candidate.target_model);
+                let mut read_error: Option<String> = None;
+                loop {
+                    match buffered_resp.next_chunk_or_keepalive().await {
+                        StreamReadOutcome::Chunk(chunk) => aggregator.feed(&chunk),
+                        StreamReadOutcome::Keepalive => continue,
+                        StreamReadOutcome::Eof => break,
+                        StreamReadOutcome::Error(err) => {
+                            read_error = Some(format!("聚合流式读取中断: {err}"));
+                            break;
+                        }
+                    }
+                }
+                if let Some(err_msg) = read_error {
+                    state.telemetry.record(GatewayRequestRecord {
+                        id: request_id,
+                        timestamp_ms,
+                        protocol: protocol.as_str().to_string(),
+                        requested_model: plan.requested_model,
+                        resolved_model: candidate.target_model.clone(),
+                        group_id: plan.group_id,
+                        group_name: plan.group_name,
+                        provider_id: Some(provider_id),
+                        provider_name: Some(provider_name),
+                        status_code: StatusCode::BAD_GATEWAY.as_u16(),
+                        ttft_ms: Some(ttft_ms),
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        failover_count,
+                        failover_chain,
+                        stream: false,
+                        translated: false,
+                        sticky_hit,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cached_tokens: None,
+                        estimated_cost_usd: None,
+                        error: Some(err_msg.clone()),
+                    });
+                    return json_error(StatusCode::BAD_GATEWAY, &err_msg);
+                }
+                match aggregator.finish() {
+                    Ok((agg_bytes, usage)) => {
+                        let estimated_cost_usd =
+                            estimate_cost_usd(provider, &candidate.target_model, &usage);
+                        state.cache_ttl.observe(
+                            &provider_id,
+                            session_key.as_deref(),
+                            usage.input_tokens,
+                            usage.cached_tokens,
+                        );
+                        state.telemetry.record(GatewayRequestRecord {
+                            id: request_id,
+                            timestamp_ms,
+                            protocol: protocol.as_str().to_string(),
+                            requested_model: plan.requested_model,
+                            resolved_model: candidate.target_model.clone(),
+                            group_id: plan.group_id,
+                            group_name: plan.group_name,
+                            provider_id: Some(provider_id),
+                            provider_name: Some(provider_name),
+                            status_code: status_u16,
+                            ttft_ms: Some(ttft_ms),
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            failover_count,
+                            failover_chain,
+                            stream: false,
+                            translated: false,
+                            sticky_hit,
+                            input_tokens: usage.input_tokens,
+                            output_tokens: usage.output_tokens,
+                            cached_tokens: usage.cached_tokens,
+                            estimated_cost_usd,
+                            error: None,
+                        });
+                        return builder.body(Body::from(agg_bytes)).unwrap_or_else(|_| {
+                            json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建聚合响应失败")
+                        });
+                    }
+                    Err(err_msg) => {
+                        return json_error(StatusCode::BAD_GATEWAY, &err_msg);
+                    }
+                }
             }
         }
 

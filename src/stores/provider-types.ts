@@ -2161,6 +2161,7 @@ export interface GatewayFailoverPolicy {
   notifyOnFailover?: boolean;
   dailyBudgetUsd?: number | null;
   budgetAction?: GatewayBudgetAction;
+  streamForNonStream?: boolean;
 }
 
 export type GatewayUpstreamProtocol =

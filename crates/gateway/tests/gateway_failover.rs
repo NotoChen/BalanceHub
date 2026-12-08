@@ -2231,5 +2231,39 @@ async fn gateway_gemini_native_auto_fallback_streaming_and_passive_cache_ttl() {
     assert!(rt.ok, "gemini test_route failed: {:?}", rt.error);
     assert_eq!(rt.reply_preview.as_deref(), Some("Hello Gemini JSON"));
 
+    // 5. 开启 stream_for_non_stream 后，非流式 Chat 自动向上游发起 SSE 拉取并聚合回 JSON
+    {
+        let mut guard = manager.core().data.write().unwrap();
+        guard.settings.gateway.failover.stream_for_non_stream = true;
+    }
+    let agg_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-gemini")
+        .json(&json!({
+            "model": "gemini-2.5-pro",
+            "stream": false,
+            "messages": [{"role": "user", "content": "Aggregate me"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(agg_resp.status(), StatusCode::OK);
+    assert_eq!(
+        agg_resp
+            .headers()
+            .get("x-balancehub-stream-aggregated")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let agg_json: Value = agg_resp.json().await.unwrap();
+    assert_eq!(
+        agg_json["choices"][0]["message"]["content"],
+        "Hello Gemini SSE"
+    );
+    assert_eq!(
+        agg_json["usage"]["prompt_tokens_details"]["cached_tokens"],
+        800
+    );
+
     manager.stop().await;
 }

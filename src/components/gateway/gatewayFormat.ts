@@ -41,6 +41,7 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
       notifyOnFailover: true,
       dailyBudgetUsd: null,
       budgetAction: "warnOnly",
+      streamForNonStream: false,
     },
   };
   const copy = JSON.parse(JSON.stringify(base)) as GatewayConfig;
@@ -49,6 +50,9 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
   }
   if (typeof copy.failover.notifyOnFailover !== "boolean") {
     copy.failover.notifyOnFailover = true;
+  }
+  if (typeof copy.failover.streamForNonStream !== "boolean") {
+    copy.failover.streamForNonStream = false;
   }
   if (copy.failover.budgetAction !== "block" && copy.failover.budgetAction !== "warnOnly") {
     copy.failover.budgetAction = "warnOnly";
