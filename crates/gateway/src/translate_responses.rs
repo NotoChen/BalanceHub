@@ -146,6 +146,53 @@ pub fn translate_responses_to_chat_request(
         }
     }
 
+    if let Some(parallel) = obj.get("parallel_tool_calls").and_then(Value::as_bool) {
+        out.insert("parallel_tool_calls".to_string(), Value::Bool(parallel));
+    }
+    if let Some(fmt) = obj
+        .get("text")
+        .and_then(|t| t.get("format"))
+        .and_then(Value::as_object)
+    {
+        match fmt.get("type").and_then(Value::as_str) {
+            Some("json_object") => {
+                out.insert(
+                    "response_format".to_string(),
+                    json!({ "type": "json_object" }),
+                );
+            }
+            Some("json_schema") => {
+                let mut schema_obj = Map::new();
+                schema_obj.insert(
+                    "name".to_string(),
+                    Value::String(
+                        fmt.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("response_schema")
+                            .to_string(),
+                    ),
+                );
+                if let Some(schema) = fmt.get("schema") {
+                    schema_obj.insert("schema".to_string(), schema.clone());
+                }
+                if let Some(strict) = fmt.get("strict") {
+                    schema_obj.insert("strict".to_string(), strict.clone());
+                }
+                if let Some(desc) = fmt.get("description") {
+                    schema_obj.insert("description".to_string(), desc.clone());
+                }
+                out.insert(
+                    "response_format".to_string(),
+                    json!({
+                        "type": "json_schema",
+                        "json_schema": Value::Object(schema_obj),
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+
     serde_json::to_vec(&Value::Object(out)).map_err(|err| format!("序列化 Chat 请求失败: {err}"))
 }
 
@@ -951,6 +998,15 @@ mod tests {
         let raw = json!({
             "model": "gpt-5-codex",
             "reasoning": { "effort": "high" },
+            "parallel_tool_calls": false,
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "plan_output",
+                    "strict": true,
+                    "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+                }
+            },
             "input": [
                 { "role": "user", "content": "read two files" },
                 { "role": "assistant", "content": [{ "type": "output_text", "text": "Reading both." }] },
@@ -967,6 +1023,10 @@ mod tests {
         .unwrap();
         let val: Value = serde_json::from_slice(&converted).unwrap();
         assert_eq!(val["reasoning_effort"], "high");
+        assert_eq!(val["parallel_tool_calls"], false);
+        assert_eq!(val["response_format"]["type"], "json_schema");
+        assert_eq!(val["response_format"]["json_schema"]["name"], "plan_output");
+        assert_eq!(val["response_format"]["json_schema"]["strict"], true);
         let msgs = val["messages"].as_array().unwrap();
         // user + 单条合并后的 assistant(含文本+两条 tool_calls) + 两条 tool = 4 条
         assert_eq!(msgs.len(), 4);

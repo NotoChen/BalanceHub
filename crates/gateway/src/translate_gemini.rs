@@ -241,6 +241,38 @@ pub fn translate_gemini_to_openai_request(
                 );
             }
         }
+        if let Some(seed) = gen_cfg.get("seed").and_then(Value::as_i64) {
+            out.insert("seed".to_string(), json!(seed));
+        }
+        let mime = gen_cfg
+            .get("responseMimeType")
+            .or_else(|| gen_cfg.get("response_mime_type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if mime.eq_ignore_ascii_case("application/json") {
+            if let Some(schema) = gen_cfg
+                .get("responseSchema")
+                .or_else(|| gen_cfg.get("response_schema"))
+                .or_else(|| gen_cfg.get("responseJsonSchema"))
+                .or_else(|| gen_cfg.get("response_json_schema"))
+            {
+                out.insert(
+                    "response_format".to_string(),
+                    json!({
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "gemini_response",
+                            "schema": normalize_gemini_schema(schema),
+                        }
+                    }),
+                );
+            } else {
+                out.insert(
+                    "response_format".to_string(),
+                    json!({ "type": "json_object" }),
+                );
+            }
+        }
     }
 
     if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
@@ -793,7 +825,13 @@ mod tests {
                 }
             },
             "generationConfig": {
-                "thinkingConfig": { "thinkingBudget": 16384 }
+                "thinkingConfig": { "thinkingBudget": 16384 },
+                "seed": 42,
+                "responseMimeType": "application/json",
+                "responseSchema": {
+                    "type": "OBJECT",
+                    "properties": { "summary": { "type": "STRING" } }
+                }
             }
         });
         let translated = translate_gemini_to_openai_request(
@@ -804,6 +842,12 @@ mod tests {
         .unwrap();
         let parsed: Value = serde_json::from_slice(&translated).unwrap();
         assert_eq!(parsed["reasoning_effort"], "high");
+        assert_eq!(parsed["seed"], 42);
+        assert_eq!(parsed["response_format"]["type"], "json_schema");
+        assert_eq!(
+            parsed["response_format"]["json_schema"]["schema"]["properties"]["summary"]["type"],
+            "string"
+        );
         assert_eq!(
             parsed["tool_choice"],
             json!({ "type": "function", "function": { "name": "read_file" } })

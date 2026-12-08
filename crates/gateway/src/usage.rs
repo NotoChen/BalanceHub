@@ -60,10 +60,25 @@ fn extract_gemini_usage(value: &Value) -> ExtractedUsage {
         .get("promptTokenCount")
         .or_else(|| meta.get("prompt_token_count"))
         .and_then(Value::as_u64);
-    let output_tokens = meta
+    let candidates_tokens = meta
         .get("candidatesTokenCount")
         .or_else(|| meta.get("candidates_token_count"))
         .and_then(Value::as_u64);
+    // Gemini 2.5 Pro/Flash 将思考输出单独计入 `thoughtsTokenCount` 并按输出单价计费，
+    // 需与 `candidatesTokenCount` 叠加以免严重低估输出 Token 与预算消费。
+    let thoughts_tokens = meta
+        .get("thoughtsTokenCount")
+        .or_else(|| meta.get("thoughts_token_count"))
+        .and_then(Value::as_u64);
+    let output_tokens = if candidates_tokens.is_some() || thoughts_tokens.is_some() {
+        Some(
+            candidates_tokens
+                .unwrap_or(0)
+                .saturating_add(thoughts_tokens.unwrap_or(0)),
+        )
+    } else {
+        None
+    };
     let cached_tokens = meta
         .get("cachedContentTokenCount")
         .or_else(|| meta.get("cached_content_token_count"))
@@ -91,6 +106,7 @@ fn extract_openai_chat_usage(value: &Value) -> ExtractedUsage {
     let cached_tokens = usage
         .get("prompt_tokens_details")
         .and_then(|d| d.get("cached_tokens"))
+        .or_else(|| usage.get("prompt_cache_hit_tokens"))
         .and_then(Value::as_u64);
     ExtractedUsage {
         input_tokens,
@@ -361,5 +377,30 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(2000));
         assert_eq!(usage.output_tokens, Some(500));
         assert_eq!(usage.cached_tokens, Some(800));
+
+        // DeepSeek 原生顶层 prompt_cache_hit_tokens 口径兼容
+        let deepseek_val = json!({
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 200,
+                "prompt_cache_hit_tokens": 900
+            }
+        });
+        let ds_usage = extract_usage_from_value(GatewayProtocol::OpenAiChat, &deepseek_val);
+        assert_eq!(ds_usage.cached_tokens, Some(900));
+
+        // Gemini 2.5 thoughtsTokenCount 叠加计入总输出 Token
+        let gemini_val = json!({
+            "usageMetadata": {
+                "promptTokenCount": 1000,
+                "candidatesTokenCount": 300,
+                "thoughtsTokenCount": 1200,
+                "cachedContentTokenCount": 400
+            }
+        });
+        let gem_usage = extract_usage_from_value(GatewayProtocol::GeminiGenerate, &gemini_val);
+        assert_eq!(gem_usage.input_tokens, Some(1000));
+        assert_eq!(gem_usage.output_tokens, Some(1500));
+        assert_eq!(gem_usage.cached_tokens, Some(400));
     }
 }
