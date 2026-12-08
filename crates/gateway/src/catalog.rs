@@ -59,11 +59,30 @@ pub async fn cors_middleware(req: Request, next: Next) -> Response {
     resp
 }
 
-pub async fn health() -> impl IntoResponse {
+pub async fn health(State(state): State<GatewayAppState>) -> impl IntoResponse {
+    let counts = state.telemetry.counters();
+    let today_cost_usd = state.telemetry.rolling_24h_cost_usd();
+    let budget_exceeded = {
+        let data = state.core.data.read().unwrap_or_else(|e| e.into_inner());
+        data.settings
+            .gateway
+            .failover
+            .daily_budget_usd
+            .filter(|limit| limit.is_finite() && *limit > 0.0)
+            .is_some_and(|limit| today_cost_usd >= limit)
+    };
     Json(json!({
         "ok": true,
         "service": "balancehub-gateway",
         "version": env!("CARGO_PKG_VERSION"),
+        "totalRequests": counts.total,
+        "successRequests": counts.success,
+        "failedRequests": counts.failed,
+        "inFlightRequests": state.concurrency.total_in_flight(),
+        "activeCooldowns": state.cooldowns.snapshot(&HashMap::new()).len(),
+        "activeStickySessions": state.sticky_sessions.active_count(),
+        "todayCostUsd": (today_cost_usd * 1_000_000.0).round() / 1_000_000.0,
+        "budgetExceeded": budget_exceeded,
     }))
 }
 

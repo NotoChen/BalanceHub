@@ -112,6 +112,8 @@ pub fn translate_anthropic_to_openai_request(
                 _ => {
                     if let Some(blocks) = content.as_array() {
                         let mut text_parts: Vec<String> = Vec::new();
+                        let mut multimodal_parts: Vec<Value> = Vec::new();
+                        let mut has_media = false;
                         let mut tool_results: Vec<Value> = Vec::new();
                         for block in blocks {
                             match block.get("type").and_then(Value::as_str) {
@@ -133,13 +135,59 @@ pub fn translate_anthropic_to_openai_request(
                                 Some("text") => {
                                     if let Some(t) = block.get("text").and_then(Value::as_str) {
                                         text_parts.push(t.to_string());
+                                        multimodal_parts.push(json!({
+                                            "type": "text",
+                                            "text": t
+                                        }));
+                                    }
+                                }
+                                Some("image") => {
+                                    if let Some(source) =
+                                        block.get("source").and_then(Value::as_object)
+                                    {
+                                        let kind = source
+                                            .get("type")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        if kind == "base64" {
+                                            if let Some(data) =
+                                                source.get("data").and_then(Value::as_str)
+                                            {
+                                                let media_type = source
+                                                    .get("media_type")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("image/png");
+                                                has_media = true;
+                                                multimodal_parts.push(json!({
+                                                    "type": "image_url",
+                                                    "image_url": {
+                                                        "url": format!("data:{media_type};base64,{data}")
+                                                    }
+                                                }));
+                                            }
+                                        } else if kind == "url" {
+                                            if let Some(url) =
+                                                source.get("url").and_then(Value::as_str)
+                                            {
+                                                has_media = true;
+                                                multimodal_parts.push(json!({
+                                                    "type": "image_url",
+                                                    "image_url": { "url": url }
+                                                }));
+                                            }
+                                        }
                                     }
                                 }
                                 _ => {}
                             }
                         }
                         out_messages.extend(tool_results);
-                        if !text_parts.is_empty() {
+                        if has_media {
+                            out_messages.push(json!({
+                                "role": role,
+                                "content": multimodal_parts
+                            }));
+                        } else if !text_parts.is_empty() {
                             out_messages.push(json!({
                                 "role": role,
                                 "content": text_parts.join("\n")
@@ -383,6 +431,9 @@ pub fn translate_openai_to_anthropic_response(
         }
     }
 
+    let cached_input = usage.cached_tokens.unwrap_or(0);
+    // Anthropic 协议的 `input_tokens` 为未命中缓存的新增输入；OpenAI `prompt_tokens` 已含缓存，需扣除以免 Claude Code 重复计数。
+    let uncached_input = usage.input_tokens.unwrap_or(0).saturating_sub(cached_input);
     let anthropic = json!({
         "id": id,
         "type": "message",
@@ -392,9 +443,9 @@ pub fn translate_openai_to_anthropic_response(
         "stop_reason": map_stop_reason(finish_reason),
         "stop_sequence": Value::Null,
         "usage": {
-            "input_tokens": usage.input_tokens.unwrap_or(0),
+            "input_tokens": uncached_input,
             "output_tokens": usage.output_tokens.unwrap_or(0),
-            "cache_read_input_tokens": usage.cached_tokens.unwrap_or(0)
+            "cache_read_input_tokens": cached_input
         }
     });
 
@@ -511,6 +562,12 @@ impl OpenAiToAnthropicSseTranslator {
             self.ensure_started("msg_balancehub", out);
         }
         self.close_active_block(out);
+        let cached_input = self.usage.cached_tokens.unwrap_or(0);
+        let uncached_input = self
+            .usage
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_sub(cached_input);
         push_sse(
             out,
             "message_delta",
@@ -521,9 +578,9 @@ impl OpenAiToAnthropicSseTranslator {
                     "stop_sequence": Value::Null
                 },
                 "usage": {
-                    "input_tokens": self.usage.input_tokens.unwrap_or(0),
+                    "input_tokens": uncached_input,
                     "output_tokens": self.usage.output_tokens.unwrap_or(0),
-                    "cache_read_input_tokens": self.usage.cached_tokens.unwrap_or(0)
+                    "cache_read_input_tokens": cached_input
                 }
             }),
         );
@@ -827,18 +884,68 @@ pub fn translate_openai_to_anthropic_request(
                     out_messages.push(json!({ "role": "assistant", "content": blocks }));
                 }
                 _ => {
-                    let text = extract_text_from_openai_content(content);
-                    let block = json!({ "type": "text", "text": text });
+                    let mut user_blocks: Vec<Value> = Vec::new();
+                    if let Some(items) = content.as_array() {
+                        for item in items {
+                            match item.get("type").and_then(Value::as_str) {
+                                Some("text") | Some("input_text") => {
+                                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                                        user_blocks.push(json!({ "type": "text", "text": t }));
+                                    }
+                                }
+                                Some("image_url") => {
+                                    let url = item
+                                        .get("image_url")
+                                        .and_then(|v| {
+                                            v.as_str()
+                                                .or_else(|| v.get("url").and_then(Value::as_str))
+                                        })
+                                        .unwrap_or("")
+                                        .trim();
+                                    if let Some(rest) = url.strip_prefix("data:") {
+                                        if let Some((meta, b64)) = rest.split_once(";base64,") {
+                                            let media_type = if meta.trim().is_empty() {
+                                                "image/png"
+                                            } else {
+                                                meta.trim()
+                                            };
+                                            user_blocks.push(json!({
+                                                "type": "image",
+                                                "source": {
+                                                    "type": "base64",
+                                                    "media_type": media_type,
+                                                    "data": b64
+                                                }
+                                            }));
+                                        }
+                                    } else if !url.is_empty() {
+                                        user_blocks.push(json!({
+                                            "type": "image",
+                                            "source": {
+                                                "type": "url",
+                                                "url": url
+                                            }
+                                        }));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if user_blocks.is_empty() {
+                        let text = extract_text_from_openai_content(content);
+                        user_blocks.push(json!({ "type": "text", "text": text }));
+                    }
                     if let Some(last) = out_messages.last_mut() {
                         if last.get("role").and_then(Value::as_str) == Some("user") {
                             if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut)
                             {
-                                arr.push(block);
+                                arr.extend(user_blocks);
                                 continue;
                             }
                         }
                     }
-                    out_messages.push(json!({ "role": "user", "content": [block] }));
+                    out_messages.push(json!({ "role": "user", "content": user_blocks }));
                 }
             }
         }
@@ -1483,5 +1590,76 @@ mod tests {
         let turn2 = msgs[2].to_string();
         assert!(turn2.contains("Mid-turn reminder"));
         assert!(turn2.contains("Turn 2 question"));
+    }
+
+    #[test]
+    fn translates_multimodal_images_bidirectionally_and_avoids_anthropic_cache_double_count() {
+        // 1. Anthropic base64 + URL image -> OpenAI image_url
+        let anth_img_req = json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 512,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe these"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"}},
+                    {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}
+                ]
+            }]
+        });
+        let oa_bytes = translate_anthropic_to_openai_request(
+            &serde_json::to_vec(&anth_img_req).unwrap(),
+            "gpt-4o",
+        )
+        .unwrap();
+        let oa_val: Value = serde_json::from_slice(&oa_bytes).unwrap();
+        let oa_parts = oa_val["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(oa_parts.len(), 3);
+        assert_eq!(oa_parts[0]["text"], "describe these");
+        assert_eq!(oa_parts[1]["type"], "image_url");
+        assert_eq!(
+            oa_parts[1]["image_url"]["url"],
+            "data:image/jpeg;base64,QUJD"
+        );
+        assert_eq!(oa_parts[2]["image_url"]["url"], "https://example.com/a.png");
+
+        // 2. OpenAI image_url (data URI + URL) -> Anthropic image blocks
+        let anth_roundtrip =
+            translate_openai_to_anthropic_request(&oa_bytes, "claude-sonnet-4-5").unwrap();
+        let anth_rt_val: Value = serde_json::from_slice(&anth_roundtrip).unwrap();
+        let anth_parts = anth_rt_val["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(anth_parts.len(), 3);
+        assert_eq!(anth_parts[1]["type"], "image");
+        assert_eq!(anth_parts[1]["source"]["type"], "base64");
+        assert_eq!(anth_parts[1]["source"]["media_type"], "image/jpeg");
+        assert_eq!(anth_parts[1]["source"]["data"], "QUJD");
+        assert_eq!(anth_parts[2]["source"]["type"], "url");
+        assert_eq!(anth_parts[2]["source"]["url"], "https://example.com/a.png");
+
+        // 3. OpenAI prompt_tokens(2000)含 cached(1500) -> Anthropic wire input_tokens=500 + cache_read=1500
+        let oa_resp = json!({
+            "id": "chatcmpl-cache",
+            "model": "gpt-4o",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": 2000,
+                "completion_tokens": 100,
+                "prompt_tokens_details": {"cached_tokens": 1500}
+            }
+        });
+        let (anth_resp_bytes, usage) = translate_openai_to_anthropic_response(
+            &serde_json::to_vec(&oa_resp).unwrap(),
+            "claude-sonnet-4-5",
+        )
+        .unwrap();
+        let anth_resp: Value = serde_json::from_slice(&anth_resp_bytes).unwrap();
+        assert_eq!(anth_resp["usage"]["input_tokens"], 500);
+        assert_eq!(anth_resp["usage"]["cache_read_input_tokens"], 1500);
+        assert_eq!(usage.input_tokens, Some(2000));
+        assert_eq!(usage.cached_tokens, Some(1500));
     }
 }

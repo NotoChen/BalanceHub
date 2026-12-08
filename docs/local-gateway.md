@@ -23,7 +23,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 
 | 端点 | 兼容客户端 | 说明 |
 | --- | --- | --- |
-| `GET /health` | 探活脚本 | 返回网关运行状态与版本号 |
+| `GET /health` | 探活脚本 / 监控探针 | 返回网关运行状态、版本号及无密钥运行态指标（累计请求、在途并发、冷却节点数、24h 估算消费与预算超限标志） |
 | `GET /v1/models` | 全部 OpenAI / Anthropic 客户端 | 汇总全部已启用中转站可用模型及模型别名 |
 | `GET /v1/models/{id}` | OpenAI SDK / 探活客户端 | 查询单个模型或别名是否存在于网关目录或路由组规则中 |
 | `POST /v1/chat/completions` | OpenCode / OpenAI SDK / 浏览器客户端 | 支持流式 SSE（自动补齐 `stream_options.include_usage` 采集用量）、CORS 预检、工具调用，以及转译为上游 Anthropic Messages |
@@ -45,7 +45,7 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
   - `轮询分摊`：支持单节点权重（`1–100`）实现平滑加权轮询。
   - `余额消耗优先（Drain）`：借鉴 Magpie Pace-Drain（Use Before Expiry），先按「剩余窗口比例 / 距重置小时数」消耗即将过期且余量充沛的订阅/OAuth 窗口避免配额浪费，再清零星有限余额站点，无限额主力大池留作兜底。
 - **单站点多 API Key 精准绑定**：同一中转站拥有多把令牌时，可在路由组成员内独立指定具体 API Key。
-- **双向跨协议流式互转与思考/缓存映射**：每个节点可独立选择 `同协议透传`、`转 OpenAI` 或 `转 Anthropic`，完整转换 `system/developer` 提示词、`tool_use ↔ tool_calls`、`thinking_delta ↔ reasoning_content`、`thinking.budget_tokens ↔ reasoning_effort` 与流式用量；当跨协议转发目标为 OpenAI 推理模型（`o1*` / `o3*` / `o4*` / `gpt-5*`，排除 `gpt-5-chat*`）时自动将 `max_tokens` 转为 `max_completion_tokens` 并剥离不兼容的 `temperature` / `top_p`；OpenAI → Anthropic 仅提升开头的 `system/developer` 提示词，中途注入的上下文提醒原地保留为对话消息以免破坏 Prompt Cache 前缀，并自动为长系统提示词与工具集注入 `cache_control: ephemeral` 缓存断点及 `prompt-caching-2024-07-31` 头；普通 API Key 向上游 Anthropic 转发时自动剔除 OAuth 专属 `oauth-*` beta 标记；Anthropic 故障转移时自动清洗空 `thinking` 块并剥离跨节点外部签名，避免备份节点返回 400。
+- **双向跨协议流式互转与思考/缓存映射**：每个节点可独立选择 `同协议透传`、`转 OpenAI` 或 `转 Anthropic`，完整转换 `system/developer` 提示词、多模态图片块（`image ↔ image_url`，兼容 Base64 Data URI 与远程 URL）、`tool_use ↔ tool_calls`、`thinking_delta ↔ reasoning_content`、`thinking.budget_tokens ↔ reasoning_effort` 与流式用量（OpenAI → Anthropic 响应自动扣除已缓存部分以免 Claude Code 重复计数）；当跨协议转发目标为 OpenAI 推理模型（`o1*` / `o3*` / `o4*` / `gpt-5*`，排除 `gpt-5-chat*`）时自动将 `max_tokens` 转为 `max_completion_tokens` 并剥离不兼容的 `temperature` / `top_p`；OpenAI → Anthropic 仅提升开头的 `system/developer` 提示词，中途注入的上下文提醒原地保留为对话消息以免破坏 Prompt Cache 前缀，并自动为长系统提示词与工具集注入 `cache_control: ephemeral` 缓存断点及 `prompt-caching-2024-07-31` 头；普通 API Key 向上游 Anthropic 转发时自动剔除 OAuth 专属 `oauth-*` beta 标记；Anthropic 故障转移时自动清洗空 `thinking` 块并剥离跨节点外部签名，避免备份节点返回 400。
 - **Prompt-Cache 粘性会话与泳道溢出保热**：自动识别请求头（`x-session-id`、`session-id` 等）、`prompt_cache_key`、`metadata.user_id` 或剥离环境样板（`<system-reminder>` / `<environment_context>`）后的实质首轮指纹，按分组隔离粘性键以防多会话碰撞；节点故障或限流时自动解除粘性并无缝切换，但当原健康节点仅因并发/RPM 满载临时溢出到备站时保留原热粘性绑定，避免后续请求丢失已预热的 Prompt Cache。
 - **语义级故障转移、能力上限无伤切换、模型级冷却与流式聚合保活**：支持单节点最大并发（`maxConcurrency`）与 60 秒滑动窗口 RPM 上限（`maxRpm`）；除标准 `429` / `5xx` / `529` / 超时外，还能识别中转站非标准 `400/404` 语义错误（如 `"You're out of extra usage"`、`"余额不足"` 触发长冷却切换，`"无可用渠道"` / `model_not_found` 仅对该 `(节点, 模型)` 短冷却而不误伤同站其他模型，`context_length_exceeded` / `prompt is too long` / `too many tools` 触发单请求无伤切换至更大上下文/更高上限候选站而不冷却原节点）；跨冷却窗口保留 `1x → 2x → 4x` 指数退避，并自动解析 `Retry-After`（数值秒与 RFC 2822）、`anthropic-ratelimit-*-reset`、`x-ratelimit-reset-*`、Gemini `retryDelay` 及错误正文等待提示以精确冷却；流式 SSE 在提交响应头前预检首包以拦截假 `200` 错误流或空流 EOF，并在上游静默超过 15 秒时输出 `: keepalive` 心跳保活；可选开启「非流式转上游流式聚合」（`streamForNonStream`），同时覆盖 OpenAI Chat 与 Anthropic Messages，防止长推理请求触发上游 CDN/代理 524 或读超时（响应附带 `x-balancehub-stream-aggregated: 1`）。
 - **可选本地 Prompt 隐私脱敏代理**：默认关闭，按需在「路由与容灾」页开启（`promptMasking`）。请求离开本机前在本地将 Prompt 文本中的高置信度 API Key（`sk-*`、`sk-ant-*`、`AIza*`、`ghp_*`、`AKIA*` 等）、PEM 私钥块与邮箱地址替换为可逆占位符 `[BH_MASK_N]`，收到上游非流式 JSON 或跨 chunk 边界的流式 SSE 响应后在本地自动无损还原（响应头附带 `x-balancehub-masked` 脱敏条目数）。

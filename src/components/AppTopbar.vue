@@ -52,6 +52,8 @@ const props = withDefaults(defineProps<{
   gatewayCooldownCount?: number;
   gatewayBudgetExceeded?: boolean;
   gatewayInFlight?: number;
+  gatewayTodayCostUsd?: number;
+  gatewayTotalRequests?: number;
   backgroundTasks: BackgroundTask[];
   recentBackgroundTasks: BackgroundTask[];
   backgroundTaskCount: number;
@@ -66,6 +68,8 @@ const props = withDefaults(defineProps<{
   gatewayCooldownCount: 0,
   gatewayBudgetExceeded: false,
   gatewayInFlight: 0,
+  gatewayTodayCostUsd: 0,
+  gatewayTotalRequests: 0,
   backgroundTaskAttentionCount: 0,
   backgroundTaskAmbientCount: 0,
 });
@@ -115,16 +119,21 @@ const gatewayPillTooltip = computed(() => {
     return `打开本地智能路由网关 (${gatewayShortcutLabel})`;
   }
   const port = props.gatewayPort ?? 18765;
+  const parts: string[] = [`本地网关运行中 (:${port})`];
+  if ((props.gatewayTotalRequests ?? 0) > 0 || (props.gatewayTodayCostUsd ?? 0) > 0) {
+    const cost = props.gatewayTodayCostUsd ?? 0;
+    parts.push(`24h $${cost.toFixed(cost >= 1 ? 2 : 4)} · 累计 ${props.gatewayTotalRequests ?? 0} 次`);
+  }
   if (props.gatewayBudgetExceeded) {
-    return `本地网关运行中 (:${port}) · 已触发 24h 预算上限 (${gatewayShortcutLabel})`;
+    parts.push("已触发 24h 预算上限");
   }
   if ((props.gatewayCooldownCount ?? 0) > 0) {
-    return `本地网关运行中 (:${port}) · ${props.gatewayCooldownCount} 个节点冷却中 (${gatewayShortcutLabel})`;
+    parts.push(`${props.gatewayCooldownCount} 个节点冷却中`);
   }
   if ((props.gatewayInFlight ?? 0) > 0) {
-    return `本地网关运行中 (:${port}) · 当前 ${props.gatewayInFlight} 个在途请求 (${gatewayShortcutLabel})`;
+    parts.push(`${props.gatewayInFlight} 个在途请求`);
   }
-  return `本地智能路由网关运行中 (:${port}) (${gatewayShortcutLabel})`;
+  return `${parts.join(" · ")} (${gatewayShortcutLabel})`;
 });
 
 const gatewayPillLabel = computed(() => {
