@@ -3139,3 +3139,213 @@ async fn gateway_non_stream_fake_200_empty_html_and_json_error_failover() {
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_codex_and_gemini_to_anthropic_and_gemini_count_tokens() {
+    use axum::response::IntoResponse;
+    use std::sync::Mutex;
+
+    let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_for_route = Arc::clone(&seen_bodies);
+
+    let anthropic_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/messages",
+        post(move |Json(req): Json<Value>| {
+            let seen = Arc::clone(&seen_for_route);
+            async move {
+                seen.lock().unwrap().push(req.clone());
+                let is_stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
+                if is_stream {
+                    let sse = concat!(
+                        "event: message_start\n",
+                        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ant_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":20,\"cache_read_input_tokens\":80,\"output_tokens\":0}}}\n\n",
+                        "event: content_block_start\n",
+                        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                        "event: content_block_delta\n",
+                        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello from Claude\"}}\n\n",
+                        "event: content_block_stop\n",
+                        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                        "event: message_delta\n",
+                        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n",
+                        "event: message_stop\n",
+                        "data: {\"type\":\"message_stop\"}\n\n"
+                    );
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .unwrap()
+                } else {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "msg_ant_sync",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": "claude-sonnet-4-5",
+                            "content": [{ "type": "text", "text": "Codex on Claude OK" }],
+                            "stop_reason": "end_turn",
+                            "usage": {
+                                "input_tokens": 30,
+                                "cache_read_input_tokens": 70,
+                                "output_tokens": 15
+                            }
+                        })),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    ))
+    .await;
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut data = AppData {
+        providers: vec![make_provider(
+            "p-claude",
+            "Claude 上游站",
+            &anthropic_upstream,
+            "sk-ant-test",
+            20.0,
+        )],
+        ..AppData::default()
+    };
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-mesh".to_string(),
+        default_group_id: Some("grp-mesh".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-mesh".to_string(),
+            name: "全协议转Claude池".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["*".to_string()],
+            members: vec![GatewayMember {
+                provider_id: "p-claude".to_string(),
+                model_override: Some("claude-sonnet-4-5".to_string()),
+                upstream_protocol: GatewayUpstreamProtocol::AnthropicMessages,
+                ..GatewayMember::default()
+            }],
+            ..GatewayRoutingGroup::default()
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            max_attempts: 2,
+            notify_on_failover: false,
+            sticky_session_ttl_secs: 60,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Codex /v1/responses 非流式（含 reasoning.effort）转 Anthropic /v1/messages
+    let sync_resp = client
+        .post(format!("{}/v1/responses", status.base_url))
+        .header("authorization", "Bearer bh-gw-mesh")
+        .json(&json!({
+            "model": "gpt-5-codex",
+            "instructions": "Be terse",
+            "reasoning": { "effort": "medium" },
+            "input": "Say hi"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sync_resp.status(), StatusCode::OK);
+    assert_eq!(
+        sync_resp
+            .headers()
+            .get("x-balancehub-translated")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let sync_body: Value = sync_resp.json().await.unwrap();
+    assert_eq!(sync_body["object"], "response");
+    assert_eq!(sync_body["output_text"], "Codex on Claude OK");
+
+    // 验证上游收到的 Anthropic 请求已将 reasoning.effort 映射为 extended thinking
+    {
+        let recorded = seen_bodies.lock().unwrap();
+        assert_eq!(recorded[0]["thinking"]["type"], "enabled");
+        assert_eq!(recorded[0]["thinking"]["budget_tokens"], 10240);
+    }
+
+    // 2. Codex /v1/responses 流式 SSE 转 Anthropic /v1/messages
+    let stream_resp = client
+        .post(format!("{}/v1/responses", status.base_url))
+        .header("authorization", "Bearer bh-gw-mesh")
+        .json(&json!({
+            "model": "gpt-5-codex",
+            "stream": true,
+            "input": "Stream hi"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream_resp.status(), StatusCode::OK);
+    let stream_text = stream_resp.text().await.unwrap();
+    assert!(stream_text.contains("event: response.output_text.delta"));
+    assert!(stream_text.contains("Hello from Claude"));
+    assert!(stream_text.contains("event: response.completed"));
+
+    // 3. Gemini /v1beta/models/...:streamGenerateContent 转 Anthropic /v1/messages
+    let gemini_resp = client
+        .post(format!(
+            "{}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+            status.base_url
+        ))
+        .header("x-goog-api-key", "bh-gw-mesh")
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "Hi from Gemini CLI" }] }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gemini_resp.status(), StatusCode::OK);
+    let gemini_text = gemini_resp.text().await.unwrap();
+    assert!(gemini_text.contains("Hello from Claude"));
+    assert!(gemini_text.contains("\"finishReason\":\"STOP\""));
+
+    // 4. Gemini :countTokens 跨协议自动本地回退估算
+    let count_resp = client
+        .post(format!(
+            "{}/v1beta/models/gemini-2.5-pro:countTokens",
+            status.base_url
+        ))
+        .header("x-goog-api-key", "bh-gw-mesh")
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "Count these tokens accurately please." }] }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(count_resp.status(), StatusCode::OK);
+    assert_eq!(
+        count_resp
+            .headers()
+            .get("x-balancehub-count-tokens-source")
+            .and_then(|v| v.to_str().ok()),
+        Some("local-estimate")
+    );
+    let count_body: Value = count_resp.json().await.unwrap();
+    assert!(count_body["totalTokens"].as_u64().unwrap_or(0) >= 8);
+
+    // 验证全链路遥测记录保留了 Anthropic 缓存读 Token（80 / 70）
+    let logs = manager.recent_logs(10);
+    assert!(logs.iter().any(|r| r.cached_tokens == Some(70)));
+    assert!(logs.iter().any(|r| r.cached_tokens == Some(80)));
+
+    manager.stop().await;
+}

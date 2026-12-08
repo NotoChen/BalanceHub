@@ -136,6 +136,42 @@ impl SseTranslator for OpenAiToGeminiSseTranslator {
     }
 }
 
+/// 级联两段跨协议 SSE 翻译器（如 Anthropic -> OpenAI Chat -> Responses / Gemini），
+/// 解锁 Codex CLI / Gemini CLI 直连 Anthropic 上游并保留第一段精确缓存读写用量。
+pub struct ChainedSseTranslator<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> ChainedSseTranslator<A, B> {
+    pub fn new(first: A, second: B) -> Self {
+        Self { first, second }
+    }
+}
+
+impl<A: SseTranslator, B: SseTranslator> SseTranslator for ChainedSseTranslator<A, B> {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let mid = self.first.feed(chunk);
+        if mid.is_empty() {
+            return Vec::new();
+        }
+        self.second.feed(&mid)
+    }
+
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        let (mid_tail, mut first_usage) = self.first.finish();
+        let mut out = if mid_tail.is_empty() {
+            Vec::new()
+        } else {
+            self.second.feed(&mid_tail)
+        };
+        let (tail, second_usage) = self.second.finish();
+        out.extend_from_slice(&tail);
+        first_usage.merge_from(&second_usage);
+        (out, first_usage)
+    }
+}
+
 /// 统一驱动四条跨协议 SSE 流式翻译管线（含 15s 保活心跳、流式隐私还原、RAII 并发释放、费用统计与被动缓存 TTL 观测）。
 pub fn build_translated_sse_body<T: SseTranslator + 'static>(
     buffered_resp: BufferedUpstreamResponse,

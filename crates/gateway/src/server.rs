@@ -28,14 +28,14 @@ use crate::{
     intent::should_offload_to_lightweight,
     masking::{mask_request_body, PromptMaskSession},
     router::{resolve_model_alias, select_candidates},
-    session::{estimate_anthropic_input_tokens, extract_session_key},
+    session::{estimate_anthropic_input_tokens, estimate_gemini_input_tokens, extract_session_key},
     stream_aggregate::{
         upgrade_anthropic_request_to_stream, upgrade_chat_request_to_stream,
         AnthropicSseAggregator, OpenAiSseAggregator, StreamAggregator,
     },
     streaming::{
         build_passthrough_sse_body, build_translated_sse_body, BufferedUpstreamResponse,
-        SseStreamContext, StreamReadOutcome,
+        ChainedSseTranslator, SseStreamContext, StreamReadOutcome,
     },
     telemetry::{
         CacheTtlTracker, ConcurrencyTracker, CooldownStore, RpmTracker, StickySessionStore,
@@ -58,8 +58,8 @@ use crate::{
         build_upstream_client, build_upstream_headers, classify_upstream_failure,
         detect_fake_200_non_stream_body, detect_fake_200_stream_error,
         ensure_prompt_caching_beta_header, parse_retry_after_from_body, parse_retry_after_secs,
-        prepare_passthrough_body, resolve_gemini_upstream_url, resolve_upstream_api_key,
-        resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
+        prepare_passthrough_body, resolve_gemini_count_tokens_url, resolve_gemini_upstream_url,
+        resolve_upstream_api_key, resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
     },
     usage::{estimate_cache_saved_usd, estimate_cost_usd, extract_usage_from_value},
 };
@@ -70,7 +70,9 @@ enum TranslationDirection {
     AnthropicToOpenAi,
     OpenAiToAnthropic,
     ResponsesToOpenAiChat,
+    ResponsesToAnthropic,
     GeminiToOpenAiChat,
+    GeminiToAnthropic,
 }
 
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -268,15 +270,32 @@ async fn handle_group_anthropic_count_tokens(
     forward_anthropic_count_tokens(state, incoming_headers, body, Some(group_id)).await
 }
 
-fn parse_gemini_model_action(model_action: &str) -> Option<(String, bool)> {
+enum GeminiEndpointAction {
+    Generate { model: String, is_stream: bool },
+    CountTokens { model: String },
+}
+
+fn parse_gemini_model_action(model_action: &str) -> Option<GeminiEndpointAction> {
     let trimmed = model_action.trim().trim_start_matches("models/");
     if let Some(model) = trimmed.strip_suffix(":streamGenerateContent") {
         let m = model.trim();
-        return (!m.is_empty()).then(|| (m.to_string(), true));
+        return (!m.is_empty()).then(|| GeminiEndpointAction::Generate {
+            model: m.to_string(),
+            is_stream: true,
+        });
     }
     if let Some(model) = trimmed.strip_suffix(":generateContent") {
         let m = model.trim();
-        return (!m.is_empty()).then(|| (m.to_string(), false));
+        return (!m.is_empty()).then(|| GeminiEndpointAction::Generate {
+            model: m.to_string(),
+            is_stream: false,
+        });
+    }
+    if let Some(model) = trimmed.strip_suffix(":countTokens") {
+        let m = model.trim();
+        return (!m.is_empty()).then(|| GeminiEndpointAction::CountTokens {
+            model: m.to_string(),
+        });
     }
     None
 }
@@ -288,26 +307,39 @@ async fn handle_gemini_generate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some((model, is_stream)) = parse_gemini_model_action(&model_action) else {
-        return json_error(
+    match parse_gemini_model_action(&model_action) {
+        Some(GeminiEndpointAction::Generate { model, is_stream }) => {
+            let stream_flag = is_stream || query.get("alt").map(String::as_str) == Some("sse");
+            forward_inference_with_overrides(
+                state,
+                headers,
+                body,
+                GatewayProtocol::GeminiGenerate,
+                None,
+                InferenceOverrides {
+                    model: Some(model),
+                    stream: Some(stream_flag),
+                    query_api_key: query.get("key").cloned(),
+                },
+            )
+            .await
+        }
+        Some(GeminiEndpointAction::CountTokens { model }) => {
+            forward_gemini_count_tokens(
+                state,
+                headers,
+                body,
+                model,
+                None,
+                query.get("key").cloned(),
+            )
+            .await
+        }
+        None => json_error(
             StatusCode::NOT_FOUND,
-            "不支持的 Gemini 端点动作（仅支持 :generateContent 与 :streamGenerateContent）",
-        );
-    };
-    let stream_flag = is_stream || query.get("alt").map(String::as_str) == Some("sse");
-    forward_inference_with_overrides(
-        state,
-        headers,
-        body,
-        GatewayProtocol::GeminiGenerate,
-        None,
-        InferenceOverrides {
-            model: Some(model),
-            stream: Some(stream_flag),
-            query_api_key: query.get("key").cloned(),
-        },
-    )
-    .await
+            "不支持的 Gemini 端点动作（支持 :generateContent、:streamGenerateContent 与 :countTokens）",
+        ),
+    }
 }
 
 async fn handle_group_gemini_generate(
@@ -317,26 +349,133 @@ async fn handle_group_gemini_generate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some((model, is_stream)) = parse_gemini_model_action(&model_action) else {
-        return json_error(
+    match parse_gemini_model_action(&model_action) {
+        Some(GeminiEndpointAction::Generate { model, is_stream }) => {
+            let stream_flag = is_stream || query.get("alt").map(String::as_str) == Some("sse");
+            forward_inference_with_overrides(
+                state,
+                headers,
+                body,
+                GatewayProtocol::GeminiGenerate,
+                Some(group_id),
+                InferenceOverrides {
+                    model: Some(model),
+                    stream: Some(stream_flag),
+                    query_api_key: query.get("key").cloned(),
+                },
+            )
+            .await
+        }
+        Some(GeminiEndpointAction::CountTokens { model }) => {
+            forward_gemini_count_tokens(
+                state,
+                headers,
+                body,
+                model,
+                Some(group_id),
+                query.get("key").cloned(),
+            )
+            .await
+        }
+        None => json_error(
             StatusCode::NOT_FOUND,
-            "不支持的 Gemini 端点动作（仅支持 :generateContent 与 :streamGenerateContent）",
-        );
-    };
-    let stream_flag = is_stream || query.get("alt").map(String::as_str) == Some("sse");
-    forward_inference_with_overrides(
-        state,
-        headers,
-        body,
-        GatewayProtocol::GeminiGenerate,
-        Some(group_id),
-        InferenceOverrides {
-            model: Some(model),
-            stream: Some(stream_flag),
-            query_api_key: query.get("key").cloned(),
-        },
-    )
-    .await
+            "不支持的 Gemini 端点动作（支持 :generateContent、:streamGenerateContent 与 :countTokens）",
+        ),
+    }
+}
+
+/// 兼容 Gemini CLI / Google GenAI SDK 的 `/v1beta/models/{model}:countTokens`：
+/// 优先透传原生 Gemini 节点，跨协议或上游不支持时自动回退至本地确定性估算。
+async fn forward_gemini_count_tokens(
+    state: GatewayAppState,
+    incoming_headers: HeaderMap,
+    body: Bytes,
+    requested_model: String,
+    forced_group_id: Option<String>,
+    query_api_key: Option<String>,
+) -> Response {
+    let data = state
+        .core
+        .data
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !is_local_auth_valid_with_query(
+        &incoming_headers,
+        query_api_key.as_deref(),
+        &data.settings.gateway.api_key,
+    ) {
+        return unauthorized_response();
+    }
+
+    let plan = select_candidates(
+        &data,
+        &requested_model,
+        &state.cooldowns,
+        Some(&state.concurrency),
+        Some(&state.rpm),
+        &state.rr_counter,
+        None,
+        forced_group_id.as_deref(),
+    );
+
+    for candidate in plan.candidates.iter().take(2) {
+        if candidate.upstream_protocol != GatewayUpstreamProtocol::Passthrough {
+            continue;
+        }
+        let provider = &candidate.provider;
+        let Some(api_key) =
+            resolve_upstream_api_key(provider, candidate.api_key_local_id.as_deref())
+        else {
+            continue;
+        };
+        let Ok(client) = build_upstream_client(&data.settings, provider) else {
+            continue;
+        };
+        let url =
+            resolve_gemini_count_tokens_url(&provider.identity.base_url, &candidate.target_model);
+        let upstream_headers =
+            build_upstream_headers(&incoming_headers, GatewayProtocol::GeminiGenerate, &api_key);
+        if let Ok(resp) = client
+            .post(&url)
+            .headers(upstream_headers)
+            .body(body.clone())
+            .send()
+            .await
+        {
+            let status_u16 = resp.status().as_u16();
+            if (200..300).contains(&status_u16) {
+                if let Ok(raw) = resp.bytes().await {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", HeaderValue::from_static("application/json"))
+                        .header(
+                            "x-balancehub-count-tokens-source",
+                            HeaderValue::from_static("upstream"),
+                        )
+                        .body(Body::from(raw))
+                        .unwrap_or_else(|_| {
+                            json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败")
+                        });
+                }
+            }
+        }
+    }
+
+    let estimated = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .as_ref()
+        .map(estimate_gemini_input_tokens)
+        .unwrap_or(1);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", HeaderValue::from_static("application/json"))
+        .header(
+            "x-balancehub-count-tokens-source",
+            HeaderValue::from_static("local-estimate"),
+        )
+        .body(Body::from(json!({ "totalTokens": estimated }).to_string()))
+        .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "构建响应失败"))
 }
 
 async fn forward_anthropic_count_tokens(
@@ -930,8 +1069,14 @@ async fn forward_inference_with_overrides(
             (GatewayProtocol::OpenAiResponses, GatewayUpstreamProtocol::OpenAiChat) => {
                 TranslationDirection::ResponsesToOpenAiChat
             }
+            (GatewayProtocol::OpenAiResponses, GatewayUpstreamProtocol::AnthropicMessages) => {
+                TranslationDirection::ResponsesToAnthropic
+            }
             (GatewayProtocol::GeminiGenerate, GatewayUpstreamProtocol::OpenAiChat) => {
                 TranslationDirection::GeminiToOpenAiChat
+            }
+            (GatewayProtocol::GeminiGenerate, GatewayUpstreamProtocol::AnthropicMessages) => {
+                TranslationDirection::GeminiToAnthropic
             }
             _ => TranslationDirection::None,
         };
@@ -940,7 +1085,9 @@ async fn forward_inference_with_overrides(
             TranslationDirection::AnthropicToOpenAi
             | TranslationDirection::ResponsesToOpenAiChat
             | TranslationDirection::GeminiToOpenAiChat => GatewayProtocol::OpenAiChat,
-            TranslationDirection::OpenAiToAnthropic => GatewayProtocol::AnthropicMessages,
+            TranslationDirection::OpenAiToAnthropic
+            | TranslationDirection::ResponsesToAnthropic
+            | TranslationDirection::GeminiToAnthropic => GatewayProtocol::AnthropicMessages,
             TranslationDirection::None => protocol,
         };
 
@@ -997,10 +1144,55 @@ async fn forward_inference_with_overrides(
                     }
                 }
             }
+            TranslationDirection::ResponsesToAnthropic => {
+                match translate_responses_to_chat_request(&body, &candidate.target_model).and_then(
+                    |chat_body| {
+                        translate_openai_to_anthropic_request(&chat_body, &candidate.target_model)
+                    },
+                ) {
+                    Ok(translated_body) => {
+                        if translated_body
+                            .windows(b"\"cache_control\"".len())
+                            .any(|w| w == b"\"cache_control\"")
+                        {
+                            ensure_prompt_caching_beta_header(&mut upstream_headers);
+                        }
+                        translated_body
+                    }
+                    Err(err) => {
+                        failover_chain.push(format!("{provider_name}(协议转换失败)"));
+                        last_status = StatusCode::BAD_REQUEST;
+                        last_error_message = err;
+                        continue;
+                    }
+                }
+            }
             TranslationDirection::GeminiToOpenAiChat => {
                 match translate_gemini_to_openai_request(&body, &candidate.target_model, is_stream)
                 {
                     Ok(translated_body) => translated_body,
+                    Err(err) => {
+                        failover_chain.push(format!("{provider_name}(协议转换失败)"));
+                        last_status = StatusCode::BAD_REQUEST;
+                        last_error_message = err;
+                        continue;
+                    }
+                }
+            }
+            TranslationDirection::GeminiToAnthropic => {
+                match translate_gemini_to_openai_request(&body, &candidate.target_model, is_stream)
+                    .and_then(|chat_body| {
+                        translate_openai_to_anthropic_request(&chat_body, &candidate.target_model)
+                    }) {
+                    Ok(translated_body) => {
+                        if translated_body
+                            .windows(b"\"cache_control\"".len())
+                            .any(|w| w == b"\"cache_control\"")
+                        {
+                            ensure_prompt_caching_beta_header(&mut upstream_headers);
+                        }
+                        translated_body
+                    }
                     Err(err) => {
                         failover_chain.push(format!("{provider_name}(协议转换失败)"));
                         last_status = StatusCode::BAD_REQUEST;
@@ -1573,9 +1765,25 @@ async fn forward_inference_with_overrides(
                     ChatToResponsesSseTranslator::new(display_model),
                     stream_ctx,
                 ),
+                TranslationDirection::ResponsesToAnthropic => build_translated_sse_body(
+                    buffered_resp,
+                    ChainedSseTranslator::new(
+                        AnthropicToOpenAiSseTranslator::new(display_model.clone()),
+                        ChatToResponsesSseTranslator::new(display_model),
+                    ),
+                    stream_ctx,
+                ),
                 TranslationDirection::GeminiToOpenAiChat => build_translated_sse_body(
                     buffered_resp,
                     OpenAiToGeminiSseTranslator::new(),
+                    stream_ctx,
+                ),
+                TranslationDirection::GeminiToAnthropic => build_translated_sse_body(
+                    buffered_resp,
+                    ChainedSseTranslator::new(
+                        AnthropicToOpenAiSseTranslator::new(display_model),
+                        OpenAiToGeminiSseTranslator::new(),
+                    ),
                     stream_ctx,
                 ),
                 TranslationDirection::None => {
@@ -1626,21 +1834,36 @@ async fn forward_inference_with_overrides(
         };
 
         let (final_bytes, usage) = if is_translated && status.is_success() {
-            let translated = match translation {
-                TranslationDirection::AnthropicToOpenAi => {
-                    translate_openai_to_anthropic_response(&raw_bytes, &requested_model)
-                }
-                TranslationDirection::OpenAiToAnthropic => {
-                    translate_anthropic_to_openai_response(&raw_bytes, &requested_model)
-                }
-                TranslationDirection::ResponsesToOpenAiChat => {
-                    translate_chat_to_responses_response(&raw_bytes, &requested_model)
-                }
-                TranslationDirection::GeminiToOpenAiChat => {
-                    translate_openai_to_gemini_response(&raw_bytes)
-                }
-                TranslationDirection::None => unreachable!(),
-            };
+            let translated =
+                match translation {
+                    TranslationDirection::AnthropicToOpenAi => {
+                        translate_openai_to_anthropic_response(&raw_bytes, &requested_model)
+                    }
+                    TranslationDirection::OpenAiToAnthropic => {
+                        translate_anthropic_to_openai_response(&raw_bytes, &requested_model)
+                    }
+                    TranslationDirection::ResponsesToOpenAiChat => {
+                        translate_chat_to_responses_response(&raw_bytes, &requested_model)
+                    }
+                    TranslationDirection::ResponsesToAnthropic => {
+                        translate_anthropic_to_openai_response(&raw_bytes, &requested_model)
+                            .and_then(|(chat_bytes, anthropic_usage)| {
+                                translate_chat_to_responses_response(&chat_bytes, &requested_model)
+                                    .map(|(encoded, _)| (encoded, anthropic_usage))
+                            })
+                    }
+                    TranslationDirection::GeminiToOpenAiChat => {
+                        translate_openai_to_gemini_response(&raw_bytes)
+                    }
+                    TranslationDirection::GeminiToAnthropic => {
+                        translate_anthropic_to_openai_response(&raw_bytes, &requested_model)
+                            .and_then(|(chat_bytes, anthropic_usage)| {
+                                translate_openai_to_gemini_response(&chat_bytes)
+                                    .map(|(encoded, _)| (encoded, anthropic_usage))
+                            })
+                    }
+                    TranslationDirection::None => unreachable!(),
+                };
             match translated {
                 Ok((encoded, extracted)) => (Bytes::from(encoded), extracted),
                 Err(err) => {

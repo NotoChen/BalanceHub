@@ -5,41 +5,70 @@ use serde_json::Value;
 
 use crate::upstream::GatewayProtocol;
 
+fn accumulate_json_text(value: &Value, chars: &mut usize) {
+    match value {
+        Value::String(s) => *chars += s.chars().count(),
+        Value::Array(items) => {
+            for item in items {
+                accumulate_json_text(item, chars);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "text"
+                        | "content"
+                        | "parts"
+                        | "thinking"
+                        | "name"
+                        | "description"
+                        | "input"
+                        | "args"
+                        | "response"
+                ) {
+                    accumulate_json_text(v, chars);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 本地确定性估算 Anthropic 输入 Token 数（作为 `/v1/messages/count_tokens` 跨协议或上游不支持时的回退）。
 pub fn estimate_anthropic_input_tokens(body: &Value) -> u64 {
-    fn accumulate_text(value: &Value, chars: &mut usize) {
-        match value {
-            Value::String(s) => *chars += s.chars().count(),
-            Value::Array(items) => {
-                for item in items {
-                    accumulate_text(item, chars);
-                }
-            }
-            Value::Object(map) => {
-                for (k, v) in map {
-                    if matches!(
-                        k.as_str(),
-                        "text" | "content" | "thinking" | "name" | "description" | "input"
-                    ) {
-                        accumulate_text(v, chars);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     let mut total_chars = 0usize;
     if let Some(sys) = body.get("system") {
-        accumulate_text(sys, &mut total_chars);
+        accumulate_json_text(sys, &mut total_chars);
     }
     if let Some(messages) = body.get("messages") {
-        accumulate_text(messages, &mut total_chars);
+        accumulate_json_text(messages, &mut total_chars);
     }
     if let Some(tools) = body.get("tools") {
-        accumulate_text(tools, &mut total_chars);
+        accumulate_json_text(tools, &mut total_chars);
     }
     // 中英混合文本按 ~3.2 字符/token 估算，保守向上取整，至少返回 1。
+    ((total_chars as f64 / 3.2).ceil() as u64).max(1)
+}
+
+/// 本地确定性估算 Gemini 输入 Token 数（作为 `/v1beta/models/{model}:countTokens` 跨协议或上游不支持时的回退）。
+pub fn estimate_gemini_input_tokens(body: &Value) -> u64 {
+    let mut total_chars = 0usize;
+    if let Some(sys) = body
+        .get("systemInstruction")
+        .or_else(|| body.get("system_instruction"))
+    {
+        accumulate_json_text(sys, &mut total_chars);
+    }
+    if let Some(contents) = body.get("contents") {
+        accumulate_json_text(contents, &mut total_chars);
+    }
+    if let Some(gen_req) = body.get("generateContentRequest") {
+        accumulate_json_text(gen_req, &mut total_chars);
+    }
+    if let Some(tools) = body.get("tools") {
+        accumulate_json_text(tools, &mut total_chars);
+    }
     ((total_chars as f64 / 3.2).ceil() as u64).max(1)
 }
 
@@ -168,6 +197,12 @@ pub fn extract_session_key(
         seed.push_str(&extract_first_text(sys, 256));
     } else if let Some(instructions) = body.get("instructions") {
         seed.push_str(&extract_first_text(instructions, 256));
+    } else if let Some(sys) = body
+        .get("systemInstruction")
+        .or_else(|| body.get("system_instruction"))
+    {
+        let parts = sys.get("parts").unwrap_or(sys);
+        seed.push_str(&extract_first_text(parts, 256));
     }
     seed.push('|');
     if let Some(messages) = body.get("messages").and_then(Value::as_array) {
@@ -196,6 +231,24 @@ pub fn extract_session_key(
             end -= 1;
         }
         seed.push_str(&cleaned[..end]);
+    } else if let Some(contents) = body.get("contents").and_then(Value::as_array) {
+        for item in contents
+            .iter()
+            .filter(|c| c.get("role").and_then(Value::as_str).unwrap_or("user") == "user")
+        {
+            if let Some(parts) = item.get("parts") {
+                let raw = extract_first_text(parts, 512);
+                let cleaned = strip_agent_boilerplate(&raw);
+                if !cleaned.is_empty() {
+                    let mut end = cleaned.len().min(256);
+                    while end > 0 && !cleaned.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    seed.push_str(&cleaned[..end]);
+                    break;
+                }
+            }
+        }
     }
 
     if seed.len() <= scope.len() + protocol.as_str().len() + resolved_model.len() + 4 {
@@ -242,5 +295,23 @@ mod tests {
         );
         assert!(key_a.is_some() && key_b.is_some());
         assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn gemini_session_fingerprint_and_token_estimation_work_consistently() {
+        let headers = HeaderMap::new();
+        let body = json!({
+            "systemInstruction": { "parts": [{ "text": "You are Gemini CLI." }] },
+            "contents": [{ "role": "user", "parts": [{ "text": "Explain Rust lifetimes briefly." }] }]
+        });
+        let key = extract_session_key(
+            &headers,
+            Some(&body),
+            GatewayProtocol::GeminiGenerate,
+            "gemini-2.5-pro",
+            Some("grp-1"),
+        );
+        assert!(key.as_deref().is_some_and(|k| k.starts_with("fp:")));
+        assert!(estimate_gemini_input_tokens(&body) >= 10);
     }
 }

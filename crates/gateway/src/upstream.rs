@@ -98,6 +98,16 @@ pub fn resolve_gemini_upstream_url(base_url: &str, target_model: &str, is_stream
     }
 }
 
+pub fn resolve_gemini_count_tokens_url(base_url: &str, target_model: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let root = trimmed
+        .strip_suffix("/v1beta")
+        .or_else(|| trimmed.strip_suffix("/v1"))
+        .unwrap_or(trimmed);
+    let model = target_model.trim().trim_start_matches("models/");
+    format!("{root}/v1beta/models/{model}:countTokens")
+}
+
 pub fn build_upstream_client(
     settings: &AppSettings,
     provider: &Provider,
