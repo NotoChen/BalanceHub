@@ -1,0 +1,225 @@
+//! 网关 SSE 流式响应驱动：统一封装 15 秒 `: keepalive` 保活、跨协议 SSE 翻译管线、
+//! 同协议 SSE 透传、RAII 并发槽释放、费用估算落盘与被动 Prompt-Cache TTL 观测。
+
+use axum::body::{Body, Bytes};
+use balancehub_core::models::{GatewayRequestRecord, Provider};
+use futures_util::stream;
+use std::{sync::Arc, time::Instant};
+
+use crate::{
+    telemetry::{CacheTtlTracker, InFlightGuard, TelemetryStore},
+    translate::{AnthropicToOpenAiSseTranslator, OpenAiToAnthropicSseTranslator},
+    translate_gemini::OpenAiToGeminiSseTranslator,
+    translate_responses::ChatToResponsesSseTranslator,
+    upstream::GatewayProtocol,
+    usage::{estimate_cost_usd, ExtractedUsage, SseUsageTracker},
+};
+
+/// 包装已预检首块字节的上游流，并在静默超过 15 秒时输出 SSE `: keepalive\n\n` 心跳（借鉴 Magpie `keepQuiet`）。
+pub struct BufferedUpstreamResponse {
+    first_chunk: Option<Bytes>,
+    resp: reqwest::Response,
+}
+
+pub enum StreamReadOutcome {
+    Chunk(Bytes),
+    Keepalive,
+    Eof,
+    Error(reqwest::Error),
+}
+
+impl BufferedUpstreamResponse {
+    pub fn new(first_chunk: Option<Bytes>, resp: reqwest::Response) -> Self {
+        Self { first_chunk, resp }
+    }
+
+    pub async fn next_chunk_or_keepalive(&mut self) -> StreamReadOutcome {
+        if let Some(chunk) = self.first_chunk.take() {
+            return StreamReadOutcome::Chunk(chunk);
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(15), self.resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => StreamReadOutcome::Chunk(chunk),
+            Ok(Ok(None)) => StreamReadOutcome::Eof,
+            Ok(Err(err)) => StreamReadOutcome::Error(err),
+            Err(_) => StreamReadOutcome::Keepalive,
+        }
+    }
+}
+
+/// 贯穿单条 SSE 流生命周期的遥测、费用与并发释放上下文。
+pub struct SseStreamContext {
+    pub record_base: GatewayRequestRecord,
+    pub in_flight_guard: InFlightGuard,
+    pub telemetry: Arc<TelemetryStore>,
+    pub cache_ttl: Arc<CacheTtlTracker>,
+    pub session_key: Option<String>,
+    pub provider_snapshot: Provider,
+    pub resolved_model_for_cost: String,
+    pub started: Instant,
+}
+
+impl SseStreamContext {
+    fn finalize(self, usage: &ExtractedUsage, error: Option<String>) {
+        let Self {
+            mut record_base,
+            in_flight_guard: _in_flight_guard,
+            telemetry,
+            cache_ttl,
+            session_key,
+            provider_snapshot,
+            resolved_model_for_cost,
+            started,
+        } = self;
+        record_base.duration_ms = started.elapsed().as_millis() as u64;
+        record_base.input_tokens = usage.input_tokens;
+        record_base.output_tokens = usage.output_tokens;
+        record_base.cached_tokens = usage.cached_tokens;
+        record_base.estimated_cost_usd =
+            estimate_cost_usd(&provider_snapshot, &resolved_model_for_cost, usage);
+        if let Some(err) = error {
+            record_base.error = Some(err);
+        } else {
+            cache_ttl.observe(
+                &provider_snapshot.identity.id,
+                session_key.as_deref(),
+                usage.input_tokens,
+                usage.cached_tokens,
+            );
+        }
+        telemetry.record(record_base);
+    }
+}
+
+pub trait SseTranslator: Send {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8>;
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage);
+}
+
+impl SseTranslator for OpenAiToAnthropicSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        OpenAiToAnthropicSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        OpenAiToAnthropicSseTranslator::finish(self)
+    }
+}
+
+impl SseTranslator for AnthropicToOpenAiSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        AnthropicToOpenAiSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        AnthropicToOpenAiSseTranslator::finish(self)
+    }
+}
+
+impl SseTranslator for ChatToResponsesSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        ChatToResponsesSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        ChatToResponsesSseTranslator::finish(self)
+    }
+}
+
+impl SseTranslator for OpenAiToGeminiSseTranslator {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        OpenAiToGeminiSseTranslator::feed(self, chunk)
+    }
+    fn finish(&mut self) -> (Vec<u8>, ExtractedUsage) {
+        OpenAiToGeminiSseTranslator::finish(self)
+    }
+}
+
+/// 统一驱动四条跨协议 SSE 流式翻译管线（含 15s 保活心跳、RAII 并发释放、费用统计与被动缓存 TTL 观测）。
+pub fn build_translated_sse_body<T: SseTranslator + 'static>(
+    buffered_resp: BufferedUpstreamResponse,
+    translator: T,
+    ctx: SseStreamContext,
+) -> Body {
+    let body_stream = stream::unfold(
+        (buffered_resp, translator, Some(ctx)),
+        |(mut resp, mut translator, mut ctx_opt)| async move {
+            loop {
+                match resp.next_chunk_or_keepalive().await {
+                    StreamReadOutcome::Chunk(chunk) => {
+                        let out = translator.feed(&chunk);
+                        if out.is_empty() {
+                            continue;
+                        }
+                        return Some((
+                            Ok::<Bytes, std::io::Error>(Bytes::from(out)),
+                            (resp, translator, ctx_opt),
+                        ));
+                    }
+                    StreamReadOutcome::Keepalive => {
+                        return Some((
+                            Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
+                            (resp, translator, ctx_opt),
+                        ));
+                    }
+                    StreamReadOutcome::Eof => {
+                        let (tail, usage) = translator.finish();
+                        if let Some(ctx) = ctx_opt.take() {
+                            ctx.finalize(&usage, None);
+                        }
+                        if !tail.is_empty() {
+                            return Some((
+                                Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
+                                (resp, translator, None),
+                            ));
+                        }
+                        return None;
+                    }
+                    StreamReadOutcome::Error(err) => {
+                        let (_, usage) = translator.finish();
+                        if let Some(ctx) = ctx_opt.take() {
+                            ctx.finalize(&usage, Some(format!("流式读取中断: {err}")));
+                        }
+                        return Some((Err(std::io::Error::other(err)), (resp, translator, None)));
+                    }
+                }
+            }
+        },
+    );
+    Body::from_stream(body_stream)
+}
+
+/// 驱动同协议 SSE 透传管线（边读边吐、15s 保活心跳、用量解析、费用估算与被动缓存 TTL 观测）。
+pub fn build_passthrough_sse_body(
+    buffered_resp: BufferedUpstreamResponse,
+    effective_protocol: GatewayProtocol,
+    ctx: SseStreamContext,
+) -> Body {
+    let tracker = SseUsageTracker::new(effective_protocol);
+    let body_stream = stream::unfold(
+        (buffered_resp, tracker, Some(ctx)),
+        |(mut resp, mut tracker, mut ctx_opt)| async move {
+            match resp.next_chunk_or_keepalive().await {
+                StreamReadOutcome::Chunk(chunk) => {
+                    tracker.feed(&chunk);
+                    Some((Ok::<Bytes, std::io::Error>(chunk), (resp, tracker, ctx_opt)))
+                }
+                StreamReadOutcome::Keepalive => Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keepalive\n\n")),
+                    (resp, tracker, ctx_opt),
+                )),
+                StreamReadOutcome::Eof => {
+                    let usage = tracker.finish();
+                    if let Some(ctx) = ctx_opt.take() {
+                        ctx.finalize(&usage, None);
+                    }
+                    None
+                }
+                StreamReadOutcome::Error(err) => {
+                    let usage = tracker.finish();
+                    if let Some(ctx) = ctx_opt.take() {
+                        ctx.finalize(&usage, Some(format!("流式读取中断: {err}")));
+                    }
+                    Some((Err(std::io::Error::other(err)), (resp, tracker, None)))
+                }
+            }
+        },
+    );
+    Body::from_stream(body_stream)
+}

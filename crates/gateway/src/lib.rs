@@ -10,6 +10,7 @@ pub mod router;
 pub mod server;
 pub mod session;
 pub mod stream_aggregate;
+pub mod streaming;
 pub mod telemetry;
 pub mod translate;
 pub mod translate_gemini;
