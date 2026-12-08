@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { CheckCheck, Megaphone, RefreshCw, TriangleAlert } from "@lucide/vue";
+import { CheckCheck, Megaphone, Network, RefreshCw, TriangleAlert } from "@lucide/vue";
 import type {
   ProviderProtocolDescriptor,
   SiteAnnouncement,
   SiteAnnouncementSourceError,
 } from "../stores/providers";
+import { useGatewayStore } from "../stores/gateway";
+import { useSettingsStore } from "../stores/settings";
 import {
   formatSiteAnnouncementDateTime,
   groupSiteAnnouncements,
@@ -36,6 +38,22 @@ const emit = defineEmits<{
   markRead: [item: SiteAnnouncement];
   markAllRead: [];
 }>();
+
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
+
+function providerHasGatewayEntry(providerId: string): boolean {
+  if (gatewayStore.status?.running) return true;
+  if (gatewayStore.status?.nodeHealth?.some((n) => n.providerId === providerId)) return true;
+  return (settingsStore.settings.gateway?.routingGroups ?? []).some((g) =>
+    g.members.some((m) => m.providerId === providerId),
+  );
+}
+
+function inspectProviderGatewayLogs(providerName: string) {
+  emit("update:visible", false);
+  gatewayStore.openNodeLogs(providerName);
+}
 
 /// 按站点分组后，站点顺序跟随各自最新一条公告。
 const groups = computed(() => groupSiteAnnouncements(props.announcements, props.isRead));
@@ -182,6 +200,17 @@ function entryTitle(item: SiteAnnouncement) {
               <i>{{ protocolLabel(group.providerProtocol) }}</i>
               <span class="site-announcement-group-count">{{ group.items.length }} 条</span>
               <em v-if="group.unreadCount > 0">{{ group.unreadCount }} 条未读</em>
+              <a-button
+                v-if="providerHasGatewayEntry(group.providerId)"
+                size="mini"
+                type="text"
+                style="margin-left: auto"
+                title="查看该中转站在本地路由网关中的代理日志"
+                @click="inspectProviderGatewayLogs(group.providerName)"
+              >
+                <template #icon><Network :size="12" /></template>
+                网关日志
+              </a-button>
             </header>
 
             <!-- 同一站点有两种来源时左右分栏：站点总公告长期有效，通常只有一条，

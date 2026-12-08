@@ -625,7 +625,22 @@ test("provider order times out, ignores late success, and allows an immediate re
 
 test("large model lists expose every page and searching resets to the first matching page", async (t) => {
   const component = loadSource<{ default: { setup: (props: object, context: object) => { keyword: Ref<string>; page: Ref<number>; displayedModels: Ref<string[]>; filteredModels: Ref<string[]>; canRefresh: Ref<boolean>; modalTitle: Ref<string> } } }>("components/AvailableModelsModal.vue", {
-    "@arco-design/web-vue/es/icon": {}, "../utils/provider-display": providerDisplay,
+    "@arco-design/web-vue/es/icon": {},
+    "@lucide/vue": { Radio: {}, Star: {} },
+    "../stores/gateway": {
+      useGatewayStore: () => ({
+        status: null,
+        openDrawer() {},
+        openRoutePreview() {},
+        openNodeLogs() {},
+      }),
+    },
+    "../utils/favorite-models": {
+      isFavoriteModel: () => false,
+      loadFavoriteModels: () => new Set<string>(),
+      toggleFavoriteModel: () => new Set<string>(),
+    },
+    "../utils/provider-display": providerDisplay,
     "../styles/modules/available-models.css": {},
     "../composables/useModelMetadata": { useModelMetadata: () => ({
       models: ref(new Map()), snapshot: ref(null), loading: ref(false), error: ref(""), refresh: async () => {},
@@ -787,6 +802,15 @@ test("model probe failures stay in their own step and a successful empty list cl
     overallTone: Ref<string>;
   } } }>("components/CapabilityProbeModal.vue", {
     "@arco-design/web-vue/es/icon": {},
+    "@lucide/vue": { Radio: {} },
+    "../stores/gateway": {
+      useGatewayStore: () => ({
+        status: null,
+        openDrawer() {},
+        openRoutePreview() {},
+        openNodeLogs() {},
+      }),
+    },
     "../utils/provider-display": providerDisplay,
     "../utils/provider-protocol": providerProtocol,
     "../utils/duration": durationFormat,
@@ -818,7 +842,22 @@ test("reopening request logs clears an unsubmitted filter and the previously sel
     submitSearch: (event?: { isComposing?: boolean; keyCode?: number }) => void;
   } } }>("components/RequestLogsModal.vue", {
     "@arco-design/web-vue": { Message: { success() {}, error() {} } },
-    "@arco-design/web-vue/es/icon": {}, "../utils/provider-display": providerDisplay,
+    "@arco-design/web-vue/es/icon": {},
+    "@lucide/vue": { Compass: {}, Network: {} },
+    "../stores/gateway": {
+      useGatewayStore: () => ({
+        status: null,
+        openDrawer() {},
+        openRoutePreview() {},
+        openNodeLogs() {},
+      }),
+    },
+    "../stores/settings": {
+      useSettingsStore: () => ({
+        settings: { gateway: { routingGroups: [] } },
+      }),
+    },
+    "../utils/provider-display": providerDisplay,
     "../utils/provider-protocol": providerProtocol,
     "../utils/request-log-display": display, "./RequestLogDetailsModal.vue": {},
     "../styles/modules/request-logs.css": {},

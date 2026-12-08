@@ -56,10 +56,10 @@ use crate::{
     },
     upstream::{
         build_upstream_client, build_upstream_headers, classify_upstream_failure,
-        detect_fake_200_stream_error, ensure_prompt_caching_beta_header,
-        parse_retry_after_from_body, parse_retry_after_secs, prepare_passthrough_body,
-        resolve_gemini_upstream_url, resolve_upstream_api_key, resolve_upstream_url,
-        GatewayProtocol, UpstreamFailureKind,
+        detect_fake_200_non_stream_body, detect_fake_200_stream_error,
+        ensure_prompt_caching_beta_header, parse_retry_after_from_body, parse_retry_after_secs,
+        prepare_passthrough_body, resolve_gemini_upstream_url, resolve_upstream_api_key,
+        resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
     },
     usage::{estimate_cache_saved_usd, estimate_cost_usd, extract_usage_from_value},
 };
@@ -1257,6 +1257,60 @@ async fn forward_inference_with_overrides(
             None
         };
 
+        // 若为非流式成功响应，同样在提交前预读并校验正文（借鉴 Magpie Issue #3184）：
+        // 拦截 0 字节空响应、Cloudflare/WAF 返回的 200 HTML 异常页，以及中转站假 200 JSON 错误包，
+        // 自动冷却并无缝切换到下一健康节点。
+        let mut pre_read_non_stream_body: Option<Bytes> = None;
+        if status.is_success() && !response_is_stream {
+            match response_opt.take().expect("response present").bytes().await {
+                Ok(bytes) => {
+                    if let Some((fake_kind, fake_reason)) = detect_fake_200_non_stream_body(&bytes)
+                    {
+                        let retry_after = if fake_kind == UpstreamFailureKind::RateLimited {
+                            parse_retry_after_from_body(&bytes)
+                        } else {
+                            None
+                        };
+                        apply_upstream_cooldown(
+                            &state,
+                            &data,
+                            &provider_id,
+                            &provider_name,
+                            &candidate.target_model,
+                            fake_kind,
+                            retry_after,
+                            fake_reason.clone(),
+                        );
+                        failover_chain.push(format!("{provider_name}(假200异常)"));
+                        last_status = StatusCode::BAD_GATEWAY;
+                        last_error_message = format!("{provider_name} {fake_reason}");
+                        last_error_body = if bytes.is_empty() { None } else { Some(bytes) };
+                        last_error_content_type = content_type;
+                        continue;
+                    }
+                    pre_read_non_stream_body = Some(bytes);
+                }
+                Err(err) => {
+                    let reason = format!("读取上游响应体失败: {err}");
+                    apply_upstream_cooldown(
+                        &state,
+                        &data,
+                        &provider_id,
+                        &provider_name,
+                        &candidate.target_model,
+                        UpstreamFailureKind::ServerError,
+                        None,
+                        reason.clone(),
+                    );
+                    failover_chain.push(format!("{provider_name}(读体异常)"));
+                    last_status = StatusCode::BAD_GATEWAY;
+                    last_error_message = format!("{provider_name} {reason}");
+                    last_error_body = None;
+                    continue;
+                }
+            }
+        }
+
         // 成功命中上游（或收到不可重试的客户端参数错误），记录健康态并提交响应。
         if status.is_success() {
             state
@@ -1534,7 +1588,7 @@ async fn forward_inference_with_overrides(
             });
         }
 
-        let raw_bytes = match pre_read_error_body {
+        let raw_bytes = match pre_read_error_body.or(pre_read_non_stream_body) {
             Some(bytes) => bytes,
             None => match response_opt.take().expect("response present").bytes().await {
                 Ok(bytes) => bytes,

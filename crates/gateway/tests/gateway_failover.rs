@@ -2972,3 +2972,170 @@ async fn gateway_intent_offload_and_per_group_budget_guardrail() {
 
     manager.stop().await;
 }
+
+#[tokio::test]
+async fn gateway_non_stream_fake_200_empty_html_and_json_error_failover() {
+    let empty_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
+                .body(Body::empty())
+                .unwrap()
+        }),
+    ))
+    .await;
+
+    let html_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/html")
+                .body(Body::from(
+                    "<!DOCTYPE html><html><body>Just a moment...</body></html>",
+                ))
+                .unwrap()
+        }),
+    ))
+    .await;
+
+    let fake_json_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "error": {
+                        "message": "当前分组无可用渠道",
+                        "type": "new_api_error"
+                    }
+                })),
+            )
+        }),
+    ))
+    .await;
+
+    let ok_upstream = spawn_mock_upstream(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "id": "chatcmpl-real-ok",
+                    "object": "chat.completion",
+                    "model": "gpt-4o",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "survived fake 200s"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+                })),
+            )
+        }),
+    ))
+    .await;
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut data = AppData {
+        providers: vec![
+            make_provider("p-empty", "空包站", &empty_upstream, "sk-1", 10.0),
+            make_provider("p-html", "拦截页站", &html_upstream, "sk-2", 10.0),
+            make_provider(
+                "p-fakejson",
+                "假200错误站",
+                &fake_json_upstream,
+                "sk-3",
+                10.0,
+            ),
+            make_provider("p-ok", "真实正常站", &ok_upstream, "sk-4", 10.0),
+        ],
+        ..AppData::default()
+    };
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-fake200".to_string(),
+        default_group_id: Some("grp-f200".to_string()),
+        routing_groups: vec![GatewayRoutingGroup {
+            id: "grp-f200".to_string(),
+            name: "假200容灾池".to_string(),
+            enabled: true,
+            strategy: GatewayRoutingStrategy::Priority,
+            model_patterns: vec!["*".to_string()],
+            members: vec![
+                GatewayMember {
+                    provider_id: "p-empty".to_string(),
+                    ..GatewayMember::default()
+                },
+                GatewayMember {
+                    provider_id: "p-html".to_string(),
+                    ..GatewayMember::default()
+                },
+                GatewayMember {
+                    provider_id: "p-fakejson".to_string(),
+                    ..GatewayMember::default()
+                },
+                GatewayMember {
+                    provider_id: "p-ok".to_string(),
+                    ..GatewayMember::default()
+                },
+            ],
+            ..GatewayRoutingGroup::default()
+        }],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            max_attempts: 4,
+            notify_on_failover: false,
+            sticky_session_ttl_secs: 0,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-fake200")
+        .json(&json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-failovers")
+            .and_then(|v| v.to_str().ok()),
+        Some("3")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-balancehub-provider-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("p-ok")
+    );
+    assert!(resp.headers().get("x-balancehub-request-id").is_some());
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(
+        body["choices"][0]["message"]["content"],
+        "survived fake 200s"
+    );
+
+    manager.stop().await;
+}

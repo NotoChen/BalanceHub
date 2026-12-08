@@ -119,8 +119,17 @@ function modal(
   const { default: component } = loadSource<{ default: SetupComponent }>(
     "components/ProviderRecommendationModal.vue",
     {
-      "@lucide/vue": { ArrowRight: {}, RefreshCw: {}, Sparkles: {} },
+      "@lucide/vue": { ArrowRight: {}, Compass: {}, Radio: {}, RefreshCw: {}, Sparkles: {} },
       "../styles/modules/provider-recommendation.css": {},
+      "../stores/gateway": {
+        useGatewayStore: () => ({
+          status: null,
+          openDrawer() {},
+          openRoutePreview() {},
+          openNodeLogs() {},
+          upsertRoutingGroupFromRecommendations: async () => true,
+        }),
+      },
       "../api/provider-recommendation": {
         getProviderRecommendations: async () => report(),
       },

@@ -303,10 +303,7 @@ fn sanitize_anthropic_thinking_blocks(
                 let text = block.get("thinking").and_then(Value::as_str).unwrap_or("");
                 return !text.trim().is_empty();
             }
-            if block_type == "redacted_thinking" && strip_all_thinking {
-                return false;
-            }
-            true
+            !(block_type == "redacted_thinking" && strip_all_thinking)
         });
         if blocks.len() != before {
             changed = true;
@@ -448,6 +445,52 @@ pub fn detect_fake_200_stream_error(first_chunk: &[u8]) -> Option<(UpstreamFailu
         other => other,
     };
     Some((kind, "上游 200 流首包返回错误事件".to_string()))
+}
+
+/// 借鉴 Magpie Issue #3184 与国内中转站实战经验：识别非流式 HTTP 200 假成功响应：
+/// 1. 0 字节空响应或纯空白；
+/// 2. Cloudflare / WAF / Nginx 网关返回 200 HTML 拦截页；
+/// 3. JSON 顶层仅含 `error` 且无正常模型载荷（`choices` / `content` / `output` / `candidates` / `data`）。
+pub fn detect_fake_200_non_stream_body(body: &[u8]) -> Option<(UpstreamFailureKind, String)> {
+    let raw = std::str::from_utf8(body).ok();
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if body.is_empty() || (raw.is_some() && trimmed.is_empty()) {
+        return Some((
+            UpstreamFailureKind::ServerError,
+            "上游返回 HTTP 200 空响应".to_string(),
+        ));
+    }
+    let head = trimmed
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if head.starts_with("<!doctype html") || head.starts_with("<html") || head.starts_with("<head")
+    {
+        return Some((
+            UpstreamFailureKind::ServerError,
+            "上游返回 HTTP 200 HTML 异常/拦截页".to_string(),
+        ));
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+            let has_valid_payload = obj.contains_key("choices")
+                || obj.contains_key("content")
+                || obj.contains_key("output")
+                || obj.contains_key("candidates")
+                || obj.contains_key("data")
+                || obj.contains_key("input_tokens");
+            let has_error = obj.get("error").is_some_and(|v| !v.is_null());
+            if has_error && !has_valid_payload {
+                let kind = match classify_upstream_failure(500, body) {
+                    UpstreamFailureKind::ClientNonRetryable => UpstreamFailureKind::ServerError,
+                    other => other,
+                };
+                return Some((kind, "上游返回 HTTP 200 JSON 错误包".to_string()));
+            }
+        }
+    }
+    None
 }
 
 /// 从上游 429/503/529 响应头解析重试等待秒数（范围裁剪至 3..=900 秒）：
@@ -966,5 +1009,40 @@ mod tests {
             headers.get("anthropic-beta").and_then(|v| v.to_str().ok()),
             Some("interleaved-thinking-2025-05-14,prompt-caching-2024-07-31")
         );
+    }
+
+    #[test]
+    fn detects_fake_200_non_stream_empty_html_and_json_error_bodies() {
+        assert!(matches!(
+            detect_fake_200_non_stream_body(b""),
+            Some((UpstreamFailureKind::ServerError, _))
+        ));
+        assert!(matches!(
+            detect_fake_200_non_stream_body(b"   \n\t "),
+            Some((UpstreamFailureKind::ServerError, _))
+        ));
+        assert!(matches!(
+            detect_fake_200_non_stream_body(
+                b"<!DOCTYPE html><html><body>Just a moment...</body></html>"
+            ),
+            Some((UpstreamFailureKind::ServerError, _))
+        ));
+        assert!(matches!(
+            detect_fake_200_non_stream_body(
+                r#"{"error":{"message":"当前分组无可用渠道","type":"new_api_error"}}"#.as_bytes()
+            ),
+            Some((UpstreamFailureKind::ModelUnavailable, _))
+        ));
+        assert!(matches!(
+            detect_fake_200_non_stream_body(
+                r#"{"error":{"message":"余额不足，请充值"}}"#.as_bytes()
+            ),
+            Some((UpstreamFailureKind::QuotaExhausted, _))
+        ));
+        // 合法模型响应绝不误判
+        assert!(detect_fake_200_non_stream_body(
+            br#"{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#
+        )
+        .is_none());
     }
 }

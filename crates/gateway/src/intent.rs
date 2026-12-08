@@ -78,7 +78,8 @@ fn inspect_content_chars(content: &Value) -> Option<usize> {
                         // 工具块、图片、文档、音频等复杂内容一律不降级
                         _ => return None,
                     }
-                } else if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                } else {
+                    let text = obj.get("text").and_then(Value::as_str)?;
                     // Gemini `parts: [{ text: "..." }]`
                     if obj.contains_key("inlineData")
                         || obj.contains_key("inline_data")
@@ -90,8 +91,6 @@ fn inspect_content_chars(content: &Value) -> Option<usize> {
                         return None;
                     }
                     total += text.trim().chars().count();
-                } else {
-                    return None;
                 }
             }
             Some(total)

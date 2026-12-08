@@ -323,11 +323,18 @@ impl ConcurrencyTracker {
                 *count -= 1;
             }
         }
-        let _ = self
-            .total
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_sub(1))
-            });
+        let mut current = self.total.load(Ordering::Relaxed);
+        while current > 0 {
+            match self.total.compare_exchange_weak(
+                current,
+                current - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(next) => current = next,
+            }
+        }
     }
 
     pub fn active_for(&self, provider_id: &str) -> usize {

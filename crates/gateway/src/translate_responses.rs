@@ -232,7 +232,10 @@ fn convert_responses_content(content: Option<&Value>) -> Value {
                         }
                     }
                     "input_image" => {
-                        if let Some(url) = part.get("image_url").and_then(Value::as_str) {
+                        let url = part.get("image_url").and_then(|v| {
+                            v.as_str().or_else(|| v.get("url").and_then(Value::as_str))
+                        });
+                        if let Some(url) = url {
                             has_image = true;
                             chat_parts.push(json!({
                                 "type": "image_url",
@@ -840,5 +843,33 @@ mod tests {
         assert!(text.contains("event: response.completed"));
         assert_eq!(usage.input_tokens, Some(100));
         assert_eq!(usage.output_tokens, Some(25));
+    }
+
+    #[test]
+    fn translates_responses_input_image_string_and_object_url_forms() {
+        let raw = json!({
+            "model": "gpt-5-codex",
+            "input": [{
+                "role": "user",
+                "content": [
+                    { "type": "input_text", "text": "describe both images" },
+                    { "type": "input_image", "image_url": "data:image/png;base64,AAA" },
+                    { "type": "input_image", "image_url": { "url": "https://example.com/b.png" } }
+                ]
+            }]
+        });
+        let converted = translate_responses_to_chat_request(
+            serde_json::to_vec(&raw).unwrap().as_slice(),
+            "gpt-4o",
+        )
+        .unwrap();
+        let val: Value = serde_json::from_slice(&converted).unwrap();
+        let parts = val["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAA");
+        assert_eq!(parts[2]["type"], "image_url");
+        assert_eq!(parts[2]["image_url"]["url"], "https://example.com/b.png");
     }
 }

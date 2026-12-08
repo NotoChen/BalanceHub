@@ -154,7 +154,16 @@ function modal(
   const { default: component } = loadSource<{ default: SetupComponent }>(
     "components/agent-workspace/UsageReconciliationModal.vue",
     {
-      "@lucide/vue": { RefreshCw: {} },
+      "@lucide/vue": { Radio: {}, RefreshCw: {} },
+      "../../stores/gateway": {
+        useGatewayStore: () => ({
+          status: null,
+          analytics: null,
+          openDrawer() {},
+          openNodeLogs() {},
+          refreshAnalytics: async () => {},
+        }),
+      },
       "../../api/agent-usage": { getAgentUsageReport: async () => report() },
       "../../api/agent-sessions": { cancelAgentSessionQuery: async () => {} },
       "../../styles/modules/usage-reconciliation.css": {},

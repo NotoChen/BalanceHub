@@ -96,6 +96,24 @@ function provider(id = "oauth-fixture"): Provider {
 const messages: string[] = [];
 const shared = {
   "@lucide/vue": {},
+  "../../stores/gateway": {
+    useGatewayStore: () => ({
+      status: null,
+      openDrawer() {},
+      openNodeLogs() {},
+      openRoutePreview() {},
+      resetCooldown: async () => {},
+    }),
+  },
+  "../../stores/oauth-accounts": {
+    useOAuthAccountStore: () => ({
+      accounts: [],
+      refreshAccount: async () => {},
+    }),
+  },
+  "../../utils/provider-display": {
+    providerDisplayLabel: (item: { identity?: { name?: string } }) => item?.identity?.name || "",
+  },
   "../../api/transport.ts": { isWebHost: false },
   "../../utils/download": { downloadTextFile: () => {} },
   "@arco-design/web-vue": {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { Message } from "@arco-design/web-vue";
+import { AutoComplete as AAutoComplete, Message } from "@arco-design/web-vue";
+import "@arco-design/web-vue/es/auto-complete/style/css.js";
 import {
   ArrowDown,
   ArrowUp,
@@ -134,6 +135,12 @@ function addRoutingGroup() {
     dailyBudgetUsd: null,
   });
 }
+
+const previewMatchedGroup = computed(() => {
+  const gid = props.routePreview?.groupId;
+  if (!gid) return null;
+  return props.draft.routingGroups.find((g) => g.id === gid) ?? null;
+});
 
 function groupSpent24h(groupId: string): number {
   return props.groupSpend24h?.[groupId] ?? 0;
@@ -767,6 +774,20 @@ async function handleImportRoutingPresetFile(event: Event) {
             别名解析：<code>{{ routePreview.requestedModel }}</code> → <code>{{ routePreview.resolvedModel }}</code>
           </span>
           <span>候选数：<strong>{{ routePreview.candidates.length }}</strong></span>
+          <span
+            v-if="previewMatchedGroup?.lightweightModel"
+            class="gateway-tag is-translate"
+            :title="`无工具短文本（≤${previewMatchedGroup.lightweightMaxChars ?? 400}字）自动省钱分流`"
+          >
+            轻量分流 → {{ previewMatchedGroup.lightweightModel }}
+          </span>
+          <span
+            v-if="previewMatchedGroup?.dailyBudgetUsd && previewMatchedGroup.dailyBudgetUsd > 0"
+            class="gateway-tag"
+            :class="groupSpent24h(previewMatchedGroup.id) >= previewMatchedGroup.dailyBudgetUsd ? 'is-warn' : 'is-ok'"
+          >
+            组预算 ${{ groupSpent24h(previewMatchedGroup.id).toFixed(2) }} / ${{ previewMatchedGroup.dailyBudgetUsd.toFixed(2) }}
+          </span>
         </div>
         <div v-if="routePreview.candidates.length === 0" class="gateway-muted-note">
           当前没有可用的健康候选节点（请检查启用状态、API Key 或冷却状态）。
