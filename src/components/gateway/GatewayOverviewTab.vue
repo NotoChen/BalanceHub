@@ -52,6 +52,28 @@ const emit = defineEmits<{
 
 const nodeHealthList = computed(() => props.status?.nodeHealth ?? []);
 
+const groupBudgetSummary = computed(() => {
+  const spendMap = props.status?.groupSpend24h ?? {};
+  return (props.routingGroups ?? [])
+    .filter((group) => group.enabled)
+    .map((group) => {
+      const spent = spendMap[group.id] ?? 0;
+      const limit = group.dailyBudgetUsd && group.dailyBudgetUsd > 0 ? group.dailyBudgetUsd : null;
+      const ratio = limit ? Math.min(1, spent / limit) : 0;
+      const exceeded = limit != null && spent >= limit;
+      return {
+        id: group.id,
+        name: group.name || group.id,
+        spent,
+        limit,
+        ratio,
+        exceeded,
+        lightweightModel: group.lightweightModel?.trim() || null,
+      };
+    })
+    .filter((item) => item.limit != null || item.spent > 0 || item.lightweightModel != null);
+});
+
 const canLaunchCli = computed(() => supportsCommand("launch_temporary_cli"));
 
 const remoteLoopbackHint = computed(() => {
@@ -327,6 +349,45 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
             >
               日志
             </a-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="groupBudgetSummary.length > 0" class="gateway-card">
+      <div class="gateway-card-head">
+        <h4>路由组 24h 预算与意图分流</h4>
+      </div>
+      <div class="gateway-group-budget-list">
+        <div v-for="item in groupBudgetSummary" :key="item.id" class="gateway-group-budget-row">
+          <div class="gateway-group-budget-top">
+            <div class="gateway-group-budget-name">
+              <strong>{{ item.name }}</strong>
+              <span v-if="item.lightweightModel" class="gateway-node-pill is-cache">
+                意图分流 → {{ item.lightweightModel }}
+              </span>
+            </div>
+            <div class="gateway-group-budget-actions">
+              <span class="gateway-node-stat" :class="{ 'is-exceeded': item.exceeded }">
+                {{ formatGatewayUsd(item.spent) }}
+                <template v-if="item.limit != null"> / {{ formatGatewayUsd(item.limit) }}</template>
+              </span>
+              <a-button
+                size="mini"
+                type="text"
+                title="查看该路由组的实时代理日志"
+                @click="emit('inspectNodeLogs', item.name)"
+              >
+                日志
+              </a-button>
+            </div>
+          </div>
+          <div v-if="item.limit != null" class="gateway-group-budget-bar">
+            <div
+              class="gateway-group-budget-fill"
+              :class="{ 'is-exceeded': item.exceeded, 'is-warn': !item.exceeded && item.ratio >= 0.8 }"
+              :style="{ width: `${Math.round(item.ratio * 100)}%` }"
+            />
           </div>
         </div>
       </div>
@@ -886,6 +947,70 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
 .gateway-node-pill.is-cache {
   color: #0ea5e9;
   border-color: rgba(14, 165, 233, 0.35);
+}
+
+.gateway-group-budget-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gateway-group-budget-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.gateway-group-budget-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gateway-group-budget-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.gateway-group-budget-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gateway-node-stat.is-exceeded {
+  color: #ef4444;
+  font-weight: 700;
+}
+
+.gateway-group-budget-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.gateway-group-budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #10b981;
+  transition: width 0.25s ease;
+}
+
+.gateway-group-budget-fill.is-warn {
+  background: #f59e0b;
+}
+
+.gateway-group-budget-fill.is-exceeded {
+  background: #ef4444;
 }
 
 .gateway-remote-hint {

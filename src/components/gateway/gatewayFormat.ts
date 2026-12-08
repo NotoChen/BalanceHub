@@ -62,6 +62,15 @@ export function cloneGatewayConfig(source?: GatewayConfig): GatewayConfig {
     copy.failover.budgetAction = "warnOnly";
   }
   for (const group of copy.routingGroups) {
+    if (typeof group.lightweightMaxChars !== "number" || group.lightweightMaxChars < 64) {
+      group.lightweightMaxChars = 400;
+    }
+    if (group.lightweightModel === undefined) {
+      group.lightweightModel = null;
+    }
+    if (group.dailyBudgetUsd === undefined) {
+      group.dailyBudgetUsd = null;
+    }
     for (const member of group.members) {
       if (typeof member.weight !== "number" || member.weight < 1) {
         member.weight = 1;

@@ -401,6 +401,7 @@ mod tests {
                 until_ms: 0,
             }],
             node_health: Vec::new(),
+            group_spend_24h: std::collections::HashMap::new(),
         };
 
         assert!(format_gateway_tooltip_line(&sample(false)).is_none());

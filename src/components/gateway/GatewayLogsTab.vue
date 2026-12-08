@@ -262,6 +262,7 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
           <span class="gateway-log-proto">{{ protocolLabel(rec.protocol) }}</span>
           <strong class="gateway-log-model">{{ rec.resolvedModel || rec.requestedModel || "(未知模型)" }}</strong>
           <span v-if="rec.stickyHit" class="gateway-log-sticky">粘性</span>
+          <span v-if="rec.intentOffloaded" class="gateway-log-offload" title="轻量意图自动分流至省钱小模型">意图分流</span>
           <span v-if="rec.translated" class="gateway-log-translate">跨协议</span>
           <span v-if="rec.failoverCount > 0" class="gateway-log-failover">转移 {{ rec.failoverCount }} 次</span>
           <span class="gateway-log-time">{{ formatGatewayTime(rec.timestampMs) }}</span>
@@ -291,7 +292,7 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
             <div><span>命中节点 ID</span><code>{{ rec.providerId || "—" }}</code></div>
             <div><span>路由组</span><strong>{{ rec.groupName || "全局默认池" }}</strong></div>
             <div><span>响应模式</span><strong>{{ rec.stream ? "SSE 流式" : "非流式 JSON" }}{{ rec.translated ? " · 跨协议互转" : "" }}</strong></div>
-            <div><span>粘性会话</span><strong>{{ rec.stickyHit ? "命中缓存亲和" : "首次/未命中" }}</strong></div>
+            <div><span>粘性会话</span><strong>{{ rec.stickyHit ? "命中缓存亲和" : "首次/未命中" }}{{ rec.intentOffloaded ? " · 已触发轻量意图省钱分流" : "" }}</strong></div>
           </div>
           <div class="gateway-log-detail-actions">
             <a-button
@@ -501,6 +502,15 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
   border-radius: 5px;
   background: rgba(16, 185, 129, 0.14);
   color: #059669;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.gateway-log-offload {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(14, 165, 233, 0.14);
+  color: #0284c7;
   font-size: 10.5px;
   font-weight: 600;
 }

@@ -230,6 +230,7 @@ async fn gateway_fails_over_on_429_skips_zero_balance_and_streams_sse() {
                     ..GatewayMember::default()
                 },
             ],
+            ..GatewayRoutingGroup::default()
         }],
         model_aliases: Vec::new(),
         failover: GatewayFailoverPolicy {
@@ -406,6 +407,7 @@ async fn gateway_translates_anthropic_messages_to_openai_chat_streaming_and_non_
                 enabled: true,
                 ..GatewayMember::default()
             }],
+            ..GatewayRoutingGroup::default()
         }],
         model_aliases: Vec::new(),
         failover: GatewayFailoverPolicy::default(),
@@ -556,6 +558,7 @@ async fn gateway_translates_openai_chat_to_anthropic_messages_and_previews_route
                 enabled: true,
                 ..GatewayMember::default()
             }],
+            ..GatewayRoutingGroup::default()
         }],
         model_aliases: vec![balancehub_core::models::GatewayModelAlias {
             from: "codex-default".to_string(),
@@ -716,6 +719,7 @@ async fn gateway_sticky_session_count_tokens_and_analytics_persistence() {
                     ..GatewayMember::default()
                 },
             ],
+            ..GatewayRoutingGroup::default()
         }],
         model_aliases: Vec::new(),
         failover: GatewayFailoverPolicy {
@@ -919,6 +923,7 @@ async fn gateway_weighted_rr_concurrency_limit_and_recommendations() {
                             enabled: true,
                         },
                     ],
+                    ..GatewayRoutingGroup::default()
                 }],
                 model_aliases: Vec::new(),
                 failover: GatewayFailoverPolicy {
@@ -1179,6 +1184,7 @@ async fn gateway_translates_openai_responses_to_openai_chat_streaming_and_non_st
                         enabled: true,
                         ..GatewayMember::default()
                     }],
+                    ..GatewayRoutingGroup::default()
                 }],
                 model_aliases: Vec::new(),
                 failover: GatewayFailoverPolicy {
@@ -1344,6 +1350,7 @@ async fn gateway_group_scoped_endpoint_embeddings_responses_auto_fallback_and_si
                             enabled: true,
                             ..GatewayMember::default()
                         }],
+                        ..GatewayRoutingGroup::default()
                     },
                     GatewayRoutingGroup {
                         id: "grp-special".to_string(),
@@ -1363,6 +1370,7 @@ async fn gateway_group_scoped_endpoint_embeddings_responses_auto_fallback_and_si
                                 ..GatewayMember::default()
                             },
                         ],
+                        ..GatewayRoutingGroup::default()
                     },
                 ],
                 model_aliases: Vec::new(),
@@ -1543,6 +1551,7 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
                         ..GatewayMember::default()
                     },
                 ],
+                ..GatewayRoutingGroup::default()
             },
             GatewayRoutingGroup {
                 id: "grp-ra".to_string(),
@@ -1562,6 +1571,7 @@ async fn gateway_rpm_limit_retry_after_and_single_model_endpoint() {
                         ..GatewayMember::default()
                     },
                 ],
+                ..GatewayRoutingGroup::default()
             },
         ],
         model_aliases: Vec::new(),
@@ -1925,6 +1935,7 @@ async fn gateway_magpie_semantic_failover_first_chunk_peek_thinking_sanitize_and
                         ..GatewayMember::default()
                     },
                 ],
+                ..GatewayRoutingGroup::default()
             },
             GatewayRoutingGroup {
                 id: "grp-drain".to_string(),
@@ -1944,6 +1955,7 @@ async fn gateway_magpie_semantic_failover_first_chunk_peek_thinking_sanitize_and
                         ..GatewayMember::default()
                     },
                 ],
+                ..GatewayRoutingGroup::default()
             },
         ],
         model_aliases: Vec::new(),
@@ -2134,6 +2146,7 @@ async fn gateway_gemini_native_auto_fallback_streaming_and_passive_cache_ttl() {
                 enabled: true,
                 ..GatewayMember::default()
             }],
+            ..GatewayRoutingGroup::default()
         }],
         model_aliases: Vec::new(),
         failover: GatewayFailoverPolicy {
@@ -2349,6 +2362,7 @@ async fn gateway_lane_spill_preserves_warm_sticky_pin() {
                     ..GatewayMember::default()
                 },
             ],
+            ..GatewayRoutingGroup::default()
         }],
         model_aliases: Vec::new(),
         failover: GatewayFailoverPolicy {
@@ -2751,6 +2765,210 @@ async fn gateway_prompt_masking_hides_secrets_upstream_and_unmasks_streaming_and
         sse_text.contains(secret_email),
         "SSE stream should restore email, got: {sse_text}"
     );
+
+    manager.stop().await;
+}
+
+#[tokio::test]
+async fn gateway_intent_offload_and_per_group_budget_guardrail() {
+    let seen_models: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_models_for_mock = Arc::clone(&seen_models);
+
+    let mock_app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(payload): Json<Value>| {
+            let seen = Arc::clone(&seen_models_for_mock);
+            async move {
+                let model = payload
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                seen.lock().unwrap().push(model.clone());
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "id": "chatcmpl-intent",
+                        "object": "chat.completion",
+                        "model": model,
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "ok"},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 100000,
+                            "completion_tokens": 10000,
+                            "total_tokens": 110000
+                        }
+                    })),
+                )
+            }
+        }),
+    );
+    let mock_url = spawn_mock_upstream(mock_app).await;
+
+    let mut provider = make_provider("p-budget", "计费主站", &mock_url, "sk-budget", 100.0);
+    provider.capabilities.pricing.models.insert(
+        "gpt-4o-mini".to_string(),
+        ProviderModelPrice {
+            input: Some(1.0),
+            output: Some(2.0),
+            ..Default::default()
+        },
+    );
+    provider.capabilities.pricing.models.insert(
+        "gpt-5".to_string(),
+        ProviderModelPrice {
+            input: Some(5.0),
+            output: Some(15.0),
+            ..Default::default()
+        },
+    );
+
+    let gw_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut data = AppData {
+        providers: vec![provider],
+        ..AppData::default()
+    };
+    data.settings.gateway = GatewayConfig {
+        enabled: true,
+        bind_host: "127.0.0.1".to_string(),
+        port: gw_port,
+        api_key: "bh-gw-intent-budget".to_string(),
+        default_group_id: Some("grp-capped".to_string()),
+        routing_groups: vec![
+            GatewayRoutingGroup {
+                id: "grp-capped".to_string(),
+                name: "限额主力组".to_string(),
+                enabled: true,
+                strategy: GatewayRoutingStrategy::Priority,
+                model_patterns: vec!["gpt-5".to_string()],
+                members: vec![GatewayMember {
+                    provider_id: "p-budget".to_string(),
+                    enabled: true,
+                    ..GatewayMember::default()
+                }],
+                lightweight_model: Some("gpt-4o-mini".to_string()),
+                lightweight_max_chars: 400,
+                daily_budget_usd: Some(0.05),
+            },
+            GatewayRoutingGroup {
+                id: "grp-free".to_string(),
+                name: "无上限组".to_string(),
+                enabled: true,
+                strategy: GatewayRoutingStrategy::Priority,
+                model_patterns: vec!["other-*".to_string()],
+                members: vec![GatewayMember {
+                    provider_id: "p-budget".to_string(),
+                    enabled: true,
+                    ..GatewayMember::default()
+                }],
+                ..GatewayRoutingGroup::default()
+            },
+        ],
+        model_aliases: Vec::new(),
+        failover: GatewayFailoverPolicy {
+            notify_on_failover: false,
+            sticky_session_ttl_secs: 0,
+            budget_action: balancehub_core::models::GatewayBudgetAction::Block,
+            ..GatewayFailoverPolicy::default()
+        },
+    };
+
+    let core = Arc::new(CoreState::new(data));
+    let manager = GatewayManager::new(core);
+    let status = manager.start().await.expect("gateway should start");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. 轻量短文本无工具请求自动分流至 gpt-4o-mini，并携带响应头与遥测标记
+    let offload_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-intent-budget")
+        .json(&json!({
+            "model": "gpt-5",
+            "messages": [{"role": "user", "content": "生成一个简短标题"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(offload_resp.status(), StatusCode::OK);
+    assert_eq!(
+        offload_resp
+            .headers()
+            .get("x-balancehub-intent-offloaded")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        offload_resp
+            .headers()
+            .get("x-balancehub-offloaded-model")
+            .and_then(|v| v.to_str().ok()),
+        Some("gpt-4o-mini")
+    );
+    assert_eq!(seen_models.lock().unwrap().as_slice(), &["gpt-4o-mini"]);
+
+    // 2. 第一笔请求估算消费 = 0.1M * $1 + 0.01M * $2 = $0.12 >= $0.05，
+    //    故 grp-capped 下一笔请求应被单组 24h 预算护栏熔断返回 429
+    let blocked_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-intent-budget")
+        .json(&json!({
+            "model": "gpt-5",
+            "tools": [{"type": "function", "function": {"name": "search"}}],
+            "messages": [{"role": "user", "content": "search docs"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let blocked_body = blocked_resp.text().await.unwrap();
+    assert!(blocked_body.contains("限额主力组"));
+
+    // 3. 另一路由组 grp-free（通过 Magpie `group/grp-free/other-1` 模型语法指定）不受 grp-capped 预算限制
+    let other_resp = client
+        .post(format!("{}/v1/chat/completions", status.base_url))
+        .header("authorization", "Bearer bh-gw-intent-budget")
+        .json(&json!({
+            "model": "group/grp-free/other-1",
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_resp.status(), StatusCode::OK);
+    assert!(other_resp
+        .headers()
+        .get("x-balancehub-intent-offloaded")
+        .is_none());
+    assert_eq!(
+        seen_models.lock().unwrap().last().map(String::as_str),
+        Some("other-1")
+    );
+
+    // 4. 状态快照包含按组汇总的 24h 消费，日志记录包含 intent_offloaded = true
+    let live_status = manager.status();
+    let capped_spend = live_status
+        .group_spend_24h
+        .get("grp-capped")
+        .copied()
+        .unwrap_or(0.0);
+    assert!(
+        capped_spend >= 0.1,
+        "expected >= 0.10 USD, got {capped_spend}"
+    );
+    let logs = manager.recent_logs(10);
+    assert!(logs
+        .iter()
+        .any(|r| r.intent_offloaded && r.resolved_model == "gpt-4o-mini"));
 
     manager.stop().await;
 }

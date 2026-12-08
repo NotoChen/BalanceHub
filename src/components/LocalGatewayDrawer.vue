@@ -651,6 +651,7 @@ onBeforeUnmount(() => {
         :test-loading="testLoading"
         :route-test-result="routeTestResult"
         :node-health="status?.nodeHealth"
+        :group-spend-24h="status?.groupSpend24h"
         :preview-seed="routePreviewSeed"
         @save="saveConfig"
         @recommend-groups="runRecommendGroups"

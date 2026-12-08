@@ -715,6 +715,43 @@ impl TelemetryStore {
             .sum()
     }
 
+    /// 按路由组 ID 汇总近 24 小时滚动窗口内的累计估算消费（USD），用于单组预算护栏与概览展示。
+    pub fn rolling_24h_group_costs_usd(&self) -> HashMap<String, f64> {
+        let cutoff_ms = (unix_millis() as i64) - 24 * 3_600_000;
+        let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut by_group: HashMap<String, f64> = HashMap::new();
+        for rec in guard.iter().take_while(|rec| rec.timestamp_ms >= cutoff_ms) {
+            let Some(ref gid) = rec.group_id else {
+                continue;
+            };
+            if gid.is_empty() {
+                continue;
+            }
+            let Some(cost) = rec.estimated_cost_usd else {
+                continue;
+            };
+            if cost.is_finite() && cost > 0.0 {
+                *by_group.entry(gid.clone()).or_insert(0.0) += cost;
+            }
+        }
+        by_group
+    }
+
+    pub fn rolling_24h_group_cost_usd(&self, group_id: &str) -> f64 {
+        if group_id.trim().is_empty() {
+            return 0.0;
+        }
+        let cutoff_ms = (unix_millis() as i64) - 24 * 3_600_000;
+        let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .take_while(|rec| rec.timestamp_ms >= cutoff_ms)
+            .filter(|rec| rec.group_id.as_deref() == Some(group_id))
+            .filter_map(|rec| rec.estimated_cost_usd)
+            .filter(|cost| cost.is_finite() && *cost > 0.0)
+            .sum()
+    }
+
     /// 按时间窗口聚合并生成多维度统计报表（模型 / 中转站 / 路由组 / 时序趋势）。
     pub fn analytics(&self, window_hours: Option<u32>) -> GatewayAnalytics {
         let now_ms = unix_millis() as i64;

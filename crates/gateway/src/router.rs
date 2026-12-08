@@ -618,6 +618,7 @@ pub fn recommend_routing_groups(data: &AppData) -> Vec<GatewayRoutingGroup> {
             strategy: GatewayRoutingStrategy::HealthFirst,
             model_patterns: vec!["claude-*".to_string()],
             members: claude_providers.into_iter().map(make_member).collect(),
+            ..GatewayRoutingGroup::default()
         });
     }
 
@@ -650,6 +651,7 @@ pub fn recommend_routing_groups(data: &AppData) -> Vec<GatewayRoutingGroup> {
                 "*codex*".to_string(),
             ],
             members: openai_providers.into_iter().map(make_member).collect(),
+            ..GatewayRoutingGroup::default()
         });
     }
 
@@ -662,6 +664,7 @@ pub fn recommend_routing_groups(data: &AppData) -> Vec<GatewayRoutingGroup> {
         strategy: GatewayRoutingStrategy::Cheapest,
         model_patterns: vec!["*".to_string()],
         members: fallback_providers.into_iter().map(make_member).collect(),
+        ..GatewayRoutingGroup::default()
     });
 
     groups

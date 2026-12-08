@@ -49,7 +49,9 @@ BalanceHub 内置基于 Rust / Axum 的轻量级本地路由网关（`balancehub
 - **Prompt-Cache 粘性会话与泳道溢出保热**：自动识别请求头（`x-session-id`、`session-id` 等）、`prompt_cache_key`、`metadata.user_id` 或剥离环境样板（`<system-reminder>` / `<environment_context>`）后的实质首轮指纹，按分组隔离粘性键以防多会话碰撞；节点故障或限流时自动解除粘性并无缝切换，但当原健康节点仅因并发/RPM 满载临时溢出到备站时保留原热粘性绑定，避免后续请求丢失已预热的 Prompt Cache。
 - **语义级故障转移、能力上限无伤切换、模型级冷却与流式聚合保活**：支持单节点最大并发（`maxConcurrency`）与 60 秒滑动窗口 RPM 上限（`maxRpm`）；除标准 `429` / `5xx` / `529` / 超时外，还能识别中转站非标准 `400/404` 语义错误（如 `"You're out of extra usage"`、`"余额不足"` 触发长冷却切换，`"无可用渠道"` / `model_not_found` 仅对该 `(节点, 模型)` 短冷却而不误伤同站其他模型，`context_length_exceeded` / `prompt is too long` / `too many tools` 触发单请求无伤切换至更大上下文/更高上限候选站而不冷却原节点）；跨冷却窗口保留 `1x → 2x → 4x` 指数退避，并自动解析 `Retry-After`（数值秒与 RFC 2822）、`anthropic-ratelimit-*-reset`、`x-ratelimit-reset-*`、Gemini `retryDelay` 及错误正文等待提示以精确冷却；流式 SSE 在提交响应头前预检首包以拦截假 `200` 错误流或空流 EOF，并在上游静默超过 15 秒时输出 `: keepalive` 心跳保活；可选开启「非流式转上游流式聚合」（`streamForNonStream`），同时覆盖 OpenAI Chat 与 Anthropic Messages，防止长推理请求触发上游 CDN/代理 524 或读超时（响应附带 `x-balancehub-stream-aggregated: 1`）。
 - **可选本地 Prompt 隐私脱敏代理**：默认关闭，按需在「路由与容灾」页开启（`promptMasking`）。请求离开本机前在本地将 Prompt 文本中的高置信度 API Key（`sk-*`、`sk-ant-*`、`AIza*`、`ghp_*`、`AKIA*` 等）、PEM 私钥块与邮箱地址替换为可逆占位符 `[BH_MASK_N]`，收到上游非流式 JSON 或跨 chunk 边界的流式 SSE 响应后在本地自动无损还原（响应头附带 `x-balancehub-masked` 脱敏条目数）。
-- **24 小时滚动日消费预算护栏**：可设置 24 小时消费上限（USD），超限时支持 `仅告警提醒`（附带 `x-balancehub-budget-warning: 1` 响应头）或 `熔断拦截`（返回 `HTTP 429` 防止 Agent 死循环烧费）。
+- **Magpie 零延迟轻量意图省钱分流**：每个路由组均可按需配置「轻量意图省钱模型（`lightweightModel`）」与「触发字数上限（默认 400 字）」。当请求满足「无工具调用、无多模态附件、非深度思考、单/两轮短文本」（如生成对话标题、提交说明、简单问答）且未携带 `x-balancehub-no-offload: 1` 时，网关不增加任何上游分类往返延迟，直接自动分流到省钱小模型并附带 `x-balancehub-intent-offloaded: 1` 与 `x-balancehub-offloaded-model` 响应头；实时请求流自动标记「意图分流」徽章。
+- **全局与单路由组 24 小时滚动消费预算护栏**：支持全局日消费上限与单路由组独立 24 小时预算上限（USD），超限时按策略执行 `仅告警提醒`（附带 `x-balancehub-budget-warning: 1` / `x-balancehub-group-budget-warning: 1` 响应头与节流系统通知）或 `熔断拦截`（返回 `HTTP 429` 防止 Agent 死循环烧费），并在网关总览页实时展示各组预算进度条。
+- **路由健康巡检与一键优化**：路由编辑器持续对照各中转站最新启停状态、余额与测活/冷却结果，发现失效站点、零余额成员或异常节点排在健康节点之前时，提供一键「停用异常并按健康度重排」入口。
 
 ## 观测、预演与持久化报表
 

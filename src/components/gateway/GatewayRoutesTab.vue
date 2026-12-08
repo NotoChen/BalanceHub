@@ -47,6 +47,7 @@ const props = defineProps<{
   testLoading: boolean;
   routeTestResult: GatewayRouteTestResult | null;
   nodeHealth?: GatewayNodeHealth[];
+  groupSpend24h?: Record<string, number>;
   previewSeed?: {
     model: string;
     protocol: GatewayPreviewProtocol;
@@ -127,7 +128,76 @@ function addRoutingGroup() {
       maxRpm: 0,
       enabled: true,
     })),
+    lightweightModel: null,
+    lightweightMaxChars: 400,
+    dailyBudgetUsd: null,
   });
+}
+
+function groupSpent24h(groupId: string): number {
+  return props.groupSpend24h?.[groupId] ?? 0;
+}
+
+const routeHealthAudit = computed(() => {
+  const byId = new Map(props.providers.map((p) => [p.identity.id, p]));
+  let deadMembers = 0;
+  let zeroBalanceMembers = 0;
+  let cooledFrontMembers = 0;
+  for (const group of props.draft.routingGroups) {
+    if (!group.enabled) continue;
+    let seenHealthyAfterCooled = false;
+    let hasCooled = false;
+    for (const member of group.members) {
+      if (!member.enabled) continue;
+      const provider = byId.get(member.providerId);
+      if (!provider || !provider.runtime.enabled) {
+        deadMembers += 1;
+        continue;
+      }
+      if (provider.quota.known && !provider.quota.unlimited && provider.quota.available <= 0) {
+        zeroBalanceMembers += 1;
+        continue;
+      }
+      const live = nodeHealthByProvider.value.get(member.providerId);
+      if (live?.cooledRemainingSecs != null || provider.runtime.status === "error") {
+        hasCooled = true;
+      } else if (hasCooled) {
+        seenHealthyAfterCooled = true;
+      }
+    }
+    if (seenHealthyAfterCooled) {
+      cooledFrontMembers += 1;
+    }
+  }
+  const totalIssues = deadMembers + zeroBalanceMembers + cooledFrontMembers;
+  return { deadMembers, zeroBalanceMembers, cooledFrontMembers, totalIssues };
+});
+
+function optimizeAllGroupsByHealth() {
+  const byId = new Map(props.providers.map((p) => [p.identity.id, p]));
+  let disabledCount = 0;
+  for (const group of props.draft.routingGroups) {
+    for (const member of group.members) {
+      if (!member.enabled) continue;
+      const provider = byId.get(member.providerId);
+      const isDead = !provider || !provider.runtime.enabled;
+      const isZero =
+        Boolean(provider) &&
+        provider!.quota.known &&
+        !provider!.quota.unlimited &&
+        provider!.quota.available <= 0;
+      if (isDead || isZero) {
+        member.enabled = false;
+        disabledCount += 1;
+      }
+    }
+    sortGroupMembers(group, "health");
+  }
+  Message.success(
+    disabledCount > 0
+      ? `已停用 ${disabledCount} 个失效/零余额成员并按健康度重排全部路由组，请点击「保存配置并热更新」生效`
+      : "已按最新测活状态与延迟重排全部路由组，请点击「保存配置并热更新」生效",
+  );
 }
 
 function removeRoutingGroup(index: number) {
@@ -369,6 +439,23 @@ async function handleImportRoutingPresetFile(event: Event) {
         </div>
       </div>
 
+      <div v-if="routeHealthAudit.totalIssues > 0" class="gateway-audit-banner">
+        <div class="gateway-audit-copy">
+          <ShieldAlert :size="14" />
+          <span>
+            健康巡检发现优化项：
+            <template v-if="routeHealthAudit.deadMembers > 0">{{ routeHealthAudit.deadMembers }} 个已停用/缺失节点</template>
+            <template v-if="routeHealthAudit.deadMembers > 0 && (routeHealthAudit.zeroBalanceMembers > 0 || routeHealthAudit.cooledFrontMembers > 0)"> · </template>
+            <template v-if="routeHealthAudit.zeroBalanceMembers > 0">{{ routeHealthAudit.zeroBalanceMembers }} 个零余额节点</template>
+            <template v-if="routeHealthAudit.zeroBalanceMembers > 0 && routeHealthAudit.cooledFrontMembers > 0"> · </template>
+            <template v-if="routeHealthAudit.cooledFrontMembers > 0">{{ routeHealthAudit.cooledFrontMembers }} 个组存在异常/冷却节点排在健康节点前</template>
+          </span>
+        </div>
+        <a-button size="mini" type="outline" status="warning" @click="optimizeAllGroupsByHealth">
+          一键停用异常并按健康度重排
+        </a-button>
+      </div>
+
       <p v-if="draft.routingGroups.length === 0" class="gateway-muted-note">
         当前未配置路由组：所有请求将自动按「全部已启用且有可用密钥的中转站」按顺序故障转移。新建路由组可针对
         <code>claude-*</code>、<code>gpt-*</code> 定制专属候选池、跨协议互转、低成本或健康度优先策略。
@@ -404,6 +491,49 @@ async function handleImportRoutingPresetFile(event: Event) {
             @update:model-value="updateGroupPatterns(group, String($event))"
           />
         </label>
+
+        <div class="gateway-group-policy-grid">
+          <label class="gateway-field">
+            <span>轻量意图省钱模型（无工具短文本自动分流，留空关闭）</span>
+            <a-auto-complete
+              :model-value="group.lightweightModel ?? ''"
+              :data="availableModelSuggestions"
+              size="small"
+              allow-clear
+              placeholder="如 claude-haiku-4-5 / gpt-4o-mini"
+              @update:model-value="group.lightweightModel = String($event || '').trim() || null"
+            />
+          </label>
+          <label v-if="group.lightweightModel" class="gateway-field gateway-field-narrow">
+            <span>触发字数上限</span>
+            <a-input-number
+              :model-value="group.lightweightMaxChars ?? 400"
+              size="small"
+              :min="64"
+              :max="4000"
+              :step="50"
+              @update:model-value="group.lightweightMaxChars = Number($event) || 400"
+            />
+          </label>
+          <label class="gateway-field gateway-field-narrow">
+            <span>
+              单组 24h 预算 (USD)
+              <em v-if="groupSpent24h(group.id) > 0" class="gateway-group-spend-hint">
+                已用 ${{ groupSpent24h(group.id).toFixed(3) }}
+              </em>
+            </span>
+            <a-input-number
+              :model-value="group.dailyBudgetUsd ?? 0"
+              size="small"
+              :min="0"
+              :max="10000"
+              :step="1"
+              :precision="2"
+              placeholder="0 不限"
+              @update:model-value="group.dailyBudgetUsd = (Number($event) || 0) > 0 ? Number($event) : null"
+            />
+          </label>
+        </div>
 
         <div class="gateway-members">
           <div v-if="group.members.length > 1" class="gateway-members-toolbar">
@@ -1176,6 +1306,49 @@ async function handleImportRoutingPresetFile(event: Event) {
 .gateway-tag.is-ok {
   background: rgba(16, 185, 129, 0.12);
   color: #10b981;
+}
+
+.gateway-audit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.gateway-audit-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #d97706;
+}
+
+.gateway-group-policy-grid {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gateway-group-policy-grid > .gateway-field {
+  flex: 1 1 200px;
+}
+
+.gateway-group-policy-grid > .gateway-field-narrow {
+  flex: 0 1 140px;
+}
+
+.gateway-group-spend-hint {
+  font-style: normal;
+  margin-left: 4px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .gateway-save-bar {

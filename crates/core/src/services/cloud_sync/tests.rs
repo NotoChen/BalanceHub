@@ -831,6 +831,7 @@ fn gateway_routing_syncs_portably_without_overwriting_device_listener() {
             enabled: true,
             ..GatewayMember::default()
         }],
+        ..GatewayRoutingGroup::default()
     }];
     source.settings.gateway.model_aliases = vec![GatewayModelAlias {
         from: "sonnet".to_owned(),

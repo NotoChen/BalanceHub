@@ -25,6 +25,7 @@ use crate::{
         is_local_auth_valid_with_query, json_error, list_gemini_models, list_group_gemini_models,
         list_group_models, list_models, unauthorized_response,
     },
+    intent::should_offload_to_lightweight,
     masking::{mask_request_body, PromptMaskSession},
     router::{resolve_model_alias, select_candidates},
     session::{estimate_anthropic_input_tokens, extract_session_key},
@@ -647,6 +648,7 @@ async fn forward_inference_with_overrides(
                     stream: is_stream,
                     translated: false,
                     sticky_hit: false,
+                    intent_offloaded: false,
                     input_tokens: None,
                     output_tokens: None,
                     cached_tokens: None,
@@ -685,7 +687,7 @@ async fn forward_inference_with_overrides(
         .as_deref()
         .and_then(|key| state.sticky_sessions.lookup(key));
 
-    let plan = select_candidates(
+    let mut plan = select_candidates(
         &data,
         &requested_model,
         &state.cooldowns,
@@ -695,6 +697,131 @@ async fn forward_inference_with_overrides(
         sticky_provider_id.as_deref(),
         forced_group_id.as_deref(),
     );
+
+    let mut group_budget_warning = false;
+    let mut intent_offloaded = false;
+    let mut offloaded_model_name: Option<String> = None;
+
+    if let Some(group) = plan.group_id.as_deref().and_then(|gid| {
+        data.settings
+            .gateway
+            .routing_groups
+            .iter()
+            .find(|g| g.id == gid)
+    }) {
+        // 单路由组 24 小时滚动预算护栏（复用全局 budget_action：仅告警提醒或 429 熔断拦截）。
+        if let Some(group_limit) = group
+            .daily_budget_usd
+            .filter(|limit| limit.is_finite() && *limit > 0.0)
+        {
+            let group_spent_24h = state.telemetry.rolling_24h_group_cost_usd(&group.id);
+            if group_spent_24h >= group_limit {
+                group_budget_warning = true;
+                let group_label = if group.name.trim().is_empty() {
+                    group.id.clone()
+                } else {
+                    group.name.clone()
+                };
+                if data.settings.gateway.failover.notify_on_failover {
+                    let settings_clone = data.settings.clone();
+                    let throttle_key = format!("gateway:group-budget:{}", group.id);
+                    let title = format!("BalanceHub 路由组「{group_label}」触发 24h 预算上限");
+                    let body = format!(
+                        "路由组 **{group_label}** 近 24 小时估算消费 **${group_spent_24h:.4}** 已达到上限 **${group_limit:.2}**（动作：{}）。",
+                        if matches!(
+                            data.settings.gateway.failover.budget_action,
+                            GatewayBudgetAction::Block
+                        ) {
+                            "熔断拦截"
+                        } else {
+                            "仅告警提醒"
+                        }
+                    );
+                    tokio::spawn(async move {
+                        let _ = balancehub_core::services::notifications::send_throttled_system_notification(
+                            &settings_clone,
+                            &throttle_key,
+                            title,
+                            body,
+                        )
+                        .await;
+                    });
+                }
+                if matches!(
+                    data.settings.gateway.failover.budget_action,
+                    GatewayBudgetAction::Block
+                ) {
+                    let error = format!(
+                        "路由组「{group_label}」已触发 24 小时预算上限（已消费 ${group_spent_24h:.4} / 上限 ${group_limit:.2}），可在路由组中调高预算或切为仅告警"
+                    );
+                    state.telemetry.record(GatewayRequestRecord {
+                        id: request_id,
+                        timestamp_ms,
+                        protocol: protocol.as_str().to_string(),
+                        requested_model: plan.requested_model,
+                        resolved_model: plan.resolved_model,
+                        group_id: Some(group.id.clone()),
+                        group_name: Some(group_label),
+                        provider_id: None,
+                        provider_name: None,
+                        status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                        ttft_ms: None,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        failover_count: 0,
+                        failover_chain: Vec::new(),
+                        stream: is_stream,
+                        translated: false,
+                        sticky_hit: false,
+                        intent_offloaded: false,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cached_tokens: None,
+                        estimated_cost_usd: None,
+                        error: Some(error.clone()),
+                    });
+                    return json_error(StatusCode::TOO_MANY_REQUESTS, &error);
+                }
+            }
+        }
+
+        // 借鉴 Magpie 意图分层路由：满足「无工具、无多模态、非深度思考、单/两轮短文本」时零延迟省钱分流。
+        if let Some(lw_raw) = group
+            .lightweight_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if should_offload_to_lightweight(
+                &incoming_headers,
+                parsed_body.as_ref(),
+                protocol,
+                &plan.resolved_model,
+                lw_raw,
+                group.lightweight_max_chars,
+            ) {
+                let offloaded_target = resolve_model_alias(&data.settings.gateway, lw_raw);
+                let mut offloaded_plan = select_candidates(
+                    &data,
+                    &offloaded_target,
+                    &state.cooldowns,
+                    Some(&state.concurrency),
+                    Some(&state.rpm),
+                    &state.rr_counter,
+                    sticky_provider_id.as_deref(),
+                    Some(group.id.as_str()),
+                );
+                if !offloaded_plan.candidates.is_empty() {
+                    offloaded_plan.requested_model = plan.requested_model.clone();
+                    for cand in &mut offloaded_plan.candidates {
+                        cand.target_model = offloaded_target.clone();
+                    }
+                    plan = offloaded_plan;
+                    intent_offloaded = true;
+                    offloaded_model_name = Some(offloaded_target);
+                }
+            }
+        }
+    }
 
     if plan.candidates.is_empty() {
         let error =
@@ -717,6 +844,7 @@ async fn forward_inference_with_overrides(
             stream: is_stream,
             translated: false,
             sticky_hit: false,
+            intent_offloaded,
             input_tokens: None,
             output_tokens: None,
             cached_tokens: None,
@@ -1193,6 +1321,23 @@ async fn forward_inference_with_overrides(
         if budget_warning {
             builder = builder.header("x-balancehub-budget-warning", HeaderValue::from_static("1"));
         }
+        if group_budget_warning {
+            builder = builder.header(
+                "x-balancehub-group-budget-warning",
+                HeaderValue::from_static("1"),
+            );
+        }
+        if intent_offloaded {
+            builder = builder.header(
+                "x-balancehub-intent-offloaded",
+                HeaderValue::from_static("1"),
+            );
+            if let Some(ref model_name) = offloaded_model_name {
+                if let Ok(v) = HeaderValue::from_str(model_name) {
+                    builder = builder.header("x-balancehub-offloaded-model", v);
+                }
+            }
+        }
         if failover_count > 0 {
             if let Ok(v) = HeaderValue::from_str(&failover_count.to_string()) {
                 builder = builder.header("x-balancehub-failovers", v);
@@ -1245,6 +1390,7 @@ async fn forward_inference_with_overrides(
                         stream: false,
                         translated: false,
                         sticky_hit,
+                        intent_offloaded,
                         input_tokens: None,
                         output_tokens: None,
                         cached_tokens: None,
@@ -1281,6 +1427,7 @@ async fn forward_inference_with_overrides(
                             stream: false,
                             translated: false,
                             sticky_hit,
+                            intent_offloaded,
                             input_tokens: usage.input_tokens,
                             output_tokens: usage.output_tokens,
                             cached_tokens: usage.cached_tokens,
@@ -1323,6 +1470,7 @@ async fn forward_inference_with_overrides(
                     stream: true,
                     translated: is_translated,
                     sticky_hit,
+                    intent_offloaded,
                     input_tokens: None,
                     output_tokens: None,
                     cached_tokens: None,
@@ -1399,6 +1547,7 @@ async fn forward_inference_with_overrides(
                         stream: false,
                         translated: is_translated,
                         sticky_hit,
+                        intent_offloaded,
                         input_tokens: None,
                         output_tokens: None,
                         cached_tokens: None,
@@ -1447,6 +1596,7 @@ async fn forward_inference_with_overrides(
                         stream: false,
                         translated: true,
                         sticky_hit,
+                        intent_offloaded,
                         input_tokens: None,
                         output_tokens: None,
                         cached_tokens: None,
@@ -1491,6 +1641,7 @@ async fn forward_inference_with_overrides(
             stream: false,
             translated: is_translated,
             sticky_hit,
+            intent_offloaded,
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cached_tokens: usage.cached_tokens,
@@ -1549,6 +1700,7 @@ async fn forward_inference_with_overrides(
         stream: is_stream,
         translated: false,
         sticky_hit: false,
+        intent_offloaded,
         input_tokens: None,
         output_tokens: None,
         cached_tokens: None,

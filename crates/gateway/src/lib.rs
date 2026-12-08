@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod catalog;
+pub mod intent;
 pub mod masking;
 pub mod router;
 pub mod server;
@@ -219,6 +220,7 @@ impl GatewayManager {
             self.build_node_health(&config, &providers_snapshot, &cooldown_map, &recent_metrics);
         let counts = self.telemetry.counters();
         let today_cost_usd = self.telemetry.rolling_24h_cost_usd();
+        let group_spend_24h = self.telemetry.rolling_24h_group_costs_usd();
         let budget_exceeded = config
             .failover
             .daily_budget_usd
@@ -252,6 +254,7 @@ impl GatewayManager {
             in_flight_requests: self.concurrency.total_in_flight(),
             active_cooldowns,
             node_health,
+            group_spend_24h,
         }
     }
 

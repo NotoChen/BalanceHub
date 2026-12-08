@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub const DEFAULT_GATEWAY_BIND_HOST: &str = "127.0.0.1";
 pub const DEFAULT_GATEWAY_PORT: u16 = 18765;
@@ -191,7 +192,11 @@ impl Default for GatewayMember {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+fn default_lightweight_max_chars() -> u32 {
+    400
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GatewayRoutingGroup {
     pub id: String,
@@ -205,6 +210,16 @@ pub struct GatewayRoutingGroup {
     pub model_patterns: Vec<String>,
     #[serde(default)]
     pub members: Vec<GatewayMember>,
+    /// 借鉴 Magpie 意图分流（可选）：收到「无工具、无多模态、非深度思考、单/两轮短文本」
+    /// 轻量请求时，零延迟自动分流到指定省钱小模型（如 `claude-haiku-4-5` / `gpt-4o-mini`）。
+    #[serde(default)]
+    pub lightweight_model: Option<String>,
+    /// 触发轻量意图分流的非系统消息正文字符上限（默认 400，范围 64..=4000）。
+    #[serde(default = "default_lightweight_max_chars")]
+    pub lightweight_max_chars: u32,
+    /// 单路由组 24 小时滚动消费预算上限（USD，可选）；超限时复用全局 `failover.budget_action`。
+    #[serde(default)]
+    pub daily_budget_usd: Option<f64>,
 }
 
 impl Default for GatewayRoutingGroup {
@@ -216,6 +231,9 @@ impl Default for GatewayRoutingGroup {
             strategy: GatewayRoutingStrategy::Priority,
             model_patterns: Vec::new(),
             members: Vec::new(),
+            lightweight_model: None,
+            lightweight_max_chars: default_lightweight_max_chars(),
+            daily_budget_usd: None,
         }
     }
 }
@@ -410,6 +428,9 @@ pub struct GatewayStatus {
     pub active_cooldowns: Vec<GatewayCooldownInfo>,
     #[serde(default)]
     pub node_health: Vec<GatewayNodeHealth>,
+    /// 按路由组 ID 汇总的近 24 小时滚动估算消费（USD），用于单组预算条展示。
+    #[serde(default)]
+    pub group_spend_24h: HashMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,6 +454,9 @@ pub struct GatewayRequestRecord {
     pub translated: bool,
     #[serde(default)]
     pub sticky_hit: bool,
+    /// 是否由路由组轻量意图分流自动切换至省钱小模型。
+    #[serde(default)]
+    pub intent_offloaded: bool,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,

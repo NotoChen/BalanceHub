@@ -2188,6 +2188,9 @@ export interface GatewayRoutingGroup {
   strategy: GatewayRoutingStrategy;
   modelPatterns: string[];
   members: GatewayMember[];
+  lightweightModel?: string | null;
+  lightweightMaxChars?: number;
+  dailyBudgetUsd?: number | null;
 }
 
 export interface GatewayModelAlias {
@@ -2256,6 +2259,7 @@ export interface GatewayStatus {
   inFlightRequests?: number;
   activeCooldowns: GatewayCooldownInfo[];
   nodeHealth?: GatewayNodeHealth[];
+  groupSpend24h?: Record<string, number>;
 }
 
 export interface GatewayRequestRecord {
@@ -2276,6 +2280,7 @@ export interface GatewayRequestRecord {
   stream: boolean;
   translated: boolean;
   stickyHit?: boolean;
+  intentOffloaded?: boolean;
   inputTokens: number | null;
   outputTokens: number | null;
   cachedTokens: number | null;
