@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { RefreshCw } from "@lucide/vue";
+import { Radio, RefreshCw } from "@lucide/vue";
+import { useGatewayStore } from "../../stores/gateway";
 import type {
   AgentUsageReport,
   AgentUsageReportRequest,
@@ -28,6 +29,19 @@ import "../../styles/modules/usage.css";
 
 const props = defineProps<{ visible: boolean }>();
 const emit = defineEmits<{ close: [] }>();
+const gatewayStore = useGatewayStore();
+
+const gatewaySummaryBadge = computed(() => {
+  const st = gatewayStore.status;
+  if (!st || (!st.running && st.totalRequests === 0)) return null;
+  const cost = st.todayCostUsd ?? 0;
+  return `本地网关报表（24h $${cost.toFixed(cost >= 1 ? 2 : 4)} · 累计 ${st.totalRequests} 次）`;
+});
+
+function openGatewayAnalyticsFromReconcile() {
+  emit("close");
+  gatewayStore.openDrawer("analytics");
+}
 
 const period = ref<UsagePeriod>("7d");
 const loading = ref(false);
@@ -179,6 +193,15 @@ onBeforeUnmount(() => {
         <a-button :loading="loading" aria-label="重新读取用量对账" @click="load">
           <template v-if="!loading" #icon><RefreshCw :size="14" /></template>
           重新统计
+        </a-button>
+        <a-button
+          v-if="gatewaySummaryBadge"
+          type="outline"
+          title="跳转至本地路由网关统计报表，对比本地 Agent 会话与网关代理计费"
+          @click="openGatewayAnalyticsFromReconcile"
+        >
+          <template #icon><Radio :size="14" /></template>
+          {{ gatewaySummaryBadge }}
         </a-button>
       </div>
       <p v-if="error" class="usage-reconciliation-error" role="alert">{{ error }}</p>

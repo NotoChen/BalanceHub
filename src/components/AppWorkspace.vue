@@ -6,6 +6,10 @@ import { getGatewayStatus, isGatewayAvailable, startGateway } from "../api/gatew
 import type { GatewayStatus } from "../stores/provider-types";
 import { useGatewayStore } from "../stores/gateway";
 import { useSettingsStore } from "../stores/settings";
+import {
+  auditGatewayRoutingGroups,
+  listExceededGatewayGroupBudgets,
+} from "./gateway/gatewayFormat";
 import { createVirtualGatewayProvider } from "../utils/gatewayProvider";
 import OAuthWorkspace from "./oauth/OAuthWorkspace.vue";
 import { useOAuthAccountStore } from "../stores/oauth-accounts";
@@ -167,6 +171,19 @@ const inboxAttentionCount = computed(() => {
     total += gatewayStatus.value.activeCooldowns.length;
   }
   if (gatewayStatus.value?.budgetExceeded) {
+    total += 1;
+  }
+  const exceededGroups = listExceededGatewayGroupBudgets(
+    settingsStore.settings.gateway?.routingGroups,
+    gatewayStatus.value?.groupSpend24h,
+  );
+  total += exceededGroups.length;
+  const routeAudit = auditGatewayRoutingGroups(
+    settingsStore.settings.gateway?.routingGroups,
+    props.providers,
+    gatewayStatus.value?.nodeHealth,
+  );
+  if (routeAudit.totalIssues > 0) {
     total += 1;
   }
   return total;
@@ -362,7 +379,7 @@ const emit = defineEmits<{
     :gateway-running="Boolean(gatewayStatus?.running)"
     :gateway-port="gatewayStatus?.port ?? null"
     :gateway-cooldown-count="gatewayStatus?.activeCooldowns?.length ?? 0"
-    :gateway-budget-exceeded="Boolean(gatewayStatus?.budgetExceeded)"
+    :gateway-budget-exceeded="Boolean(gatewayStatus?.budgetExceeded) || listExceededGatewayGroupBudgets(settingsStore.settings.gateway?.routingGroups, gatewayStatus?.groupSpend24h).length > 0"
     :gateway-in-flight="gatewayStatus?.inFlightRequests ?? 0"
     :background-tasks="backgroundTasks"
     :recent-background-tasks="recentBackgroundTasks"

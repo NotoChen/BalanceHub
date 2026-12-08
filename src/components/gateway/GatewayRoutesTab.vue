@@ -28,6 +28,7 @@ import type {
 } from "../../stores/provider-types";
 import { providerApiKeyDisplayName } from "../../utils/provider-display";
 import {
+  auditGatewayRoutingGroups,
   GATEWAY_STRATEGY_OPTIONS,
   type GatewayPreviewProtocol,
   providerDisplayName,
@@ -138,40 +139,13 @@ function groupSpent24h(groupId: string): number {
   return props.groupSpend24h?.[groupId] ?? 0;
 }
 
-const routeHealthAudit = computed(() => {
-  const byId = new Map(props.providers.map((p) => [p.identity.id, p]));
-  let deadMembers = 0;
-  let zeroBalanceMembers = 0;
-  let cooledFrontMembers = 0;
-  for (const group of props.draft.routingGroups) {
-    if (!group.enabled) continue;
-    let seenHealthyAfterCooled = false;
-    let hasCooled = false;
-    for (const member of group.members) {
-      if (!member.enabled) continue;
-      const provider = byId.get(member.providerId);
-      if (!provider || !provider.runtime.enabled) {
-        deadMembers += 1;
-        continue;
-      }
-      if (provider.quota.known && !provider.quota.unlimited && provider.quota.available <= 0) {
-        zeroBalanceMembers += 1;
-        continue;
-      }
-      const live = nodeHealthByProvider.value.get(member.providerId);
-      if (live?.cooledRemainingSecs != null || provider.runtime.status === "error") {
-        hasCooled = true;
-      } else if (hasCooled) {
-        seenHealthyAfterCooled = true;
-      }
-    }
-    if (seenHealthyAfterCooled) {
-      cooledFrontMembers += 1;
-    }
-  }
-  const totalIssues = deadMembers + zeroBalanceMembers + cooledFrontMembers;
-  return { deadMembers, zeroBalanceMembers, cooledFrontMembers, totalIssues };
-});
+const routeHealthAudit = computed(() =>
+  auditGatewayRoutingGroups(
+    props.draft.routingGroups,
+    props.providers,
+    props.nodeHealth,
+  ),
+);
 
 function optimizeAllGroupsByHealth() {
   const byId = new Map(props.providers.map((p) => [p.identity.id, p]));

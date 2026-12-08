@@ -770,6 +770,7 @@ impl TelemetryStore {
         let mut failed_requests = 0u64;
         let mut sticky_hit_requests = 0u64;
         let mut translated_requests = 0u64;
+        let mut intent_offloaded_requests = 0u64;
         let mut total_input_tokens = 0u64;
         let mut total_output_tokens = 0u64;
         let mut total_cached_tokens = 0u64;
@@ -797,6 +798,9 @@ impl TelemetryStore {
             }
             if rec.translated {
                 translated_requests += 1;
+            }
+            if rec.intent_offloaded {
+                intent_offloaded_requests += 1;
             }
             let input = rec.input_tokens.unwrap_or(0);
             let output = rec.output_tokens.unwrap_or(0);
@@ -875,6 +879,7 @@ impl TelemetryStore {
             failed_requests,
             sticky_hit_requests,
             translated_requests,
+            intent_offloaded_requests,
             total_input_tokens,
             total_output_tokens,
             total_cached_tokens,

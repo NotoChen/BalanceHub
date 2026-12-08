@@ -191,22 +191,30 @@ pub fn translate_gemini_to_openai_request(
         );
     }
 
+    let is_reasoning = crate::translate::is_openai_reasoning_model(target_model);
     if let Some(gen_cfg) = obj
         .get("generationConfig")
         .or_else(|| obj.get("generation_config"))
         .and_then(Value::as_object)
     {
-        if let Some(temp) = gen_cfg.get("temperature") {
-            out.insert("temperature".to_string(), temp.clone());
-        }
-        if let Some(top_p) = gen_cfg.get("topP").or_else(|| gen_cfg.get("top_p")) {
-            out.insert("top_p".to_string(), top_p.clone());
+        if !is_reasoning {
+            if let Some(temp) = gen_cfg.get("temperature") {
+                out.insert("temperature".to_string(), temp.clone());
+            }
+            if let Some(top_p) = gen_cfg.get("topP").or_else(|| gen_cfg.get("top_p")) {
+                out.insert("top_p".to_string(), top_p.clone());
+            }
         }
         if let Some(max_tok) = gen_cfg
             .get("maxOutputTokens")
             .or_else(|| gen_cfg.get("max_output_tokens"))
         {
-            out.insert("max_tokens".to_string(), max_tok.clone());
+            let key = if is_reasoning {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            out.insert(key.to_string(), max_tok.clone());
         }
         if let Some(stops) = gen_cfg
             .get("stopSequences")

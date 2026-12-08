@@ -1,5 +1,7 @@
 import type {
   GatewayConfig,
+  GatewayNodeHealth,
+  GatewayRoutingGroup,
   GatewayRoutingStrategy,
   Provider,
 } from "../../stores/provider-types";
@@ -184,6 +186,83 @@ export function providerSummaryBadge(
     return { text: `${sym}${found.quota.available.toFixed(2)}`, tone };
   }
   return { text: tone === "error" ? "异常" : "可用", tone };
+}
+
+export interface GatewayRouteHealthAudit {
+  deadMembers: number;
+  zeroBalanceMembers: number;
+  cooledFrontMembers: number;
+  totalIssues: number;
+}
+
+export function auditGatewayRoutingGroups(
+  routingGroups: GatewayRoutingGroup[] | undefined,
+  providers: Provider[],
+  nodeHealth?: GatewayNodeHealth[],
+): GatewayRouteHealthAudit {
+  const byId = new Map(providers.map((p) => [p.identity.id, p]));
+  const healthById = new Map((nodeHealth ?? []).map((item) => [item.providerId, item]));
+  let deadMembers = 0;
+  let zeroBalanceMembers = 0;
+  let cooledFrontMembers = 0;
+  for (const group of routingGroups ?? []) {
+    if (!group.enabled) continue;
+    let seenHealthyAfterCooled = false;
+    let hasCooled = false;
+    for (const member of group.members) {
+      if (!member.enabled) continue;
+      const provider = byId.get(member.providerId);
+      if (!provider || !provider.runtime.enabled) {
+        deadMembers += 1;
+        continue;
+      }
+      if (provider.quota.known && !provider.quota.unlimited && provider.quota.available <= 0) {
+        zeroBalanceMembers += 1;
+        continue;
+      }
+      const live = healthById.get(member.providerId);
+      if (live?.cooledRemainingSecs != null || provider.runtime.status === "error") {
+        hasCooled = true;
+      } else if (hasCooled) {
+        seenHealthyAfterCooled = true;
+      }
+    }
+    if (seenHealthyAfterCooled) {
+      cooledFrontMembers += 1;
+    }
+  }
+  const totalIssues = deadMembers + zeroBalanceMembers + cooledFrontMembers;
+  return { deadMembers, zeroBalanceMembers, cooledFrontMembers, totalIssues };
+}
+
+export interface GatewayExceededGroupBudget {
+  id: string;
+  name: string;
+  spent: number;
+  limit: number;
+}
+
+export function listExceededGatewayGroupBudgets(
+  routingGroups: GatewayRoutingGroup[] | undefined,
+  groupSpend24h?: Record<string, number>,
+): GatewayExceededGroupBudget[] {
+  if (!routingGroups?.length || !groupSpend24h) return [];
+  const exceeded: GatewayExceededGroupBudget[] = [];
+  for (const group of routingGroups) {
+    if (!group.enabled) continue;
+    const limit = group.dailyBudgetUsd;
+    if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) continue;
+    const spent = groupSpend24h[group.id] ?? 0;
+    if (spent >= limit) {
+      exceeded.push({
+        id: group.id,
+        name: group.name || group.id,
+        spent,
+        limit,
+      });
+    }
+  }
+  return exceeded;
 }
 
 function escapeCsvCell(value: unknown): string {

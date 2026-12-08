@@ -1307,6 +1307,9 @@ async fn forward_inference_with_overrides(
         } else if let Some(ct) = content_type {
             builder = builder.header("content-type", ct);
         }
+        if let Ok(v) = HeaderValue::from_str(&request_id) {
+            builder = builder.header("x-balancehub-request-id", v);
+        }
         if let Ok(v) = HeaderValue::from_str(&provider_id) {
             builder = builder.header("x-balancehub-provider-id", v);
         }
@@ -1682,6 +1685,7 @@ async fn forward_inference_with_overrides(
             .await;
         });
     }
+    let err_request_id = request_id.clone();
     state.telemetry.record(GatewayRequestRecord {
         id: request_id,
         timestamp_ms,
@@ -1710,6 +1714,9 @@ async fn forward_inference_with_overrides(
 
     if let Some(body) = last_error_body {
         let mut builder = Response::builder().status(last_status);
+        if let Ok(v) = HeaderValue::from_str(&err_request_id) {
+            builder = builder.header("x-balancehub-request-id", v);
+        }
         if let Some(ct) = last_error_content_type {
             builder = builder.header("content-type", ct);
         }
@@ -1717,5 +1724,9 @@ async fn forward_inference_with_overrides(
             .body(Body::from(body))
             .unwrap_or_else(|_| json_error(last_status, &last_error_message));
     }
-    json_error(last_status, &last_error_message)
+    let mut err_resp = json_error(last_status, &last_error_message);
+    if let Ok(v) = HeaderValue::from_str(&err_request_id) {
+        err_resp.headers_mut().insert("x-balancehub-request-id", v);
+    }
+    err_resp
 }

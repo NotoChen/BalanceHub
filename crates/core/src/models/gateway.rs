@@ -562,6 +562,8 @@ pub struct GatewayAnalytics {
     pub failed_requests: u64,
     pub sticky_hit_requests: u64,
     pub translated_requests: u64,
+    #[serde(default)]
+    pub intent_offloaded_requests: u64,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
     pub total_cached_tokens: u64,

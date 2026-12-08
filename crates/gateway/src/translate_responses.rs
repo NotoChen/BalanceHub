@@ -50,6 +50,7 @@ pub fn translate_responses_to_chat_request(
             .to_string()
     };
 
+    let is_reasoning = crate::translate::is_openai_reasoning_model(&model);
     let mut out = Map::new();
     out.insert("model".to_string(), Value::String(model));
     out.insert("messages".to_string(), Value::Array(messages));
@@ -59,13 +60,20 @@ pub fn translate_responses_to_chat_request(
         .or_else(|| obj.get("max_tokens"))
         .and_then(Value::as_u64)
     {
-        out.insert("max_tokens".to_string(), Value::from(max_tokens));
+        let key = if is_reasoning {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        out.insert(key.to_string(), Value::from(max_tokens));
     }
-    if let Some(temp) = obj.get("temperature") {
-        out.insert("temperature".to_string(), temp.clone());
-    }
-    if let Some(top_p) = obj.get("top_p") {
-        out.insert("top_p".to_string(), top_p.clone());
+    if !is_reasoning {
+        if let Some(temp) = obj.get("temperature") {
+            out.insert("temperature".to_string(), temp.clone());
+        }
+        if let Some(top_p) = obj.get("top_p") {
+            out.insert("top_p".to_string(), top_p.clone());
+        }
     }
     if let Some(stream) = obj.get("stream").and_then(Value::as_bool) {
         out.insert("stream".to_string(), Value::Bool(stream));

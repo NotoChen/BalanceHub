@@ -4,6 +4,25 @@ use std::collections::BTreeMap;
 use crate::upstream::GatewayProtocol;
 use crate::usage::{extract_usage_from_value, ExtractedUsage};
 
+/// 判断目标 OpenAI 模型是否属于推理系列（`o1` / `o3` / `o4` / `gpt-5`，不含 `gpt-5-chat*`）。
+/// 这些模型在 OpenAI Chat Completions 接口中要求使用 `max_completion_tokens` 且拒绝自定义 `temperature` / `top_p`。
+pub fn is_openai_reasoning_model(model: &str) -> bool {
+    let trimmed = model.trim().to_ascii_lowercase();
+    let base = trimmed.rsplit('/').next().unwrap_or(&trimmed);
+    if base.starts_with("gpt-5-chat") {
+        return false;
+    }
+    base == "o1"
+        || base.starts_with("o1-")
+        || base == "o3"
+        || base.starts_with("o3-")
+        || base == "o4"
+        || base.starts_with("o4-")
+        || base == "gpt-5"
+        || base.starts_with("gpt-5-")
+        || base.starts_with("gpt-5.")
+}
+
 /// 将 Anthropic Messages 请求体无损转换为 OpenAI Chat Completions 请求体。
 /// 支持系统提示、多模态文本块、`tool_use` / `tool_result`、工具定义与 `tool_choice`。
 pub fn translate_anthropic_to_openai_request(
@@ -137,18 +156,26 @@ pub fn translate_anthropic_to_openai_request(
         }
     }
 
+    let is_reasoning = is_openai_reasoning_model(&model);
     let mut out = Map::new();
     out.insert("model".to_string(), Value::String(model));
     out.insert("messages".to_string(), Value::Array(out_messages));
 
     if let Some(max_tokens) = obj.get("max_tokens").and_then(Value::as_u64) {
-        out.insert("max_tokens".to_string(), json!(max_tokens));
+        let key = if is_reasoning {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        out.insert(key.to_string(), json!(max_tokens));
     }
-    if let Some(temp) = obj.get("temperature") {
-        out.insert("temperature".to_string(), temp.clone());
-    }
-    if let Some(top_p) = obj.get("top_p") {
-        out.insert("top_p".to_string(), top_p.clone());
+    if !is_reasoning {
+        if let Some(temp) = obj.get("temperature") {
+            out.insert("temperature".to_string(), temp.clone());
+        }
+        if let Some(top_p) = obj.get("top_p") {
+            out.insert("top_p".to_string(), top_p.clone());
+        }
     }
     if let Some(stops) = obj.get("stop_sequences") {
         out.insert("stop".to_string(), stops.clone());
@@ -1371,5 +1398,42 @@ mod tests {
         assert!(anth_val.get("temperature").is_none());
         assert_eq!(anth_val["system"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(anth_val["tools"][2]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn openai_reasoning_models_use_max_completion_tokens_and_omit_sampling_params() {
+        assert!(is_openai_reasoning_model("gpt-5"));
+        assert!(is_openai_reasoning_model("openai/gpt-5.4-codex"));
+        assert!(is_openai_reasoning_model("o3-mini"));
+        assert!(is_openai_reasoning_model("o4-mini"));
+        assert!(!is_openai_reasoning_model("gpt-5-chat-latest"));
+        assert!(!is_openai_reasoning_model("gpt-4o"));
+        assert!(!is_openai_reasoning_model("deepseek-reasoner"));
+
+        let req = json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 4096,
+            "temperature": 0.6,
+            "top_p": 0.9,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let reasoning_bytes =
+            translate_anthropic_to_openai_request(&serde_json::to_vec(&req).unwrap(), "gpt-5")
+                .unwrap();
+        let reasoning_val: Value = serde_json::from_slice(&reasoning_bytes).unwrap();
+        assert_eq!(reasoning_val["max_completion_tokens"], 4096);
+        assert!(reasoning_val.get("max_tokens").is_none());
+        assert!(reasoning_val.get("temperature").is_none());
+        assert!(reasoning_val.get("top_p").is_none());
+
+        let classic_bytes = translate_anthropic_to_openai_request(
+            &serde_json::to_vec(&req).unwrap(),
+            "gpt-5-chat-latest",
+        )
+        .unwrap();
+        let classic_val: Value = serde_json::from_slice(&classic_bytes).unwrap();
+        assert_eq!(classic_val["max_tokens"], 4096);
+        assert_eq!(classic_val["temperature"], 0.6);
+        assert_eq!(classic_val["top_p"], 0.9);
     }
 }

@@ -2367,6 +2367,7 @@ export interface GatewayAnalytics {
   failedRequests: number;
   stickyHitRequests: number;
   translatedRequests: number;
+  intentOffloadedRequests?: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCachedTokens: number;

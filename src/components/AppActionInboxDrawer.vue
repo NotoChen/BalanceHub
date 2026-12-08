@@ -17,6 +17,10 @@ import { useAgentLifecycleStore } from "../stores/agent-lifecycle";
 import { useGatewayStore } from "../stores/gateway";
 import { useSettingsStore } from "../stores/settings";
 import {
+  auditGatewayRoutingGroups,
+  listExceededGatewayGroupBudgets,
+} from "./gateway/gatewayFormat";
+import {
   providerCardErrorLabel,
   providerCardStatusTone,
   providerCardTitle,
@@ -62,6 +66,21 @@ const gatewayBudgetAlert = computed(() => {
     blocking: settingsStore.settings.gateway?.failover?.budgetAction === "block",
   };
 });
+
+const gatewayGroupBudgetAlerts = computed(() =>
+  listExceededGatewayGroupBudgets(
+    settingsStore.settings.gateway?.routingGroups,
+    gatewayStore.status?.groupSpend24h,
+  ),
+);
+
+const gatewayRouteHealthAudit = computed(() =>
+  auditGatewayRoutingGroups(
+    settingsStore.settings.gateway?.routingGroups,
+    props.providers,
+    gatewayStore.status?.nodeHealth,
+  ),
+);
 
 function boundAgentsForProvider(providerId: string): AgentCliKind[] {
   const kinds = new Set<AgentCliKind>();
@@ -138,7 +157,9 @@ const totalCount = computed(
     + exhaustedProviders.value.length
     + updatableAgents.value.length
     + (props.gatewayCooldowns?.length ?? 0)
-    + (gatewayBudgetAlert.value ? 1 : 0),
+    + (gatewayBudgetAlert.value ? 1 : 0)
+    + gatewayGroupBudgetAlerts.value.length
+    + (gatewayRouteHealthAudit.value.totalIssues > 0 ? 1 : 0),
 );
 
 function runAndMaybeClose(fn: () => void, shouldClose = false) {
@@ -320,12 +341,12 @@ function runAndMaybeClose(fn: () => void, shouldClose = false) {
             </li>
           </ul>
         </section>
-        <!-- 5. 本地网关日预算超限 -->
-        <section v-if="gatewayBudgetAlert" class="action-inbox-section">
+        <!-- 5. 本地网关日预算超限（全局与单路由组） -->
+        <section v-if="gatewayBudgetAlert || gatewayGroupBudgetAlerts.length" class="action-inbox-section">
           <header class="action-inbox-section-head">
             <span class="action-inbox-section-title is-error">
               <Radio :size="15" aria-hidden="true" />
-              本地网关日预算已超限
+              本地网关 24h 预算超限
             </span>
             <a-button
               size="mini"
@@ -335,11 +356,56 @@ function runAndMaybeClose(fn: () => void, shouldClose = false) {
             >调整预算</a-button>
           </header>
           <ul class="action-inbox-list">
-            <li class="action-inbox-item is-compact">
+            <li v-if="gatewayBudgetAlert" class="action-inbox-item is-compact">
               <div class="action-inbox-item-main">
-                <strong>24h 消费 ${{ gatewayBudgetAlert.spent.toFixed(4) }} / 上限 ${{ gatewayBudgetAlert.limit.toFixed(2) }}</strong>
+                <strong>全局 24h 消费 ${{ gatewayBudgetAlert.spent.toFixed(4) }} / 上限 ${{ gatewayBudgetAlert.limit.toFixed(2) }}</strong>
                 <p class="action-inbox-item-sub is-error">
                   {{ gatewayBudgetAlert.blocking ? "当前处于 429 熔断拦截状态，新请求将被拒绝" : "当前为仅告警模式，请求仍继续放行" }}
+                </p>
+              </div>
+            </li>
+            <li v-for="group in gatewayGroupBudgetAlerts" :key="group.id" class="action-inbox-item is-compact">
+              <div class="action-inbox-item-main">
+                <strong>路由组「{{ group.name }}」已消费 ${{ group.spent.toFixed(4) }} / 上限 ${{ group.limit.toFixed(2) }}</strong>
+                <p class="action-inbox-item-sub is-error">
+                  {{ settingsStore.settings.gateway?.failover?.budgetAction === "block" ? "该组已触发 429 熔断拦截，其他路由组不受影响" : "该组已触发超限告警，请求继续放行" }}
+                </p>
+              </div>
+              <div class="action-inbox-item-actions">
+                <a-button
+                  size="mini"
+                  type="text"
+                  @click="runAndMaybeClose(() => gatewayStore.openNodeLogs(group.name), true)"
+                >日志</a-button>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <!-- 5.5 网关路由健康漂移 -->
+        <section v-if="gatewayRouteHealthAudit.totalIssues > 0" class="action-inbox-section">
+          <header class="action-inbox-section-head">
+            <span class="action-inbox-section-title is-warn">
+              <Radio :size="15" aria-hidden="true" />
+              路由组健康巡检待优化
+            </span>
+            <a-button
+              size="mini"
+              type="outline"
+              status="warning"
+              @click="runAndMaybeClose(() => gatewayStore.openDrawer('routing'), true)"
+            >去巡检优化</a-button>
+          </header>
+          <ul class="action-inbox-list">
+            <li class="action-inbox-item is-compact">
+              <div class="action-inbox-item-main">
+                <strong>发现 {{ gatewayRouteHealthAudit.totalIssues }} 处路由配置漂移</strong>
+                <p class="action-inbox-item-sub">
+                  <template v-if="gatewayRouteHealthAudit.deadMembers > 0">{{ gatewayRouteHealthAudit.deadMembers }} 个停用/缺失节点</template>
+                  <template v-if="gatewayRouteHealthAudit.deadMembers > 0 && (gatewayRouteHealthAudit.zeroBalanceMembers > 0 || gatewayRouteHealthAudit.cooledFrontMembers > 0)"> · </template>
+                  <template v-if="gatewayRouteHealthAudit.zeroBalanceMembers > 0">{{ gatewayRouteHealthAudit.zeroBalanceMembers }} 个零余额节点</template>
+                  <template v-if="gatewayRouteHealthAudit.zeroBalanceMembers > 0 && gatewayRouteHealthAudit.cooledFrontMembers > 0"> · </template>
+                  <template v-if="gatewayRouteHealthAudit.cooledFrontMembers > 0">{{ gatewayRouteHealthAudit.cooledFrontMembers }} 个组异常节点排在健康节点前</template>
                 </p>
               </div>
             </li>

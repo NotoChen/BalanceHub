@@ -24,7 +24,7 @@ const emit = defineEmits<{
 }>();
 
 const searchText = ref("");
-const filterMode = ref<"all" | "ok" | "failover" | "error" | "sticky" | "translated">("all");
+const filterMode = ref<"all" | "ok" | "failover" | "error" | "sticky" | "translated" | "offloaded">("all");
 const sortMode = ref<"newest" | "slowest" | "costliest">("newest");
 const paused = ref(false);
 const frozenLogs = ref<GatewayRequestRecord[]>([]);
@@ -74,7 +74,7 @@ function buildDiagnostics(rec: GatewayRequestRecord): string {
   const lines = [
     `Request ID: ${rec.id}`,
     `Time: ${new Date(rec.timestampMs).toISOString()}`,
-    `Protocol: ${rec.protocol} (stream=${rec.stream}, translated=${rec.translated}, sticky=${Boolean(rec.stickyHit)})`,
+    `Protocol: ${rec.protocol} (stream=${rec.stream}, translated=${rec.translated}, sticky=${Boolean(rec.stickyHit)}, intentOffloaded=${Boolean(rec.intentOffloaded)})`,
     `Model: ${rec.requestedModel} -> ${rec.resolvedModel}`,
     `Route: group=${rec.groupName || "默认池"}, provider=${rec.providerName || "未命中"} (${rec.providerId || "-"})`,
     `Status: HTTP ${rec.statusCode} · TTFT=${rec.ttftMs ?? "-"}ms · Total=${rec.durationMs}ms`,
@@ -109,6 +109,7 @@ function exportLogsCsv() {
       "流式",
       "跨协议",
       "粘性命中",
+      "意图分流",
       "输入Tokens",
       "输出Tokens",
       "缓存Tokens",
@@ -130,6 +131,7 @@ function exportLogsCsv() {
       rec.stream ? "1" : "0",
       rec.translated ? "1" : "0",
       rec.stickyHit ? "1" : "0",
+      rec.intentOffloaded ? "1" : "0",
       rec.inputTokens ?? "",
       rec.outputTokens ?? "",
       rec.cachedTokens ?? "",
@@ -148,8 +150,10 @@ const filteredLogs = computed(() => {
     if (filterMode.value === "error" && isOk) return false;
     if (filterMode.value === "sticky" && !rec.stickyHit) return false;
     if (filterMode.value === "translated" && !rec.translated) return false;
+    if (filterMode.value === "offloaded" && !rec.intentOffloaded) return false;
     if (!q) return true;
     return (
+      rec.id.toLowerCase().includes(q) ||
       rec.resolvedModel.toLowerCase().includes(q) ||
       rec.requestedModel.toLowerCase().includes(q) ||
       (rec.providerName ?? "").toLowerCase().includes(q) ||
@@ -171,6 +175,7 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
   { key: "ok", label: "成功" },
   { key: "failover", label: "故障转移" },
   { key: "sticky", label: "粘性命中" },
+  { key: "offloaded", label: "意图分流" },
   { key: "translated", label: "跨协议" },
   { key: "error", label: "异常" },
 ];
@@ -183,7 +188,7 @@ const filterOptions: { key: typeof filterMode.value; label: string }[] = [
         v-model="searchText"
         size="small"
         allow-clear
-        placeholder="按模型、中转站、路由组或错误信息筛选…"
+        placeholder="按模型、中转站、路由组、请求 ID 或错误信息筛选…"
       />
       <a-button
         size="mini"

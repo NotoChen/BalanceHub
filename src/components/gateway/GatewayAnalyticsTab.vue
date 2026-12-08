@@ -160,7 +160,12 @@ function exportAnalyticsCsv() {
       <div class="gateway-kpi">
         <span>估算总费用</span>
         <strong>{{ formatGatewayUsd(analytics?.totalCostUsd) }}</strong>
-        <small>跨协议 {{ analytics?.translatedRequests ?? 0 }} 次</small>
+        <small>
+          跨协议 {{ analytics?.translatedRequests ?? 0 }} 次
+          <template v-if="(analytics?.intentOffloadedRequests ?? 0) > 0">
+            · 意图分流 {{ analytics?.intentOffloadedRequests }} 次
+          </template>
+        </small>
       </div>
     </div>
 
