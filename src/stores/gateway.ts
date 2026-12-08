@@ -101,6 +101,7 @@ export const useGatewayStore = defineStore("gateway", () => {
       upstreamProtocol: "passthrough",
       weight: 1,
       maxConcurrency: 0,
+      maxRpm: 0,
       enabled: true,
     });
 
@@ -155,6 +156,7 @@ export const useGatewayStore = defineStore("gateway", () => {
         upstreamProtocol: "passthrough",
         weight: 1,
         maxConcurrency: 0,
+        maxRpm: 0,
         enabled: true,
       });
       added += 1;

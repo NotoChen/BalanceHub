@@ -46,9 +46,9 @@ use crate::{
     },
     upstream::{
         build_upstream_client, build_upstream_headers, classify_upstream_failure,
-        detect_fake_200_stream_error, parse_retry_after_secs, prepare_passthrough_body,
-        resolve_gemini_upstream_url, resolve_upstream_api_key, resolve_upstream_url,
-        GatewayProtocol, UpstreamFailureKind,
+        detect_fake_200_stream_error, parse_retry_after_from_body, parse_retry_after_secs,
+        prepare_passthrough_body, resolve_gemini_upstream_url, resolve_upstream_api_key,
+        resolve_upstream_url, GatewayProtocol, UpstreamFailureKind,
     },
     usage::{estimate_cost_usd, extract_usage_from_value, ExtractedUsage, SseUsageTracker},
 };
@@ -1486,6 +1486,13 @@ async fn forward_inference_with_overrides(
             };
             let err_bytes = err_resp.bytes().await.unwrap_or_default();
             let failure_kind = classify_upstream_failure(status_u16, &err_bytes);
+            let retry_after_secs = retry_after_secs.or_else(|| {
+                if failure_kind == UpstreamFailureKind::RateLimited {
+                    parse_retry_after_from_body(&err_bytes)
+                } else {
+                    None
+                }
+            });
             if failure_kind.should_failover() {
                 let reason = match (failure_kind, retry_after_secs) {
                     (UpstreamFailureKind::RateLimited, Some(secs)) => {

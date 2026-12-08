@@ -338,7 +338,7 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
         <a-button size="mini" type="outline" @click="emit('clearCooldowns')">立即解除全部冷却</a-button>
       </div>
       <div class="gateway-cooldown-list">
-        <div v-for="item in status?.activeCooldowns" :key="item.providerId" class="gateway-cooldown-item">
+        <div v-for="item in status?.activeCooldowns" :key="`${item.providerId}:${item.reason}`" class="gateway-cooldown-item">
           <div>
             <strong>{{ item.providerName }}</strong>
             <span>{{ item.reason }}</span>

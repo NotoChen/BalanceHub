@@ -552,6 +552,129 @@ fn parse_go_duration_secs(raw: &str) -> Option<u64> {
     Some(total_secs.ceil() as u64)
 }
 
+/// 从上游 429/529 错误正文解析建议等待秒数（兜底代理层剥离 `Retry-After` 头时的场景，范围裁剪至 3..=900 秒）：
+/// 1. JSON 数值字段：`retry_after` / `retryAfter` / `error.retry_after` / `error.retryAfter`
+/// 2. Google Gemini `google.rpc.RetryInfo`：`error.details[*].retryDelay`（如 `"38s"`）
+/// 3. 自然语言提示：`"Please try again in 12.5s"` / `"try again in 1m10s"` / `"try again in 20 seconds"` / `"请在 15 秒后重试"`
+pub fn parse_retry_after_from_body(body: &[u8]) -> Option<u64> {
+    if body.is_empty() {
+        return None;
+    }
+    let slice = &body[..body.len().min(4096)];
+    if let Ok(val) = serde_json::from_slice::<Value>(slice) {
+        for candidate in [
+            val.get("retry_after"),
+            val.get("retryAfter"),
+            val.pointer("/error/retry_after"),
+            val.pointer("/error/retryAfter"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(secs) = parse_json_retry_value(candidate) {
+                return Some(secs.clamp(3, 900));
+            }
+        }
+        if let Some(details) = val.pointer("/error/details").and_then(Value::as_array) {
+            for item in details {
+                if let Some(delay) = item.get("retryDelay") {
+                    if let Some(secs) = parse_json_retry_value(delay) {
+                        return Some(secs.clamp(3, 900));
+                    }
+                }
+            }
+        }
+    }
+
+    let text = std::str::from_utf8(slice).ok()?;
+    let lower = text.to_ascii_lowercase();
+    for marker in ["try again in ", "retry in ", "retry after ", "wait "] {
+        if let Some(idx) = lower.find(marker) {
+            let tail = lower[idx + marker.len()..].trim_start();
+            if let Some(secs) = parse_leading_duration_or_seconds(tail) {
+                return Some(secs.clamp(3, 900));
+            }
+        }
+    }
+    if let Some(idx) = text.find("请在") {
+        let tail = text[idx + "请在".len()..].trim_start();
+        if let Some(secs) = parse_leading_chinese_seconds(tail) {
+            return Some(secs.clamp(3, 900));
+        }
+    }
+    None
+}
+
+fn parse_json_retry_value(v: &Value) -> Option<u64> {
+    if let Some(num) = v.as_f64() {
+        if num.is_finite() && num > 0.0 {
+            return Some(num.ceil() as u64);
+        }
+    }
+    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(num) = s.parse::<f64>() {
+            if num.is_finite() && num > 0.0 {
+                return Some(num.ceil() as u64);
+            }
+        }
+        if let Some(secs) = parse_go_duration_secs(s) {
+            return Some(secs);
+        }
+    }
+    None
+}
+
+fn parse_leading_duration_or_seconds(tail: &str) -> Option<u64> {
+    let raw_token: String = tail
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
+        .collect();
+    let token = raw_token.trim_end_matches('.');
+    if token.is_empty() {
+        return None;
+    }
+    if let Some(secs) = parse_go_duration_secs(token) {
+        return Some(secs);
+    }
+    let num = token.parse::<f64>().ok()?;
+    if !num.is_finite() || num <= 0.0 {
+        return None;
+    }
+    let rest = tail[token.len()..].trim_start();
+    if rest.starts_with("second") || rest.starts_with("sec") {
+        return Some(num.ceil() as u64);
+    }
+    if rest.starts_with("minute") || rest.starts_with("min") {
+        return Some((num * 60.0).ceil() as u64);
+    }
+    if rest.starts_with("millisecond") {
+        return Some((num / 1000.0).ceil().max(1.0) as u64);
+    }
+    None
+}
+
+fn parse_leading_chinese_seconds(tail: &str) -> Option<u64> {
+    let num_str: String = tail
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if num_str.is_empty() {
+        return None;
+    }
+    let num = num_str.parse::<f64>().ok()?;
+    if !num.is_finite() || num <= 0.0 {
+        return None;
+    }
+    let rest = tail[num_str.len()..].trim_start();
+    if rest.starts_with('秒') {
+        return Some(num.ceil() as u64);
+    }
+    if rest.starts_with("分钟") {
+        return Some((num * 60.0).ceil() as u64);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,5 +811,47 @@ mod tests {
             HeaderValue::from_static("400ms"),
         );
         assert_eq!(parse_retry_after_secs_at(&h4, now), Some(3));
+    }
+
+    #[test]
+    fn parses_retry_after_from_openai_gemini_and_relay_bodies() {
+        assert_eq!(
+            parse_retry_after_from_body(br#"{"error":{"retry_after":27}}"#),
+            Some(27)
+        );
+        assert_eq!(
+            parse_retry_after_from_body(
+                br#"{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"38s"}]}}"#
+            ),
+            Some(38)
+        );
+        assert_eq!(
+            parse_retry_after_from_body(
+                br#"{"error":{"message":"Rate limit reached for gpt-4o. Please try again in 1m10s."}}"#
+            ),
+            Some(70)
+        );
+        assert_eq!(
+            parse_retry_after_from_body(
+                br#"{"error":{"message":"Rate limit reached. Please try again in 12.5s."}}"#
+            ),
+            Some(13)
+        );
+        assert_eq!(
+            parse_retry_after_from_body(
+                br#"{"error":{"message":"Too many requests, please retry in 14 seconds"}}"#
+            ),
+            Some(14)
+        );
+        assert_eq!(
+            parse_retry_after_from_body(
+                r#"{"error":{"message":"请求过于频繁，请在 15 秒后重试"}}"#.as_bytes()
+            ),
+            Some(15)
+        );
+        assert_eq!(
+            parse_retry_after_from_body(br#"{"error":{"message":"invalid api key"}}"#),
+            None
+        );
     }
 }

@@ -11,6 +11,7 @@ import {
   Power,
   Radio,
   RefreshCw,
+  RotateCcw,
   Terminal,
 } from "@lucide/vue";
 import type { Provider } from "../stores/providers";
@@ -60,6 +61,9 @@ const showLaunchCli = computed(() =>
 const gatewayStore = useGatewayStore();
 const providerGatewayGroups = computed(() =>
   props.provider ? gatewayStore.providerGroupNames(props.provider.identity.id) : [],
+);
+const providerGatewayCooldown = computed(() =>
+  props.provider ? gatewayStore.providerCooldown(props.provider.identity.id) : null,
 );
 const canAddToGateway = computed(() =>
   Boolean(props.provider && props.provider.runtime.enabled),
@@ -202,6 +206,16 @@ function run(fn: (provider: Provider) => void) {
     >
       <Radio :size="14" aria-hidden="true" />
       {{ providerGatewayGroups.length > 0 ? "管理网关路由组" : "加入本地网关路由组" }}
+    </button>
+
+    <button
+      v-if="providerGatewayCooldown"
+      type="button"
+      role="menuitem"
+      @click="run((item) => void gatewayStore.clearProviderCooldown(item.identity.id))"
+    >
+      <RotateCcw :size="14" aria-hidden="true" />
+      解除网关冷却 ({{ providerGatewayCooldown.remainingSecs }}s)
     </button>
 
     <button
