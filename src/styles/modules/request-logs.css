@@ -256,6 +256,7 @@
 
 .request-log-token > strong,
 .request-log-model > strong,
+.request-log-model-line > strong,
 .request-log-tokens > strong,
 .request-log-cost > strong {
   display: block;
@@ -593,8 +594,46 @@
 :root.theme-dark .request-log-detail-button > span,
 :root.theme-dark .request-log-token > strong,
 :root.theme-dark .request-log-model > strong,
+:root.theme-dark .request-log-model-line > strong,
 :root.theme-dark .request-log-tokens > strong {
   color: #f2f3f5;
+}
+
+.request-log-model-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.request-log-model-line > .request-log-cell-filter {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.request-log-gateway-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary, #86909c);
+  cursor: pointer;
+  opacity: 0.65;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.request-log-gateway-btn:hover {
+  opacity: 1;
+  color: var(--color-primary, #165dff);
+  background: rgba(22, 93, 255, 0.1);
 }
 
 :root.theme-dark .request-log-detail-button > small,

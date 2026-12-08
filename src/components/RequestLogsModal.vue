@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { Message } from "@arco-design/web-vue";
 import { IconCopy, IconFile, IconLeft, IconRefresh, IconRight, IconSearch } from "@arco-design/web-vue/es/icon";
+import { Compass, Network } from "@lucide/vue";
 import type {
   Provider,
   ProviderProtocolDescriptor,
@@ -10,6 +11,8 @@ import type {
   ProviderRequestLogsResult,
   ProviderRequestLogTimeRange,
 } from "../stores/providers";
+import { useGatewayStore } from "../stores/gateway";
+import { useSettingsStore } from "../stores/settings";
 import RequestLogDetailsModal from "./RequestLogDetailsModal.vue";
 import { logIdentity, logTokenTotal, rawValue, logHasUsageData, logDuration, logDetails, logRequestId, logChannel, logTypeLabel, logStatusTone, formatLogQuotaValue, logPreview, requestLogRateHint } from "../utils/request-log-display";
 import { formatNumberCompact, providerDisplayLabel } from "../utils/provider-display";
@@ -40,6 +43,34 @@ const emit = defineEmits<{
 
 const filtersDraft = ref<ProviderRequestLogFilters>({ ...props.filters });
 const selectedLog = ref<ProviderRequestLog | null>(null);
+const gatewayStore = useGatewayStore();
+const settingsStore = useSettingsStore();
+
+const providerHasGatewayActivity = computed(() => {
+  const providerId = props.provider?.identity.id;
+  if (!providerId) return false;
+  const status = gatewayStore.status;
+  if (status?.running) return true;
+  if (status?.activeCooldowns.some((item) => item.providerId === providerId)) return true;
+  if (status?.nodeHealth?.some((item) => item.providerId === providerId)) return true;
+  return (settingsStore.settings.gateway?.routingGroups ?? []).some((group) =>
+    group.members.some((member) => member.providerId === providerId),
+  );
+});
+
+function openProviderGatewayLogs() {
+  if (!props.provider) return;
+  const label = providerDisplayLabel(props.provider);
+  emit("update:visible", false);
+  gatewayStore.openNodeLogs(label);
+}
+
+function previewModelInGateway(modelName: string) {
+  const trimmed = modelName.trim();
+  if (!trimmed) return;
+  emit("update:visible", false);
+  gatewayStore.openRoutePreview(trimmed);
+}
 
 watch([() => props.visible, () => props.provider?.identity.id, () => props.page, () => props.pageSize], () => {
   selectedLog.value = null;
@@ -347,6 +378,14 @@ async function copyPageLogsJson() {
         <!-- 站点日志只能回答“站点记了多少”；本地会话对账回答“本机 Agent 用了
              多少”。两个入口放在同一排，方便带着当前时间范围去核对。 -->
         <a-button @click="emit('reconcile')">本地会话对账</a-button>
+        <a-button
+          v-if="provider && providerHasGatewayActivity"
+          title="查看该中转站在本地路由网关中的代理日志"
+          @click="openProviderGatewayLogs"
+        >
+          <template #icon><Network :size="14" /></template>
+          网关日志
+        </a-button>
       </div>
 
       <div
@@ -472,14 +511,25 @@ async function copyPageLogsJson() {
                     <span v-if="rawValue(log, 'group')">{{ rawValue(log, "group") }}</span>
                   </td>
                   <td class="request-log-model" :title="log.modelName || '-'">
-                    <button
-                      v-if="log.modelName && availableFilters.includes('model')"
-                      type="button"
-                      class="request-log-cell-filter"
-                      :title="`点击按模型「${log.modelName}」筛选`"
-                      @click="quickFilterModel(log.modelName)"
-                    ><strong>{{ log.modelName }}</strong></button>
-                    <strong v-else>{{ log.modelName || "-" }}</strong>
+                    <div class="request-log-model-line">
+                      <button
+                        v-if="log.modelName && availableFilters.includes('model')"
+                        type="button"
+                        class="request-log-cell-filter"
+                        :title="`点击按模型「${log.modelName}」筛选`"
+                        @click="quickFilterModel(log.modelName)"
+                      ><strong>{{ log.modelName }}</strong></button>
+                      <strong v-else>{{ log.modelName || "-" }}</strong>
+                      <button
+                        v-if="log.modelName"
+                        type="button"
+                        class="request-log-gateway-btn"
+                        :title="`去本地路由网关预演「${log.modelName}」候选链`"
+                        @click="previewModelInGateway(log.modelName)"
+                      >
+                        <Compass :size="12" />
+                      </button>
+                    </div>
                     <span v-if="logChannel(log)" :title="logChannel(log)">{{ logChannel(log) }}</span>
                   </td>
                   <td class="request-log-timing">{{ logDuration(log) }}</td>

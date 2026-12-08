@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { Message } from "@arco-design/web-vue";
 import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
   Compass,
   Copy,
+  Download,
   Play,
   Plus,
   ShieldAlert,
   Sparkles,
   Trash2,
+  Upload,
 } from "@lucide/vue";
 import type {
   GatewayBudgetAction,
@@ -251,6 +254,88 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
   if (!found) return [];
   return (found.auth.apiKeyOptions ?? []).filter((opt) => opt.keyAvailable !== false);
 }
+
+const importPresetInputRef = ref<HTMLInputElement | null>(null);
+
+function exportRoutingPreset() {
+  const payload = {
+    schema: "balancehub-gateway-routing-v1",
+    exportedAt: new Date().toISOString(),
+    defaultGroupId: props.draft.defaultGroupId ?? null,
+    routingGroups: props.draft.routingGroups,
+    modelAliases: props.draft.modelAliases,
+    failover: props.draft.failover,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: "application/json;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `balancehub-gateway-routing-${new Date().toISOString().slice(0, 10)}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+  Message.success("已导出脱敏路由预设（不含本地监听地址与访问密钥）");
+}
+
+function triggerImportRoutingPreset() {
+  importPresetInputRef.value?.click();
+}
+
+async function handleImportRoutingPresetFile(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (!file) return;
+  try {
+    const raw = await file.text();
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.routingGroups)) {
+      Message.error("文件格式无效：缺少 routingGroups 路由组列表");
+      return;
+    }
+    const groups = parsed.routingGroups as GatewayRoutingGroup[];
+    const aliases = Array.isArray(parsed.modelAliases)
+      ? (parsed.modelAliases as GatewayConfig["modelAliases"])
+      : props.draft.modelAliases;
+    const failoverPatch =
+      parsed.failover && typeof parsed.failover === "object"
+        ? (parsed.failover as Partial<GatewayConfig["failover"]>)
+        : {};
+    props.draft.routingGroups = groups;
+    props.draft.modelAliases = aliases;
+    props.draft.defaultGroupId =
+      typeof parsed.defaultGroupId === "string" || parsed.defaultGroupId === null
+        ? parsed.defaultGroupId
+        : null;
+    props.draft.failover = {
+      ...props.draft.failover,
+      ...failoverPatch,
+    };
+
+    const localIds = new Set(props.providers.map((item) => item.identity.id));
+    let missingProviders = 0;
+    for (const group of groups) {
+      for (const member of group.members ?? []) {
+        if (member.providerId && !localIds.has(member.providerId)) {
+          missingProviders += 1;
+        }
+      }
+    }
+    if (missingProviders > 0) {
+      Message.warning(
+        `已载入 ${groups.length} 个路由组与 ${aliases.length} 条别名（${missingProviders} 个成员中转站未在当前实例找到，请核对后点击「保存配置并热更新」）`,
+      );
+    } else {
+      Message.success(
+        `已载入 ${groups.length} 个路由组与 ${aliases.length} 条别名（保留本地监听与密钥），请点击「保存配置并热更新」生效`,
+      );
+    }
+  } catch (error) {
+    Message.error(`解析路由预设失败：${String(error)}`);
+  } finally {
+    if (input) input.value = "";
+  }
+}
 </script>
 
 <template>
@@ -300,7 +385,7 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
           <a-button
             size="mini"
             type="text"
-            :title="`复制分组专属入口地址：${endpointBase}/g/${group.id}`"
+            :title="`复制分组专属入口地址：${endpointBase}/g/${group.id}（单 Base URL 客户端也可在 model 字段使用 group/${group.id}/模型名）`"
             @click="emit('copy', `${endpointBase}/g/${group.id}`, `路由组「${group.name || group.id}」专属地址`)"
           >
             <template #icon><Copy :size="12" /></template>
@@ -676,6 +761,33 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
     </div>
 
     <div class="gateway-save-bar">
+      <div class="gateway-save-bar-tools">
+        <input
+          ref="importPresetInputRef"
+          type="file"
+          accept=".json,application/json"
+          class="gateway-hidden-file-input"
+          @change="handleImportRoutingPresetFile"
+        />
+        <a-button
+          size="small"
+          type="outline"
+          title="仅导出路由组、模型别名与容灾策略 JSON，不包含监听端口与本地密钥"
+          @click="exportRoutingPreset"
+        >
+          <template #icon><Download :size="13" /></template>
+          导出脱敏预设
+        </a-button>
+        <a-button
+          size="small"
+          type="outline"
+          title="从脱敏预设 JSON 载入路由组与策略，自动保留本机监听配置与访问密钥"
+          @click="triggerImportRoutingPreset"
+        >
+          <template #icon><Upload :size="13" /></template>
+          导入路由预设
+        </a-button>
+      </div>
       <a-button type="primary" :loading="saving" @click="emit('save')">保存配置并热更新</a-button>
     </div>
   </div>
@@ -1068,7 +1180,21 @@ function providerKeyOptions(providerId: string): ProviderApiKeyOption[] {
 
 .gateway-save-bar {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gateway-save-bar-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gateway-hidden-file-input {
+  display: none;
 }
 
 @media (max-width: 640px) {

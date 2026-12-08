@@ -150,8 +150,11 @@ fn provider_health_score(provider: &Provider, model: &str) -> i64 {
     score
 }
 
-fn provider_soonest_expiring_window_secs(provider: &Provider, now_secs: i64) -> Option<i64> {
-    let mut soonest: Option<i64> = None;
+/// 借鉴 Magpie `pace`（单位小时待消耗配额速率）计算节点临期窗口的最高消耗紧迫度：
+/// `remaining_ratio / max(hours_until_reset, 0.25)`。
+/// 剩余比例越大且距重置越近，紧迫度越高，既避免大额窗口临期浪费，也避免去硬挤所剩无几的窗口。
+fn provider_window_burn_pace(provider: &Provider, now_secs: i64) -> Option<f64> {
+    let mut best_pace: Option<f64> = None;
     for w in &provider.quota.windows {
         let Some(reset_at) = w.resets_at else {
             continue;
@@ -159,13 +162,14 @@ fn provider_soonest_expiring_window_secs(provider: &Provider, now_secs: i64) -> 
         if reset_at <= now_secs {
             continue;
         }
-        if let Some(pct) = w.percent() {
-            if pct >= 99.5 {
-                continue;
-            }
+        let used_pct = w.percent().unwrap_or(0.0);
+        if used_pct >= 99.5 {
+            continue;
         }
-        let rem = reset_at - now_secs;
-        soonest = Some(soonest.map_or(rem, |prev| prev.min(rem)));
+        let remaining_ratio = ((100.0 - used_pct) / 100.0).clamp(0.005, 1.0);
+        let hours_left = ((reset_at - now_secs) as f64 / 3600.0).max(0.25);
+        let pace = remaining_ratio / hours_left;
+        best_pace = Some(best_pace.map_or(pace, |prev| prev.max(pace)));
     }
     if let Some(sub) = provider.capabilities.subscription.as_ref() {
         for w in &sub.windows {
@@ -175,25 +179,27 @@ fn provider_soonest_expiring_window_secs(provider: &Provider, now_secs: i64) -> 
             if reset_at <= now_secs {
                 continue;
             }
-            if let Some(pct) = w.pressure() {
-                if pct >= 99.5 {
-                    continue;
-                }
+            let used_pct = w.pressure().unwrap_or(0.0);
+            if used_pct >= 99.5 {
+                continue;
             }
-            let rem = reset_at - now_secs;
-            soonest = Some(soonest.map_or(rem, |prev| prev.min(rem)));
+            let remaining_ratio = ((100.0 - used_pct) / 100.0).clamp(0.005, 1.0);
+            let hours_left = ((reset_at - now_secs) as f64 / 3600.0).max(0.25);
+            let pace = remaining_ratio / hours_left;
+            best_pace = Some(best_pace.map_or(pace, |prev| prev.max(pace)));
         }
     }
-    soonest
+    best_pace
 }
 
 fn drain_priority_rank(provider: &Provider, now_secs: i64) -> (u8, f64) {
-    // 借鉴 Magpie Pace-Drain（Use Before Expiry）：
-    // 0) 有临期重置且仍有余量的订阅/OAuth 窗口：按距重置剩余秒数升序，先烧快过期的窗口额度避免浪费；
+    // 借鉴 Magpie Pace-Drain（Use Before Expiry + 每小时剩余配额速率）：
+    // 0) 有临期重置且仍有余量的订阅/OAuth 窗口：按 `remaining_ratio / hours_left` 降序（取负值升序），
+    //    先烧即将过期且余量充沛的窗口避免配额清零浪费；
     // 1) 已知有限正余额钱包：按余额升序，先清零星小额站；
     // 2) 未知余额；3) 无限额主力池留作兜底。
-    if let Some(rem_secs) = provider_soonest_expiring_window_secs(provider, now_secs) {
-        return (0, rem_secs as f64);
+    if let Some(pace) = provider_window_burn_pace(provider, now_secs) {
+        return (0, -pace);
     }
     if provider.quota.unlimited {
         (3, f64::INFINITY)
@@ -202,6 +208,42 @@ fn drain_priority_rank(provider: &Provider, now_secs: i64) -> (u8, f64) {
     } else {
         (2, f64::INFINITY)
     }
+}
+
+/// 借鉴 Magpie `group/<group_id>` 语法：允许只能配置单一 Base URL 的客户端通过 model 字段
+/// 指定路由组，支持 `group/<group_id>/<actual_model>` 或 `group/<group_id>`。
+/// 仅当 `<group_id>` 确实命中当前已启用且含成员的路由组时才会剥离前缀，避免误伤原生带斜杠的模型名。
+pub fn parse_model_group_prefix<'a>(
+    config: &GatewayConfig,
+    requested_model: &'a str,
+) -> (Option<&'a str>, &'a str) {
+    let trimmed = requested_model.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("group/")
+        .or_else(|| trimmed.strip_prefix("GROUP/"))
+    else {
+        return (None, trimmed);
+    };
+    let (candidate_id, model_tail) = match rest.split_once('/') {
+        Some((id, tail)) => (id.trim(), tail.trim()),
+        None => (rest.trim(), ""),
+    };
+    if candidate_id.is_empty() {
+        return (None, trimmed);
+    }
+    let matched_enabled = config
+        .routing_groups
+        .iter()
+        .any(|g| g.enabled && !g.members.is_empty() && g.id == candidate_id);
+    if !matched_enabled {
+        return (None, trimmed);
+    }
+    let stripped = if model_tail.is_empty() {
+        trimmed
+    } else {
+        model_tail
+    };
+    (Some(candidate_id), stripped)
 }
 
 fn provider_model_price_rank(provider: &Provider, model: &str) -> f64 {
@@ -310,8 +352,13 @@ pub fn select_candidates(
     forced_group_id: Option<&str>,
 ) -> RoutingPlan {
     let config = &data.settings.gateway;
-    let resolved_model = resolve_model_alias(config, requested_model);
-    let matched_group = match_routing_group(config, &resolved_model, forced_group_id);
+    let (model_group_hint, stripped_model) = parse_model_group_prefix(config, requested_model);
+    let effective_forced_group = forced_group_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(model_group_hint);
+    let resolved_model = resolve_model_alias(config, stripped_model);
+    let matched_group = match_routing_group(config, &resolved_model, effective_forced_group);
 
     let pool = if let Some(group) = matched_group {
         let members = group
@@ -693,6 +740,66 @@ mod tests {
         assert!(
             r_wallet < r_unlimited,
             "finite wallet should drain before unlimited fallback"
+        );
+
+        // Magpie pace 校验：同样 5-6 小时后重置，余量 90% 的大桶应优先于只剩 10% 的残桶
+        let mut ample_6h = Provider::local_gateway_virtual(&GatewayConfig::default());
+        ample_6h
+            .quota
+            .windows
+            .push(balancehub_core::models::ProviderQuotaWindow {
+                label: "6h 充裕".to_string(),
+                used: 10.0,
+                limit: 100.0,
+                resets_at: Some(now + 6 * 3600),
+                history: Vec::new(),
+            });
+        let mut scarce_5h = Provider::local_gateway_virtual(&GatewayConfig::default());
+        scarce_5h
+            .quota
+            .windows
+            .push(balancehub_core::models::ProviderQuotaWindow {
+                label: "5h 告急".to_string(),
+                used: 90.0,
+                limit: 100.0,
+                resets_at: Some(now + 5 * 3600),
+                history: Vec::new(),
+            });
+        assert!(
+            drain_priority_rank(&ample_6h, now) < drain_priority_rank(&scarce_5h, now),
+            "higher remaining-per-hour pace should drain before nearly-exhausted window"
+        );
+    }
+
+    #[test]
+    fn parses_magpie_group_model_prefix_only_for_enabled_groups() {
+        let mut config = GatewayConfig::default();
+        config.routing_groups.push(GatewayRoutingGroup {
+            id: "coding".to_string(),
+            name: "编程主力".to_string(),
+            enabled: true,
+            members: vec![GatewayMember {
+                provider_id: "p1".to_string(),
+                ..GatewayMember::default()
+            }],
+            ..GatewayRoutingGroup::default()
+        });
+        assert_eq!(
+            parse_model_group_prefix(&config, "group/coding/claude-sonnet-4-5"),
+            (Some("coding"), "claude-sonnet-4-5")
+        );
+        assert_eq!(
+            parse_model_group_prefix(&config, "group/coding"),
+            (Some("coding"), "group/coding")
+        );
+        // 未知路由组 ID 绝不误剥离外部模型前缀
+        assert_eq!(
+            parse_model_group_prefix(&config, "group/unknown/model-x"),
+            (None, "group/unknown/model-x")
+        );
+        assert_eq!(
+            parse_model_group_prefix(&config, "anthropic/claude-sonnet-4-5"),
+            (None, "anthropic/claude-sonnet-4-5")
         );
     }
 }

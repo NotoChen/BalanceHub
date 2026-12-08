@@ -37,10 +37,13 @@ pub(crate) async fn stop_gateway(
 
 #[tauri::command]
 pub(crate) async fn save_gateway_config(
+    app: AppHandle,
     state: State<'_, AppState>,
     config: GatewayConfig,
 ) -> Result<GatewayStatus, String> {
-    balancehub_gateway::api::save_config(&state.gateway, config).await
+    let status = balancehub_gateway::api::save_config(&state.gateway, config).await?;
+    tray::refresh_from_state(&app);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -75,17 +78,23 @@ pub(crate) async fn get_gateway_analytics(
 
 #[tauri::command]
 pub(crate) async fn clear_gateway_cooldowns(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<GatewayStatus, String> {
-    balancehub_gateway::api::clear_cooldowns(&state.gateway)
+    let status = balancehub_gateway::api::clear_cooldowns(&state.gateway)?;
+    tray::refresh_from_state(&app);
+    Ok(status)
 }
 
 #[tauri::command]
 pub(crate) async fn clear_gateway_provider_cooldown(
+    app: AppHandle,
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<GatewayStatus, String> {
-    balancehub_gateway::api::clear_provider_cooldown(&state.gateway, &provider_id)
+    let status = balancehub_gateway::api::clear_provider_cooldown(&state.gateway, &provider_id)?;
+    tray::refresh_from_state(&app);
+    Ok(status)
 }
 
 #[tauri::command]

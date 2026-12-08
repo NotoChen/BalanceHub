@@ -1,4 +1,4 @@
-use crate::models::{Provider, ProviderProtocol, ProviderQuotaScope};
+use crate::models::{GatewayStatus, Provider, ProviderProtocol, ProviderQuotaScope};
 use crate::state::AppState;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager};
@@ -122,6 +122,32 @@ fn apply_tooltip(app: &AppHandle, tooltip: String) {
     }
 }
 
+/// 纯计算：为托盘悬停文案拼接本地路由网关的实时状态行（不触发阻塞或锁操作）。
+fn format_gateway_tooltip_line(gw_status: &GatewayStatus) -> Option<String> {
+    if !gw_status.running {
+        return None;
+    }
+    let mut extras = vec![
+        format!("24h {}", format_usd_full(gw_status.today_cost_usd)),
+        format!("累计 {} 次", gw_status.total_requests),
+    ];
+    if gw_status.in_flight_requests > 0 {
+        extras.push(format!("{} 进行中", gw_status.in_flight_requests));
+    }
+    let cooled = gw_status.active_cooldowns.len();
+    if cooled > 0 {
+        extras.push(format!("{cooled} 节点冷却"));
+    }
+    if gw_status.budget_exceeded {
+        extras.push("今日预算超限".to_string());
+    }
+    Some(format!(
+        "本地网关：运行中 {}（{}）",
+        gw_status.base_url,
+        extras.join(" · ")
+    ))
+}
+
 pub fn refresh_from_state(app: &AppHandle) {
     // 先在锁内算好文案并立刻释放锁，再去操作托盘。
     //
@@ -133,13 +159,9 @@ pub fn refresh_from_state(app: &AppHandle) {
         build_tooltip(&guard.providers)
     };
     let gw_status = app.state::<AppState>().gateway.status();
-    if gw_status.running {
-        tooltip.push_str(&format!(
-            "\n本地网关：运行中 {}（24h {} · 累计 {} 次）",
-            gw_status.base_url,
-            format_usd_full(gw_status.today_cost_usd),
-            gw_status.total_requests,
-        ));
+    if let Some(gateway_line) = format_gateway_tooltip_line(&gw_status) {
+        tooltip.push('\n');
+        tooltip.push_str(&gateway_line);
     }
     apply_tooltip(app, tooltip);
 }
@@ -343,5 +365,53 @@ mod tests {
         assert!(!managed.contains("$"));
         let mixed = build_tooltip(&[provider("中转站", true, 10.0), oauth]);
         assert!(mixed.lines().next().unwrap().ends_with("可用 $10.00"));
+    }
+
+    #[test]
+    fn formats_gateway_tooltip_with_cooldowns_in_flight_and_budget() {
+        use super::format_gateway_tooltip_line;
+        use crate::models::{GatewayCooldownInfo, GatewayStatus};
+
+        let sample = |running: bool| GatewayStatus {
+            running,
+            enabled: true,
+            bind_host: "127.0.0.1".to_string(),
+            port: 18765,
+            base_url: "http://127.0.0.1:18765".to_string(),
+            api_key: String::new(),
+            started_at_ms: None,
+            last_error: None,
+            total_requests: 42,
+            success_requests: 40,
+            failover_requests: 1,
+            failed_requests: 2,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            total_cached_tokens: 0,
+            total_cost_usd: 1.25,
+            today_cost_usd: 1.25,
+            budget_exceeded: true,
+            active_sticky_sessions: 3,
+            in_flight_requests: 2,
+            active_cooldowns: vec![GatewayCooldownInfo {
+                provider_id: "p1".to_string(),
+                provider_name: "节点 A".to_string(),
+                reason: "rate_limit".to_string(),
+                remaining_secs: 30,
+                until_ms: 0,
+            }],
+            node_health: Vec::new(),
+        };
+
+        assert!(format_gateway_tooltip_line(&sample(false)).is_none());
+
+        let running = sample(true);
+        let line = format_gateway_tooltip_line(&running).expect("running gateway line");
+        assert!(line.contains("http://127.0.0.1:18765"));
+        assert!(line.contains("24h $1.25"));
+        assert!(line.contains("累计 42 次"));
+        assert!(line.contains("2 进行中"));
+        assert!(line.contains("1 节点冷却"));
+        assert!(line.contains("今日预算超限"));
     }
 }

@@ -680,6 +680,7 @@ fn build_tray(app: &App) -> tauri::Result<()> {
         .separator()
         .text("gateway", "本地路由网关")
         .text("toggle-gateway", "启动 / 停止本地网关")
+        .text("clear-gateway-cooldowns", "解除全部网关冷却")
         .separator()
         .text("quit", "退出")
         .build()?;
@@ -709,6 +710,18 @@ fn build_tray(app: &App) -> tauri::Result<()> {
                         balancehub_gateway::api::start(&state.gateway).await
                     };
                     if let Ok(next_status) = result {
+                        let _ = handle.emit("gateway-status-changed", &next_status);
+                        tray::refresh_from_state(&handle);
+                    }
+                });
+            }
+            "clear-gateway-cooldowns" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    if let Ok(next_status) =
+                        balancehub_gateway::api::clear_cooldowns(&state.gateway)
+                    {
                         let _ = handle.emit("gateway-status-changed", &next_status);
                         tray::refresh_from_state(&handle);
                     }
