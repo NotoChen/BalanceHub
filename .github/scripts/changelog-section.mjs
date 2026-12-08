@@ -23,6 +23,24 @@ export function releaseSection(changelog, version) {
     : changelog.slice(start, start + match[0].length + nextHeading).trim();
 }
 
+/**
+ * 为自动更新清单 `latest.json` 解析更新说明：
+ * 1. 显式传入的非空 `envBody`；
+ * 2. GitHub Release API 返回的 `releaseBody`（避免跨 job output 触发 Actions secret 误判被置空）；
+ * 3. 仓库内 `CHANGELOG.md` 对应版本章节。
+ */
+export function resolveUpdaterNotes({ envBody = "", releaseBody = "", changelog = "", version }) {
+  for (const candidate of [envBody, releaseBody]) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  if (typeof changelog === "string" && changelog.trim() && version) {
+    return releaseSection(changelog, version);
+  }
+  return null;
+}
+
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

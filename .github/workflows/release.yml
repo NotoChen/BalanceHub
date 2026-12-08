@@ -22,7 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
-      release_body: ${{ steps.release_notes.outputs.release_body }}
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
@@ -273,7 +272,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_BODY: ${{ needs.prepare.outputs.release_body }}
         run: node .github/scripts/generate-updater-json.mjs
 
   publish:

@@ -1,10 +1,11 @@
 import fs from "node:fs";
+import { readChangelog, resolveUpdaterNotes } from "./changelog-section.mjs";
 
 const token = requiredEnv("GITHUB_TOKEN");
 const repository = requiredEnv("GITHUB_REPOSITORY");
 const releaseId = Number(requiredEnv("RELEASE_ID"));
 const tag = requiredEnv("RELEASE_TAG");
-const releaseBody = process.env.RELEASE_BODY ?? "";
+const envReleaseBody = process.env.RELEASE_BODY ?? "";
 const apiBase = (process.env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/$/, "");
 
 if (!Number.isSafeInteger(releaseId)) {
@@ -198,10 +199,21 @@ addPlatform("darwin-x86_64", artifacts.darwinX64, ["app"]);
 addPlatform("windows-aarch64", artifacts.windowsAarch64, ["nsis"]);
 addPlatform("windows-x86_64", artifacts.windowsX64, ["nsis"]);
 
+const notes = resolveUpdaterNotes({
+  envBody: envReleaseBody,
+  releaseBody: release.body ?? "",
+  changelog: readChangelog(),
+  version,
+});
+
+if (!notes) {
+  throw new Error(`无法为 ${version} 解析更新说明：Release 正文与 CHANGELOG.md 均为空`);
+}
+
 const content = `${JSON.stringify(
   {
     version,
-    notes: releaseBody,
+    notes,
     pub_date: new Date().toISOString(),
     platforms,
   },
