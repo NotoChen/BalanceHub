@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::{
     router::{matches_model_pattern, resolve_model_alias},
     server::GatewayAppState,
+    upstream::GatewayProtocol,
 };
 
 const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
@@ -141,6 +142,74 @@ pub fn json_error(status: StatusCode, message: &str) -> Response {
         })),
     )
         .into_response()
+}
+
+/// 按调用方协议格式返回网关自生成的错误响应（401 鉴权 / 429 预算熔断 / 503 无节点 / 502 全链路失败），
+/// 确保 Claude Code（Anthropic SDK）、Gemini CLI（Google GenAI SDK）与 OpenAI SDK 均能原生解析并展示错误。
+pub fn protocol_json_error(
+    protocol: GatewayProtocol,
+    status: StatusCode,
+    message: &str,
+) -> Response {
+    let code = status.as_u16();
+    let payload = match protocol {
+        GatewayProtocol::AnthropicMessages => {
+            let err_type = match code {
+                400 => "invalid_request_error",
+                401 => "authentication_error",
+                403 => "permission_error",
+                404 => "not_found_error",
+                429 => "rate_limit_error",
+                503 | 529 => "overloaded_error",
+                _ => "api_error",
+            };
+            json!({
+                "type": "error",
+                "error": {
+                    "type": err_type,
+                    "message": message,
+                }
+            })
+        }
+        GatewayProtocol::GeminiGenerate => {
+            let grpc_status = match code {
+                400 => "INVALID_ARGUMENT",
+                401 => "UNAUTHENTICATED",
+                403 => "PERMISSION_DENIED",
+                404 => "NOT_FOUND",
+                429 => "RESOURCE_EXHAUSTED",
+                503 | 529 => "UNAVAILABLE",
+                _ => "INTERNAL",
+            };
+            json!({
+                "error": {
+                    "code": code,
+                    "message": message,
+                    "status": grpc_status,
+                }
+            })
+        }
+        GatewayProtocol::OpenAiChat
+        | GatewayProtocol::OpenAiResponses
+        | GatewayProtocol::OpenAiEmbeddings => {
+            let err_type = match code {
+                400 => "invalid_request_error",
+                401 => "authentication_error",
+                403 => "permission_error",
+                404 => "not_found_error",
+                429 => "rate_limit_error",
+                _ => "server_error",
+            };
+            json!({
+                "error": {
+                    "message": message,
+                    "type": err_type,
+                    "code": err_type,
+                }
+            })
+        }
+    };
+    (status, Json(payload)).into_response()
 }
 
 fn collect_available_models(
@@ -469,4 +538,47 @@ pub async fn get_group_gemini_model(
     headers: HeaderMap,
 ) -> Response {
     get_gemini_model_impl(state, headers, query, model_id, Some(group_id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn formats_gateway_errors_using_protocol_native_envelopes() {
+        let anth = protocol_json_error(
+            GatewayProtocol::AnthropicMessages,
+            StatusCode::TOO_MANY_REQUESTS,
+            "预算超限",
+        );
+        assert_eq!(anth.status(), StatusCode::TOO_MANY_REQUESTS);
+        let anth_body: Value =
+            serde_json::from_slice(&to_bytes(anth.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(anth_body["type"], "error");
+        assert_eq!(anth_body["error"]["type"], "rate_limit_error");
+        assert_eq!(anth_body["error"]["message"], "预算超限");
+
+        let gem = protocol_json_error(
+            GatewayProtocol::GeminiGenerate,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "无健康节点",
+        );
+        assert_eq!(gem.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let gem_body: Value =
+            serde_json::from_slice(&to_bytes(gem.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(gem_body["error"]["code"], 503);
+        assert_eq!(gem_body["error"]["status"], "UNAVAILABLE");
+        assert_eq!(gem_body["error"]["message"], "无健康节点");
+
+        let oa = protocol_json_error(
+            GatewayProtocol::OpenAiChat,
+            StatusCode::UNAUTHORIZED,
+            "鉴权失败",
+        );
+        let oa_body: Value =
+            serde_json::from_slice(&to_bytes(oa.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(oa_body["error"]["type"], "authentication_error");
+        assert_eq!(oa_body["error"]["code"], "authentication_error");
+    }
 }

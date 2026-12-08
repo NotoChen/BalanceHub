@@ -23,7 +23,7 @@ use crate::{
     catalog::{
         cors_middleware, get_gemini_model, get_group_gemini_model, get_group_model, get_model,
         health, is_local_auth_valid_with_query, json_error, list_gemini_models,
-        list_group_gemini_models, list_group_models, list_models, unauthorized_response,
+        list_group_gemini_models, list_group_models, list_models, protocol_json_error,
     },
     count_tokens::{
         forward_anthropic_count_tokens, forward_gemini_count_tokens, parse_gemini_model_action,
@@ -472,7 +472,11 @@ async fn forward_inference_with_overrides(
         overrides.query_api_key.as_deref(),
         &data.settings.gateway.api_key,
     ) {
-        return unauthorized_response();
+        return protocol_json_error(
+            protocol,
+            StatusCode::UNAUTHORIZED,
+            "BalanceHub 本地网关鉴权失败：请检查本地访问密钥",
+        );
     }
 
     let parsed_body = serde_json::from_slice::<Value>(&body).ok();
@@ -566,7 +570,7 @@ async fn forward_inference_with_overrides(
                     cache_saved_usd: None,
                     error: Some(error.clone()),
                 });
-                return json_error(StatusCode::TOO_MANY_REQUESTS, &error);
+                return protocol_json_error(protocol, StatusCode::TOO_MANY_REQUESTS, &error);
             }
         }
     }
@@ -691,7 +695,7 @@ async fn forward_inference_with_overrides(
                         cache_saved_usd: None,
                         error: Some(error.clone()),
                     });
-                    return json_error(StatusCode::TOO_MANY_REQUESTS, &error);
+                    return protocol_json_error(protocol, StatusCode::TOO_MANY_REQUESTS, &error);
                 }
             }
         }
@@ -764,7 +768,7 @@ async fn forward_inference_with_overrides(
             cache_saved_usd: None,
             error: Some(error.clone()),
         });
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, &error);
+        return protocol_json_error(protocol, StatusCode::SERVICE_UNAVAILABLE, &error);
     }
 
     let max_attempts =
@@ -1836,9 +1840,9 @@ async fn forward_inference_with_overrides(
         }
         return builder
             .body(Body::from(body))
-            .unwrap_or_else(|_| json_error(last_status, &last_error_message));
+            .unwrap_or_else(|_| protocol_json_error(protocol, last_status, &last_error_message));
     }
-    let mut err_resp = json_error(last_status, &last_error_message);
+    let mut err_resp = protocol_json_error(protocol, last_status, &last_error_message);
     if let Ok(v) = HeaderValue::from_str(&err_request_id) {
         err_resp.headers_mut().insert("x-balancehub-request-id", v);
     }

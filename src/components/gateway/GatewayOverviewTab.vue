@@ -55,7 +55,7 @@ const nodeHealthList = computed(() => props.status?.nodeHealth ?? []);
 const groupBudgetSummary = computed(() => {
   const spendMap = props.status?.groupSpend24h ?? {};
   return (props.routingGroups ?? [])
-    .filter((group) => group.enabled)
+    .filter((group) => group.enabled && group.members.some((m) => m.enabled))
     .map((group) => {
       const spent = spendMap[group.id] ?? 0;
       const limit = group.dailyBudgetUsd && group.dailyBudgetUsd > 0 ? group.dailyBudgetUsd : null;
@@ -64,14 +64,14 @@ const groupBudgetSummary = computed(() => {
       return {
         id: group.id,
         name: group.name || group.id,
+        memberCount: group.members.filter((m) => m.enabled).length,
         spent,
         limit,
         ratio,
         exceeded,
         lightweightModel: group.lightweightModel?.trim() || null,
       };
-    })
-    .filter((item) => item.limit != null || item.spent > 0 || item.lightweightModel != null);
+    });
 });
 
 const canLaunchCli = computed(() => supportsCommand("launch_temporary_cli"));
@@ -356,13 +356,14 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
 
     <div v-if="groupBudgetSummary.length > 0" class="gateway-card">
       <div class="gateway-card-head">
-        <h4>路由组 24h 预算与意图分流</h4>
+        <h4>已启用路由组 · 24h 预算与快捷入口</h4>
       </div>
       <div class="gateway-group-budget-list">
         <div v-for="item in groupBudgetSummary" :key="item.id" class="gateway-group-budget-row">
           <div class="gateway-group-budget-top">
             <div class="gateway-group-budget-name">
               <strong>{{ item.name }}</strong>
+              <span class="gateway-node-stat">{{ item.memberCount }} 节点</span>
               <span v-if="item.lightweightModel" class="gateway-node-pill is-cache">
                 意图分流 → {{ item.lightweightModel }}
               </span>
@@ -372,6 +373,15 @@ const budgetTone = computed<"ok" | "warn" | "err">(() => {
                 {{ formatGatewayUsd(item.spent) }}
                 <template v-if="item.limit != null"> / {{ formatGatewayUsd(item.limit) }}</template>
               </span>
+              <a-button
+                size="mini"
+                type="text"
+                :title="`复制 Magpie 虚拟路由模型名 group/${item.id}`"
+                @click="emit('copy', `group/${item.id}`, `${item.name} 模型前缀`)"
+              >
+                <template #icon><Copy :size="11" /></template>
+                group/{{ item.id }}
+              </a-button>
               <a-button
                 size="mini"
                 type="text"
